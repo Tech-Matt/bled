@@ -171,8 +171,13 @@ priv fn serve(kit: Kit, root: str, orders: std.sync.Channel<Order>, sights: std.
     let stop = false
     let last = std.sys.Clock.now()
     while alive && !stop {
-        let now = std.sys.Clock.now()
-        while alive && !stop && orders.try_recv() is .Ok(o) {
+        // There's no way to wait for the editor and the server at once. While something's going on it looks at
+        // both all the time. After a few quiet seconds it sleeps until the editor says something, and only
+        // looks at the server twice a second. Without that, an idle Bled would wake the processor 60 times a second.
+        let calm = std.sys.Clock.now() >= last + 5_000_000_000 && t.asked.is_empty()
+        let nap: u64 = if calm { bled.agent.NAP } else { 0 }
+        while alive && !stop && orders.recv_timeout(std.mem.replace(mut nap, 0)) is .Ok(o) {
+            let now = std.sys.Clock.now()
             last = now
             match move o {
                 .Begin { kit: k, root: r } => { next = .Some((move k, move r)); stop = true }
@@ -181,11 +186,10 @@ priv fn serve(kit: Kit, root: str, orders: std.sync.Channel<Order>, sights: std.
             }
         }
         if !alive || stop || std.sync.Channel.is_closed(orders) { break }
-        for m in t.due(now) { alive = alive && say(mut child, m) }
-        // It looks often while something's going on, and otherwise twenty times a second.
-        let wait: u64 = if now < last + 5_000_000_000 || t.asked.len() > 0 { 3_000_000 } else { 50_000_000 }
-        let n = child.read_stdout_within(mut got, wait) catch { e => { if e.kind == .TimedOut { bled.agent.hush(mut child, mut grumble); continue }; break } }
+        for m in t.due(std.sys.Clock.now()) { alive = alive && say(mut child, m) }
+        let n = child.read_stdout_within(mut got, if calm { 1_000_000 } else { 3_000_000 }) catch { e => { if e.kind == .TimedOut { bled.agent.hush(mut child, mut grumble); continue }; break } }
         if n == 0 { break }
+        last = std.sys.Clock.now()
         bled.agent.hush(mut child, mut grumble)
         let at: u64 = 0
         while alive && bled.lsp.message(got.view_of(), mut at) is .Some(m) { for back in t.hear(m, kit.lang, sights) { alive = alive && say(mut child, back) } }

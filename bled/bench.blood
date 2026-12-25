@@ -100,7 +100,12 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs
 }
 
 priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
-    for c in std.text.chars(s) { let k: u32 = c; a.key(k) }
+    for c in std.text.chars(s) {
+        let k: u32 = c
+        // This is where ui has the function keys, like F10 for the menus. They never get as far as Vim.
+        if k >= 0xF700 && k <= 0xF7FF { let _ = a.chord(0, k.to_i32()); continue }
+        a.key(k)
+    }
 }
 
 /// Presses some keys and saves a picture of our own window, at whatever size and scale the compositor gave it.

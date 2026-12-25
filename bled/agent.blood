@@ -246,7 +246,11 @@ priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.
     let http = servers.view_of()
     let stop = false
     while alive {
-        while orders.try_recv() is .Ok(o) {
+        // While they talk it looks often. After a few seconds of silence it sleeps until you say something, and
+        // only looks at the agent twice a second.
+        let calm = quiet >= 1000
+        let nap: u64 = if calm { NAP } else { 0 }
+        while orders.recv_timeout(std.mem.replace(mut nap, 0)) is .Ok(o) {
             quiet = 0
             match move o {
                 .Start { run: r, how: h } => { next = .Some((r, move h)); stop = true }
@@ -259,9 +263,8 @@ priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.
             if !alive || stop { break }
         }
         if !alive || stop || std.sync.Channel.is_closed(orders) { break }
-        // While they talk it looks often. After a few seconds of silence, only now and then.
         quiet += 1
-        let n = child.read_stdout_within(mut got, if quiet < 1000 { 5_000_000 } else { 50_000_000 }) catch { e => { if e.kind == .TimedOut { hush(mut child, mut grumble); continue }; break } }
+        let n = child.read_stdout_within(mut got, if calm { 1_000_000 } else { 5_000_000 }) catch { e => { if e.kind == .TimedOut { hush(mut child, mut grumble); continue }; break } }
         if n == 0 { break }
         quiet = 0
         hush(mut child, mut grumble)
@@ -291,6 +294,9 @@ priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.
     child.abort()
     move next
 }
+
+/// How long to sleep between two looks at a program that has nothing to say.
+const NAP: u64 = 500_000_000
 
 priv fn say(mut child: std.sys.IoChild, line: str) -> bool {
     let ok = true
