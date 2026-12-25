@@ -46,6 +46,7 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool) needs { ui.Window
         drain(mut win, mut a, 20)
         let h0 = std.perf.heap_allocs()
         let t0 = std.sys.Clock.now()
+        a.vim.now = t0
         a.key(if i % 6 == 5 { ' ' } else { 'x' })
         a.prepare()
         win.scene.invalidate()
@@ -84,7 +85,10 @@ priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
 /// Presses some keys and saves a picture of our own window, at whatever size and scale the compositor gave it.
 pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     for _i in 0..20u64 { drain(mut win, mut a, 10); let _ = bled.frame(mut win, mut a, false) }
+    a.vim.now = std.sys.Clock.now()
     keys(mut a, press)
+    // As if somebody stopped to think, so the hints are in the picture.
+    let _ = a.tick(a.vim.now + bled.app.THINKING)
     for _i in 0..3u64 { let _ = bled.frame(mut win, mut a, false); drain(mut win, mut a, 10) }
     let size = win.sh.pixel_size()
     std.sys.Stdio.eprintln("window ${a.w} x ${a.h} pt, ${size.w} x ${size.h} px, cell ${a.cell_w}")
@@ -124,6 +128,9 @@ pub fn text() needs { std.sys.Clock, std.sys.Stdio } {
     vim(mut v, "vim, moving by word", "\u{1b}500000G", "w")
     vim(mut v, "vim, dd and u", "", "ddu")
 
+    vim(mut v, "vim, 2000 cursors typing", "gg0fr haciwX", "x")
+    vim(mut v, "vim, 2000 cursors moving", "\u{1b}", "wb")
+    vim(mut v, "vim, 2000 cursors deleting", "", "x")
     let t1 = std.sys.Clock.now()
     r.delete(1000, r.len() - 1000)
     std.sys.Stdio.eprintln("delete nearly all of it: ${(std.sys.Clock.now() - t1) / 1000} us (${sum % 10})")
@@ -140,7 +147,7 @@ priv fn vim(mut v: bled.vim.Vim, name: str, before: str, keys: str) needs { std.
     for c in std.text.chars(before) { let k: u32 = c; let _ = v.key(k) }
     let heap = std.perf.heap_allocs()
     let took: Vec<u64> = Vec.with_capacity(9000)
-    for _i in 0..(9000 / keys.len()) {
+    for _i in 0..(9000 / v.sels.len() / keys.len() + 20) {
         for c in std.text.chars(keys) {
             let k: u32 = c
             let t = std.sys.Clock.now()

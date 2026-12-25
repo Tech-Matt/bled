@@ -26,9 +26,84 @@ fn shifted(p: u64, from: u64, to: u64, len: u64, sticky: bool) -> u64 {
     if p >= to { p - (to - from) + len } else { from }
 }
 
+/// Edits that many cursors make from the last one to the first, waiting to move the positions.
+///
+/// Moving two thousand cursors for each of two thousand edits takes 20 ms per key, and that's three
+/// missed frames. Since each edit lies before the ones already done, they can wait: a position then
+/// moves by the sum of everything in front of it, and that's a lookup.
+struct Late {
+    on: bool = false
+    /// How many cursors it takes to be worth it.
+    many: u64 = 16
+    edits: Vec<Moves>
+    /// For each cursor, how many edits were done when it was last put somewhere. Only the later ones
+    /// still have to move it.
+    since: Vec<u64>
+}
+
+/// `sum` is how much this edit and all before it grew the text.
+@derive(Copy)
+struct Moves { from: u64, to: u64, len: u64, sum: i64 }
+
+/// Moves everything first if something at `at` can't wait. That's when a cursor's Ctrl-W reached
+/// over the cursor before it, or two of them are on the line that's being indented.
+fn Vim.in_front(mut v: Vim, at: u64) {
+    let n = v.late.edits.len()
+    if v.late.on && n > 0 && at > v.late.edits[n - 1].from { v.catch_up(); v.hold_back() }
+}
+
+/// From here on edits wait, until `catch_up`.
+fn Vim.hold_back(mut v: Vim) {
+    if v.sels.len() < v.late.many || v.late.on { return }
+    v.late.on = true
+    v.late.edits.clear()
+    v.late.since.clear()
+    for _i in 0..v.sels.len() { v.late.since.push(0) }
+}
+
+fn Vim.catch_up(mut v: Vim) {
+    if !v.late.on { return }
+    v.late.on = false
+    if v.late.edits.is_empty() { return }
+    for i in 0..v.sels.len() {
+        let e = v.late.since[i]
+        v.sels[i].anchor = v.late.moved(v.sels[i].anchor, e, false)
+        v.sels[i].head = v.late.moved(v.sels[i].head, e, false)
+    }
+    for i in 0..MARKS { v.marks[i] = v.late.moved(v.marks[i], 0, false) }
+    for p in mut v.ins.starts { p = v.late.moved(p, 0, true) }
+    for i in 0..v.old_sels.len() {
+        v.old_sels[i].anchor = v.late.moved(v.old_sels[i].anchor, 0, false)
+        v.old_sels[i].head = v.late.moved(v.old_sels[i].head, 0, false)
+    }
+}
+
+/// What doing `shifted` for every edit from number `e` on would give.
+fn Late.moved(l: Late, p: u64, e: u64, sticky: bool) -> u64 {
+    if p == NOWHERE { return p }
+    // They go down, so this finds the first one that isn't behind `p`.
+    let (lo, hi) = (e, l.edits.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let from = l.edits[mid].from
+        if p < from || (sticky && p == from) { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == l.edits.len() { return p }
+    let m = l.edits[lo]
+    let rest = l.edits[l.edits.len() - 1].sum - m.sum
+    (shifted(p, m.from, m.to, m.len, sticky).to_i64() + rest).to_u64()
+}
+
 /// Every change to the text goes through here, so cursors, marks and the rest move along with it.
 fn Vim.edit(mut v: Vim, from: u64, to: u64, text: [u8]) {
     v.buf.replace(from, to, text)
+    if v.late.on {
+        v.in_front(to)
+        let n = v.late.edits.len()
+        let before: i64 = if n == 0 { 0 } else { v.late.edits[n - 1].sum }
+        v.late.edits.push(Moves { from, to, len: text.len, sum: before + text.len.to_i64() - (to - from).to_i64() })
+        return
+    }
     for s in mut v.sels {
         s.anchor = shifted(s.anchor, from, to, text.len, false)
         s.head = shifted(s.head, from, to, text.len, false)
@@ -185,20 +260,21 @@ fn Vim.apply(mut v: Vim, c: Cmd, found: [Range], shape: Shape, big: bool, times:
     v.buf.begin(v.sels.view_of())
     // From the last one back, so the ranges we haven't done yet stay where they are.
     let spots: Vec<u64> = Vec.filled(rs.len, 0)
+    let sizes: Vec<u64> = Vec.filled(rs.len, 0)
+    v.hold_back()
     let k = rs.len
     while k > 0 {
         k -= 1
         let g = rs[k]
         if !g.ok { continue }
-        let before = v.buf.rope.len()
         spots[k] = v.change_range(c.op, g, times)
-        // What we just did moved everything after it. With `dd` on every line of a file there may be
-        // less left than what went, and then the cursors all end up at the start.
-        let after = v.buf.rope.len()
-        for m in (k + 1)..rs.len {
-            if rs[m].ok { spots[m] = if spots[m] + after > before { spots[m] + after - before } else { 0 } }
-        }
+        sizes[k] = v.buf.rope.len()
     }
+    v.catch_up()
+    // Each one moved everything after it. With `dd` on every line of a file there may be less left
+    // than what went, and then the cursors all end up at the start.
+    let size = v.buf.rope.len()
+    for m in 0..rs.len { if rs[m].ok { spots[m] = if spots[m] + size > sizes[m] { spots[m] + size - sizes[m] } else { 0 } } }
     for m in 0..rs.len { if rs[m].ok && rs[m].row == 0 { v.put_cursor(rs[m].sel, std.num.min(spots[m], v.buf.rope.len())) } }
     if c.op == .Change {
         v.begin_insert(1, false)
@@ -206,9 +282,10 @@ fn Vim.apply(mut v: Vim, c: Cmd, found: [Range], shape: Shape, big: bool, times:
         v.ins.fresh_indent = rs[0].lines && at_eol(v.buf.rope, at) && !at_bol(v.buf.rope, at)
         return
     }
+    let mine: Vec<Range> = Vec.filled(v.sels.len(), Range {})
+    for x in rs { if x.row == 0 { mine[x.sel] = x } }
     for i in 0..v.sels.len() {
-        let g = Range {}
-        for x in rs { if x.sel == i && x.row == 0 { g = x } }
+        let g = mine[i]
         let at = std.num.min(v.sels[i].head, v.buf.rope.len())
         let r = v.buf.rope
         if g.ok && g.lines && (c.op == .Delete || c.op == .Right || c.op == .Left) {
@@ -346,7 +423,7 @@ fn Vim.store(mut v: Vim, c: Cmd, rs: [Range], shape: Shape, big: bool) {
     for g in rs {
         if !g.ok { continue }
         // The rows of two blocks side by side take turns, so look for the part this one belongs to.
-        let last: u64 = 0
+        let last = if shape == .Block { 0 } else { owners.len() }
         while last < owners.len() && owners[last] != g.sel { last += 1 }
         if last == owners.len() { parts.push(std.bytes.Bytes.new()); owners.push(g.sel) } else { parts[last].push_str("\n"); many = true }
         v.buf.rope.read(g.from, g.to, mut parts[last])

@@ -1,0 +1,191 @@
+namespace bled.vim
+
+/// Hunt: pick the places you want one by one, then change them all at once.
+///
+/// `Space h` marks every match of the word under the cursor, or of the selection, as prey. `n` takes
+/// one, `x` lets it go, `a` takes the rest. The first key that means something else ends the hunt,
+/// so `ciw` right after picking already works on everything you took.
+pub struct Hunt {
+    on: bool
+    prey: Vec<Prey>
+    /// The one being decided about.
+    now: u64
+    /// It began with a selection, so the matches end up selected as well.
+    whole: bool
+    /// There were more matches than we want to keep.
+    more: bool
+    /// What was decided, for `u`. Each step is where it starts in `log`, because `a` decides many.
+    log: Vec<u64>
+    steps: Vec<u64>
+}
+
+@derive(Copy)
+pub struct Prey { from: u64, to: u64, fate: Fate }
+
+@derive(Copy, Eq)
+pub enum Fate { Free, Taken, Gone }
+
+/// Every key you type goes to every cursor, so there has to be an end to it.
+pub const MOST_PREY: u64 = 2000
+priv const LONGEST: u64 = 4096
+
+fn Hunt.new() -> Hunt { Hunt { on: false, prey: [], now: 0, whole: false, more: false, log: [], steps: [] } }
+
+/// Finds `what` between `from` and `to`, letter for letter. With `word`, only where it's a word of
+/// its own. False if it had to stop because there's no room for more.
+priv fn track(r: bled.text.Rope, what: [u8], word: bool, from: u64, to: u64, most: u64, mut out: Vec<Prey>) -> bool {
+    let bite: u64 = 1 << 20
+    let buf = std.bytes.Bytes.new()
+    let at = from
+    while at < to {
+        // Each bite overlaps the next one a little, or a match across the cut would be missed.
+        let end = std.num.min(at + bite + what.len, to)
+        buf.clear()
+        r.read(at, end, mut buf)
+        let i: u64 = 0
+        loop {
+            let hit = std.bytes.find(buf.view_of(), i, buf.len(), what)
+            if hit + what.len > buf.len() { break }
+            let p = at + hit
+            // Asking the text about every `e` in a big file would take a while, and most of them have
+            // a letter right next to them.
+            let inner = word && ((hit > 0 && is_plain(buf.byte(hit - 1))) || (hit + what.len < buf.len() && is_plain(buf.byte(hit + what.len)))) && is_plain(what[0])
+            if inner { i = hit + 1; continue }
+            if word && !(run_start(r, p, false) == p && run_end(r, p, false) == p + what.len) { i = hit + 1; continue }
+            if out.len() >= most { return false }
+            out.push(Prey { from: p, to: p + what.len, fate: .Free })
+            i = hit + what.len
+        }
+        if end == to { break }
+        at += std.num.max(i, bite)
+    }
+    true
+}
+
+priv fn is_plain(c: u8) -> bool { is_digit(c) || c == '_' || ((c | 32) >= 'a' && (c | 32) <= 'z') }
+
+fn Vim.start_hunt(mut v: Vim) -> bool {
+    let r = v.buf.rope
+    let from: u64 = 0
+    let to: u64 = 0
+    let whole = v.is_visual()
+    if whole {
+        if v.mode == .VisualBlock { return v.sorry("Hunt needs one piece of text, not a block") }
+        let g = v.selected(v.mode)[v.main()]
+        from = g.from
+        to = g.to
+    } else {
+        let .Some(w) = near_word(r, v.sels[v.main()].head) else { return v.sorry("There's no word here to hunt") }
+        from = w.lo
+        to = w.hi
+    }
+    if from == to { return v.sorry("There's nothing here to hunt") }
+    if to - from > LONGEST { return v.sorry("That's too much text to hunt for") }
+    let what = std.bytes.Bytes.new()
+    r.read(from, to, mut what)
+    // From here to the end first, so when there are too many, the near ones are in.
+    let after: Vec<Prey> = []
+    let fits = track(r, what.view_of(), !whole, from, r.len(), MOST_PREY, mut after)
+    let before: Vec<Prey> = []
+    let fits_too = track(r, what.view_of(), !whole, 0, from, MOST_PREY - after.len(), mut before)
+    v.hunt.now = before.len()
+    for p in after { before.push(p) }
+    v.hunt.prey = move before
+    v.hunt.on = true
+    v.search.lit = false
+    v.hunt.whole = whole
+    v.hunt.more = !(fits && fits_too)
+    v.hunt.log.clear()
+    v.hunt.steps.clear()
+    true
+}
+
+/// The first one that reaches `at` or lies after it.
+pub fn Hunt.first_from(h: Hunt, at: u64) -> u64 {
+    let (lo, hi) = (0u64, h.prey.len())
+    while lo < hi { let mid = (lo + hi) / 2; if h.prey[mid].to < at { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+pub fn Hunt.count(h: Hunt, fate: Fate) -> u64 {
+    let n: u64 = 0
+    for p in h.prey { if p.fate == fate { n += 1 } }
+    n
+}
+
+/// Goes to the next one that isn't decided yet, around the end if it has to.
+priv fn Hunt.next(mut h: Hunt, back: bool) -> bool {
+    let n = h.prey.len()
+    for k in 1..n {
+        let i = if back { (h.now + n - k) % n } else { (h.now + k) % n }
+        if h.prey[i].fate == .Free { h.now = i; return true }
+    }
+    false
+}
+
+priv fn Hunt.decide(mut h: Hunt, fate: Fate) -> bool {
+    if h.prey[h.now].fate != .Free { return false }
+    h.steps.push(h.log.len())
+    h.log.push(h.now)
+    h.prey[h.now].fate = fate
+    let _ = h.next(false)
+    true
+}
+
+/// A key during a hunt. None if it isn't one of ours: then the hunt is over, and the key goes on to
+/// whatever it normally does, with a cursor on everything that was taken.
+fn Vim.hunt_key(mut v: Vim, k: u32) -> Option<bool> {
+    match k {
+        'n' => .Some(v.hunt.decide(.Taken)), 'x' => .Some(v.hunt.decide(.Gone))
+        'j' | K_DOWN => .Some(v.hunt.next(false)), 'k' | K_UP | 'N' => .Some(v.hunt.next(true))
+        'a' => {
+            v.hunt.steps.push(v.hunt.log.len())
+            for i in 0..v.hunt.prey.len() {
+                if v.hunt.prey[i].fate == .Free { v.hunt.prey[i].fate = .Taken; v.hunt.log.push(i) }
+            }
+            .Some(true)
+        }
+        'u' | BACK | DEL => {
+            if v.hunt.steps.len() == 0 { return .Some(false) }
+            let to = v.hunt.steps[v.hunt.steps.len() - 1]
+            for i in to..v.hunt.log.len() { let p = v.hunt.log[i]; v.hunt.prey[p].fate = .Free }
+            v.hunt.now = if to < v.hunt.log.len() { v.hunt.log[to] } else { v.hunt.now }
+            v.hunt.log.truncate(to)
+            v.hunt.steps.truncate(v.hunt.steps.len() - 1)
+            .Some(true)
+        }
+        ESC => { v.hunt.on = false; .Some(true) }
+        ENTER => { v.end_hunt(); .Some(true) }
+        _ => { v.end_hunt(); .None }
+    }
+}
+
+/// Puts a cursor on everything that was taken, or just on the current one if nothing was.
+priv fn Vim.end_hunt(mut v: Vim) {
+    v.hunt.on = false
+    if v.hunt.count(.Taken) == 0 { v.hunt.prey[v.hunt.now].fate = .Taken }
+    let from = v.sels[0].head
+    if v.is_visual() { v.leave_visual() }
+    v.sels.clear()
+    for p in v.hunt.prey {
+        if p.fate != .Taken { continue }
+        let head = if v.hunt.whole { prev(v.buf.rope, p.to) } else { p.from }
+        v.sels.push(bled.text.Sel { anchor: p.from, head, want: FROM_POS })
+    }
+    if v.hunt.whole { v.mode = .Visual }
+    v.marks[MARK_JUMP] = from
+    v.hunt.prey.clear()
+}
+
+/// The cursor to follow: the first one on screen, or the first of all if none is. With cursors all
+/// over the file, always following the first would throw you to the top at every key.
+pub fn Vim.main(v: Vim) -> u64 {
+    if v.sels.len() == 1 { return 0 }
+    let r = v.buf.rope
+    let last = r.line_count() - 1
+    if v.top > last { return 0 }
+    let from = r.line_start(v.top)
+    let to = r.line_end(std.num.min(v.top + std.num.max(v.rows, 1) - 1, last))
+    for i in 0..v.sels.len() { if v.sels[i].head >= from && v.sels[i].head <= to { return i } }
+    0
+}

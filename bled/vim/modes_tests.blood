@@ -1,0 +1,274 @@
+namespace bled.vim_modes_tests
+
+/// Plays keys on a text and gives back the text.
+priv fn play(text: str, keys: str) -> str {
+    let v = start(text, keys)
+    let out = ""
+    v.buf.rope.to_text(0, v.buf.rope.len(), mut out)
+    out
+}
+
+priv fn start(text: str, keys: str) -> bled.vim.Vim {
+    let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(text))
+    for c in std.text.chars(keys) { let k: u32 = c; let _ = v.key(k) }
+    v
+}
+
+/// What's selected, whole lines without the last newline.
+priv fn held(v: bled.vim.Vim) -> str {
+    let (a, b) = (std.num.min(v.sels[0].anchor, v.sels[0].head), std.num.max(v.sels[0].anchor, v.sels[0].head))
+    let r = v.buf.rope
+    let out = ""
+    if v.mode == .VisualLine { r.to_text(r.line_start(r.line_of(a)), r.line_end(r.line_of(b)), mut out) }
+    else { r.to_text(a, bled.vim.next(r, b), mut out) }
+    out
+}
+
+test "hunt: take some, skip some, and change them all" {
+    let t = "foo bar foo\nfood foo\nfoo"
+    assert play(t, " hnxnciwX\u{1b}") == "X bar foo\nfood X\nfoo"
+    // The cursor doesn't have to be at the start of the word, and it starts from there.
+    assert play(t, "jw hnniY\u{1b}") == "foo bar foo\nfood Yfoo\nYfoo"
+    assert play(t, " haciwX\u{1b}") == "X bar X\nfood X\nX"
+    // Nothing taken means the one you're looking at.
+    assert play(t, " hxciwX\u{1b}") == "foo bar X\nfood foo\nfoo"
+    // Every cursor is a full Vim cursor: undo is one step, `.` and counts work on all of them.
+    assert play(t, " haciwX\u{1b}u") == t
+    assert play(t, " ha\r2rz.") == "zzz bar zzz\nfood zzz\nzzz"
+    assert play("a1 a1 a1 b b b", " ha\rdw") == "b b b"
+}
+
+test "hunt: changing your mind" {
+    let t = "foo foo foo"
+    assert play(t, " hnnuciwX\u{1b}") == "X foo foo"
+    assert play(t, " hnauciwX\u{1b}") == "X foo foo"
+    assert play(t, " ha\u{1b}iX\u{1b}") == "Xfoo foo foo"
+    assert play(t, " hjnciwX\u{1b}") == "foo X foo"
+    assert play(t, " huuuunciwX\u{1b}") == "X foo foo"
+    // Taking the last one doesn't end it, so one `x` too many deletes nothing.
+    assert play(t, " hnnnxxx\u{1b}") == t
+}
+
+test "hunt: a selection finds itself anywhere, over lines too" {
+    assert play("foobar barfoo foo", "vll hacX\u{1b}") == "Xbar barX X"
+    assert play("a(1);\nb\na(1);\nb\nc", "vj had") == "\n\nc"
+    assert play("x\ny\nz\nx\ny\nz", "Vj had") == "\nz\n\nz"
+    assert play("", " h") == ""
+    assert play("ab ab", "v had") == "b b"
+}
+
+test "hunt: matches far apart in a big text are all found once" {
+    let all = std.bytes.Bytes.new()
+    for i in 0..60_000u64 { all.push_str(if i % 100 == 0 { "prey and some more text around it\n" } else { "prey_ is another word, héllo\n" }) }
+    let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(all.view_of()))
+    for c in std.text.chars("50%/prey \r h") { let k: u32 = c; let _ = v.key(k) }
+    assert v.hunt.prey.len() == 600
+    let sorted = true
+    for i in 1..v.hunt.prey.len() { if v.hunt.prey[i].from <= v.hunt.prey[i - 1].from { sorted = false } }
+    assert sorted
+    assert v.hunt.prey[v.hunt.now].from == v.sels[0].head
+}
+
+const CODE: str = "fn a() {\n    one(x, \"(\", y(2));\n\n    if x {\n        two();\n    } else {\n        three();\n    }\n    four();\n}\n\nfn b() {\n}"
+
+test "vein: out, in and sideways" {
+    let two = "        two();"
+    let whole_if = "    if x {\n        two();\n    } else {\n        three();\n    }"
+    assert held(start(CODE, "4j v")) == two
+    assert held(start(CODE, "4j vk")) == whole_if
+    assert held(start(CODE, "4j vkl")) == "    four();"
+    assert held(start(CODE, "4j vkh")) == "    one(x, \"(\", y(2));"
+    assert held(start(CODE, "4j vkll")) == "    four();"
+    assert held(start(CODE, "4j v2kl")) == "fn b() {\n}"
+    assert held(start(CODE, "G vh")).starts_with("fn a()")
+    // Any part of the `if` that isn't inside it means all of it.
+    assert held(start(CODE, "5j v")) == whole_if
+    assert held(start(CODE, "7j v")) == whole_if
+    assert held(start(CODE, "3j v")) == whole_if
+    // Back in goes where you came from.
+    assert held(start(CODE, "6j vkj")) == "        three();"
+    assert held(start(CODE, "3j vj")) == two
+    // At the end there's nowhere to go, and nothing changes.
+    assert held(start(CODE, "4j v9k")).starts_with("fn a()")
+}
+
+test "vein: between the brackets of a line" {
+    assert held(start(CODE, "j vj")) == "x, \"(\", y(2)"
+    assert held(start(CODE, "j vjj")) == "2"
+    assert held(start(CODE, "j vjjk")) == "x, \"(\", y(2)"
+    assert held(start(CODE, "j vjk")) == "    one(x, \"(\", y(2));"
+    assert held(start("f(a)(b, (c)) + g[d]", " vjl")) == "b, (c)"
+    assert held(start("f(a)(b, (c)) + g[d]", " vjll")) == "d"
+    assert held(start("f(a)(b, (c)) + g[d]", " vjlh")) == "a"
+    assert held(start("f(a)(b, (c)) + g[d]", " vjljl")) == "c"
+    assert held(start("f(())", " vjj")) == "()"
+    assert held(start("don't (stop)", " vj")) == "stop"
+    assert play("f(a, b);", " vjcx\u{1b}") == "f(x);"
+}
+
+test "vein: operators, counts, dot and undo" {
+    let t = "def a():\n    x\n\n    y\n\ndef b():\n    z\nend = 1"
+    assert play(t, " vd") == "\ndef b():\n    z\nend = 1"
+    assert play(t, " vdj.") == "\nend = 1"
+    assert play(t, " vdj.uu") == t
+    assert play(t, "j vk>") == "    def a():\n        x\n\n        y\n\ndef b():\n    z\nend = 1"
+    assert play("a\nb\nc\nd", " v2ld") == "a\nb\nd"
+    assert play("if x:\n    y\nelse:\n    z\nw", "3j vkd") == "w"
+    assert play("a(function(){\n    b\n});\ndone();", " vd") == "done();"
+    assert play("if (x)\n{\n    y\n}\nw", "2j vkd") == "w"
+    assert play("// a\n// b\nf()\n// c", " vd") == "f()\n// c"
+    assert play("// a\n// b\nf()\n// c", " vld") == "// a\n// b\n// c"
+    assert play("# a\n# b\n#[x]\nf()", " vd") == "#[x]\nf()"
+    // Any other motion makes it an ordinary selection.
+    assert held(start("ab\ncd\nef", " vG")) == "ab\ncd\nef"
+    assert !start("ab\ncd\nef", " vG").vein
+}
+
+test "vein with a cursor on every match" {
+    assert play("f(1);\ng(2);\nf(3);", " ha\r vd") == "g(2);"
+}
+
+/// Random keys mustn't crash anything, and undo has to bring everything back.
+test "hunt and vein survive nonsense" {
+    let keys = [" h", " v", "n", "x", "a", "u", "j", "k", "h", "l", "\u{1b}", "\r", "d", "ciwé\u{1b}", ".", "V", "v", "w", "3k", "o", "p", "2l", "\u{16}", "G", "gg", ">", "A(\u{1b}", "yy"]
+    let seed: u64 = 99
+    let bad: u64 = 0
+    for _round in 0..400u64 {
+        let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(CODE))
+        for _k in 0..40u64 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            for c in std.text.chars(keys[seed / 65536 % keys.len()]) { let k: u32 = c; let _ = v.key(k) }
+            for s in v.sels { if s.head > v.buf.rope.len() || s.anchor > v.buf.rope.len() { bad += 1 } }
+            if v.sels.len() == 0 { bad += 1 }
+        }
+        for c in std.text.chars("\u{1b}\u{1b}") { let k: u32 = c; let _ = v.key(k) }
+        while v.buf.now != 0 { if v.buf.undo() is .None { break } }
+        let out = ""
+        v.buf.rope.to_text(0, v.buf.rope.len(), mut out)
+        if out != CODE { bad += 1 }
+    }
+    assert bad == 0
+}
+
+test "zt, zz and zb put the line where they say" {
+    let all = std.bytes.Bytes.new()
+    for _i in 0..200u64 { all.push_str("some words to go through\n") }
+    let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(all.view_of()))
+    v.rows = 20
+    for c in std.text.chars("100Gzt") { let k: u32 = c; let _ = v.key(k) }
+    assert v.top == 99
+    for c in std.text.chars("zb") { let k: u32 = c; let _ = v.key(k) }
+    assert v.top == 80
+    for c in std.text.chars("zz") { let k: u32 = c; let _ = v.key(k) }
+    assert v.top == 89
+}
+
+/// The hints after some keys, as `key@byte` in the order they were found.
+priv fn hints(text: str, keys: str) -> str {
+    let v = start(text, keys)
+    let found: Vec<bled.vim.Aim> = []
+    v.aims(mut found)
+    let out = ""
+    for a in found {
+        if out.len() > 0 { out.push(" ") }
+        out.push_scalar(a.key)
+        if a.then != 0 { out.push_scalar(a.then) }
+        out.push("@${a.at}")
+    }
+    out
+}
+
+test "aim: shows where the operator would go" {
+    assert hints("one two three\nfour", "d") == "w@4 e@2 $@12 j@14 G@14" || hints("one two three\nfour", "d") == "w@4 e@2 $@12 }@17 j@14"
+    assert hints("one two three", "wd").contains("b@0")
+    // Counts belong to it, on either side of the operator.
+    assert hints("one two three", "2d").contains("w@8")
+    assert hints("one two three", "d2").contains("w@8")
+    // `cw` stops before the space, where `dw` doesn't.
+    assert hints("one two three", "c").contains("w@2")
+    assert hints("f(a, b)", "2lci").contains("(@")
+    // Nothing without an operator, and nothing once any letter will do.
+    assert hints("one two", "") == "" && hints("one two", "2") == "" && hints("one two", "g") == ""
+    assert hints("one two", "df") == "" && hints("one two", "d/") == "" && hints("one two", "vd") == ""
+}
+
+/// The promise is that pressing the key goes where the hint is. `y` leaves the text alone, so the
+/// marks around what was yanked say where it went.
+test "aim: every hint tells the truth" {
+    let text = "fn a(b: [u8], c: str) {\n    let x = \"one two\";\n\n    call(x, (y));\n}\n\nend.of it"
+    let bad = ""
+    for i in 0..text.len() {
+        for op in ["d", "gU", "y2"] {
+            let v = start(text, "")
+            v.sels[0] = bled.text.Sel { anchor: i, head: bled.vim.resting(v.buf.rope, i, false), want: bled.vim.FROM_POS }
+            let at = v.sels[0].head
+            for c in std.text.chars(op) { let k: u32 = c; let _ = v.key(k) }
+            let found: Vec<bled.vim.Aim> = []
+            v.aims(mut found)
+            // Asking mustn't change anything.
+            if v.sels[0].head != at || v.keys.len() != op.len() { bad.push("moved ") }
+            for a in found {
+                let w = start(text, "")
+                w.sels[0] = bled.text.Sel { anchor: at, head: at, want: bled.vim.FROM_POS }
+                if op == "y2" { let _ = w.key('2') }
+                let _ = w.key(a.key)
+                if a.then != 0 { let _ = w.key(a.then) }
+                // Without an operator the cursor can't stand behind the last letter, or go on past
+                // the end of the line with `w`.
+                let there = w.sels[0].head
+                if there == a.at || bled.vim.resting(v.buf.rope, a.at, false) == there { continue }
+                // `y2w` stops at the end of the line and `2w` doesn't, so ask a real operator.
+                let y = start(text, "")
+                y.sels[0] = bled.text.Sel { anchor: at, head: at, want: bled.vim.FROM_POS }
+                for c in std.text.chars(if op == "y2" { "y2" } else { "y" }) { let k: u32 = c; let _ = y.key(k) }
+                let _ = y.key(a.key)
+                let end = y.marks[bled.vim.MARK_TO]
+                // Something that ends at the start of a line leaves the newline before it alone.
+                if bled.vim.at_bol(v.buf.rope, a.at) && end + 1 == a.at { continue }
+                if end != a.at && end != bled.vim.next(v.buf.rope, a.at) { bad.push("$op${std.text.from_scalar(a.key)} at $at: ${a.at} not $there or $end; ") }
+            }
+        }
+    }
+    assert bad == ""
+}
+
+test "wounds: jump to what changed" {
+    let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes("a b c\nd e f\ng h i"))
+    v.buf.log.on = true
+    for c in std.text.chars("iX\u{1b}jjx0") { let k: u32 = c; let _ = v.key(k) }
+    let spots: Vec<u64> = []
+    for c in std.text.chars("]w[w[w") { let k: u32 = c; let _ = v.key(k); if v.keys.len() == 0 { spots.push(v.sels[0].head) } }
+    assert spots[0] == 13 || spots[0] == 0
+    assert start("abc", "]w").message.len() > 0
+}
+
+/// With many cursors, edits wait and the positions move once at the end. That has to give the same
+/// text, cursors and marks as moving everything after each edit.
+test "many cursors do what few cursors do" {
+    let line = "  ab cd, ab(ab) x ab\n"
+    let keys = ["ciwX\u{1b}", "cwlonger\u{1b}", "i\t\u{1b}", "a\r\u{1b}", "dw", "dd", "x", "D", "cc y\u{1b}", ">>", "<<", "gUiw", "yiwP", "A;\u{1b}", "Oz\u{1b}", "rq", "db", "daw", "s\u{7f}\u{7f}\u{1b}", "ea\u{17}\u{1b}", "A\u{17}\u{17}q\u{1b}", "A\u{15}\u{1b}", "i\u{14}\u{1b}", "Rzz\t\u{7f}\u{1b}", "3ihe\u{1b}", "J", "~", "dj", "2x", ".", "u", "p", "w", "b", "j", "0", "$", "vey", "vld", "Vc!\u{1b}", "ma", "`a", "gv\u{1b}", "yyp"]
+    let text = ""
+    for _i in 0..8u64 { text.push(line) }
+    let seed: u64 = 4242
+    let bad = ""
+    for round in 0..600u64 {
+        let v = start(text, "w ha\r")
+        let w = start(text, "w ha\r")
+        v.late.many = 2
+        w.late.many = 1_000_000
+        let did = ""
+        for step in 0..8u64 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            // The first rounds try each key on its own, on fresh cursors.
+            let k = keys[if step == 0 { round % keys.len() } else { seed / 65536 % keys.len() }].clone()
+            did.push(k)
+            for c in std.text.chars(k) { let x: u32 = c; let _ = v.key(x); let _ = w.key(x) }
+            let a = ""
+            let b = ""
+            v.buf.rope.to_text(0, v.buf.rope.len(), mut a)
+            w.buf.rope.to_text(0, w.buf.rope.len(), mut b)
+            if a != b || v.sels.view_of() != w.sels.view_of() || v.marks[0] != w.marks[0] { bad.push("$did; "); break }
+        }
+    }
+    assert bad == ""
+}

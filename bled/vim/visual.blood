@@ -5,6 +5,12 @@ fn Vim.run_visual(mut v: Vim, c: Cmd) -> bool {
     if c.op != .None { return v.visual_op(c, c.op, mode) }
     if c.pre == 0 && (c.key == 'i' || c.key == 'a') { return v.select_object(c) }
     if c.key == ESC { v.leave_visual(); return true }
+    if c.pre == ' ' { return v.special(c.key) }
+    if v.vein {
+        if c.pre == 0 && vein_dir(c.key) != 0 { return v.vein_move(vein_dir(c.key), std.num.max(c.count, 1)) }
+        // `w` or `$` make it an ordinary selection that starts from this block.
+        if v.motion(c) is .Some(_) { v.vein = false }
+    }
     if v.motion(c) is .Some(m) { if c.key != DEL && c.key != BACK { return v.go(m, c.count) } }
     if v.scroll(c) is .Some(ok) { return ok }
     if c.pre == 'g' {

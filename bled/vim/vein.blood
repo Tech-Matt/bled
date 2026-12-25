@@ -1,0 +1,284 @@
+namespace bled.vim
+
+/// Vein: move through code by structure instead of by letters.
+///
+/// `Space v` selects the block the cursor is on. `k` goes out to the block around it, `j` in, and `h`
+/// and `l` to its neighbours. It's a visual selection the whole time, so `d`, `c`, `y` and `>` just
+/// work.
+///
+/// There's no syntax tree behind this. A block is a line and whatever is indented under it, up to
+/// and including the bracket or `else` that closes it, and inside a single line it's what's between
+/// two brackets. That's right for code that's formatted the way everybody formats it.
+@derive(Copy, Eq)
+struct Node {
+    lines: bool
+    /// Line numbers for lines, and byte positions otherwise, both ends included.
+    from: u64
+    to: u64
+}
+
+/// Looking for a parent can mean going up through a whole file. This many lines is a few hundredths
+/// of a second, and no block that matters is longer.
+priv const FARTHEST: u64 = 50_000
+
+/// How deep a line is indented. None if there's nothing on it.
+priv fn depth(r: bled.text.Rope, line: u64, tab: u64) -> Option<u64> {
+    let at = first_text(r, r.line_start(line))
+    if at_eol(r, at) { .None } else { .Some(column(r, at, tab)) }
+}
+
+/// True for a line that belongs to the one above it although it's just as deep, like `}`,
+/// `} else {`, a `{` on its own line, or Python's `else:`.
+priv fn is_tail(r: bled.text.Rope, line: u64) -> bool {
+    let at = first_text(r, r.line_start(line))
+    // Lines of comment in a row are one thing. Going through them one by one gets old quickly.
+    if line > 0 && is_comment(r, at) && is_comment(r, first_text(r, r.line_start(line - 1))) { return true }
+    match r.byte(at) { '}' | ')' | ']' | '{' => { return true }, _ => () }
+    if kind(r, at, false) != 2 { return false }
+    let n = run_end(r, at, false) - at
+    if n < 2 || n > 7 { return false }
+    let word = ""
+    r.to_text(at, at + n, mut word)
+    let i = at + n
+    while is_blank(r.byte(i)) { i += 1 }
+    let then = r.byte(i)
+    match word {
+        "else" | "elif" | "except" | "finally" | "catch" => then != '='
+        // `done();` and `end = 1` are ordinary code that only starts like the end of a block.
+        "end" | "fi" | "done" | "esac" => then != '=' && then != '(' && then != '.' && then != ':' && then != ','
+        _ => false
+    }
+}
+
+priv fn is_comment(r: bled.text.Rope, at: u64) -> bool {
+    let (a, b) = (r.byte(at), r.byte(at + 1))
+    // `#include` and `#[test]` aren't comments, but `# this` is.
+    (a == '/' && b == '/') || (a == '-' && b == '-') || (a == '#' && (b == ' ' || b == '#'))
+}
+
+/// The first line of the block that `line` begins, continues or closes.
+priv fn top_of(r: bled.text.Rope, line: u64, tab: u64) -> u64 {
+    if !is_tail(r, line) { return line }
+    let d = depth(r, line, tab) ?? 0
+    let i = line
+    while i > 0 && line - i < FARTHEST {
+        i -= 1
+        let .Some(x) = depth(r, i, tab) else { continue }
+        if x < d { return line }
+        if x == d && !is_tail(r, i) { return i }
+    }
+    line
+}
+
+/// The whole block that starts on `top`.
+priv fn block(r: bled.text.Rope, top: u64, tab: u64) -> Node {
+    let d = depth(r, top, tab) ?? 0
+    let end = top
+    let i = top + 1
+    while i < r.line_count() && i - top < FARTHEST {
+        if depth(r, i, tab) is .Some(x) {
+            if x < d || (x == d && !is_tail(r, i)) { break }
+            end = i
+        }
+        i += 1
+    }
+    Node { lines: true, from: top, to: end }
+}
+
+priv fn parent(r: bled.text.Rope, n: Node, tab: u64) -> Option<Node> {
+    let d = depth(r, n.from, tab) ?? 0
+    let i = n.from
+    while i > 0 && n.from - i < FARTHEST {
+        i -= 1
+        if depth(r, i, tab) is .Some(x) { if x < d { return .Some(block(r, top_of(r, i, tab), tab)) } }
+    }
+    .None
+}
+
+priv fn child(r: bled.text.Rope, n: Node, tab: u64) -> Option<Node> {
+    let d = depth(r, n.from, tab) ?? 0
+    for i in (n.from + 1)..(n.to + 1) {
+        if depth(r, i, tab) is .Some(x) { if x > d { return .Some(block(r, i, tab)) } }
+    }
+    // Nothing under it, so go on inside the line.
+    for p in pairs(r, n.from) { return .Some(p.node()) }
+    .None
+}
+
+priv fn sibling(r: bled.text.Rope, n: Node, back: bool, tab: u64) -> Option<Node> {
+    let d = depth(r, n.from, tab) ?? 0
+    if !back {
+        let i = n.to + 1
+        while i < r.line_count() {
+            if depth(r, i, tab) is .Some(x) { return if x == d { .Some(block(r, i, tab)) } else { .None } }
+            i += 1
+        }
+        return .None
+    }
+    let i = n.from
+    while i > 0 && n.from - i < FARTHEST {
+        i -= 1
+        let .Some(x) = depth(r, i, tab) else { continue }
+        if x < d { return .None }
+        if x == d && !is_tail(r, i) { return .Some(block(r, i, tab)) }
+    }
+    .None
+}
+
+/// Two brackets on one line, and how many others they're in.
+@derive(Copy)
+priv struct Pair { open: u64, close: u64, level: u64 }
+
+/// What's between them, or the brackets themselves if that's nothing.
+priv fn Pair.node(p: Pair) -> Node {
+    if p.close == p.open + 1 { Node { lines: false, from: p.open, to: p.close } }
+    else { Node { lines: false, from: p.open + 1, to: p.close - 1 } }
+}
+
+/// All pairs on a line, in the order they open. Brackets in strings don't count.
+priv fn pairs(r: bled.text.Rope, line: u64) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    let start = r.line_start(line)
+    let text = std.bytes.Bytes.new()
+    // Nobody moves through a minified file like this.
+    r.read(start, std.num.min(r.line_end(line), start + 10_000), mut text)
+    let b = text.view_of()
+    let open: Vec<u64> = []
+    let i: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if c == '"' || c == '`' || (c == '\'' && (i == 0 || !is_wordy(b[i - 1]))) {
+            // `don't` and Rust's `'a` have a quote that never closes, and then it isn't a string.
+            let end = i + 1
+            while end < b.len && b[end] != c { end += if b[end] == '\\' { 2 } else { 1 } }
+            if end < b.len { i = end }
+        } else if c == '(' || c == '[' || c == '{' {
+            open.push(out.len())
+            out.push(Pair { open: start + i, close: NOWHERE, level: open.len() - 1 })
+        } else if c == ')' || c == ']' || c == '}' {
+            if open.len() > 0 {
+                let k = open[open.len() - 1]
+                open.truncate(open.len() - 1)
+                out[k].close = start + i
+            }
+        }
+        i += 1
+    }
+    let whole: Vec<Pair> = []
+    for p in out { if p.close != NOWHERE { whole.push(p) } }
+    whole
+}
+
+priv fn is_wordy(c: u8) -> bool { is_digit(c) || c == '_' || ((c | 32) >= 'a' && (c | 32) <= 'z') || c >= 0x80 }
+
+/// The same moves between the brackets of a line.
+priv fn step_in_line(r: bled.text.Rope, n: Node, dir: u32, tab: u64) -> Option<Node> {
+    let line = r.line_of(n.from)
+    let all = pairs(r, line)
+    let me = all.len()
+    for i in 0..all.len() { if all[i].node() == n { me = i } }
+    if me == all.len() { return .None }
+    let p = all[me]
+    let best: Option<Node> = .None
+    if dir == 'k' {
+        for q in all { if q.open < p.open && q.close > p.close && q.level < p.level { best = .Some(q.node()) } }
+        return if best is .Some(_) { best } else { .Some(block(r, line, tab)) }
+    }
+    for q in all {
+        match dir {
+            'j' => if q.open > p.open && q.close < p.close { return .Some(q.node()) }
+            // A bracket that's less deep in between means it's a neighbour of something else.
+            'l' => if q.open > p.close { return if q.level == p.level { .Some(q.node()) } else { .None } }
+            _ => if q.close < p.open && q.level == p.level { best = .Some(q.node()) }
+        }
+    }
+    if dir == 'h' && best is .Some(b) {
+        for q in all { if q.level < p.level && q.open > b.to && q.open < p.open { return .None } }
+    }
+    best
+}
+
+priv fn Vim.node(v: Vim, i: u64) -> Node {
+    let (a, b) = (low(v.sels[i]), high(v.sels[i]))
+    if v.vein_lines { Node { lines: true, from: v.buf.rope.line_of(a), to: v.buf.rope.line_of(b) } }
+    else { Node { lines: false, from: a, to: b } }
+}
+
+/// Selects a block, with the cursor at its start. That's the end you want to see when it's longer
+/// than the screen.
+priv fn Vim.hold(mut v: Vim, i: u64, n: Node) {
+    let r = v.buf.rope
+    let (a, b) = if n.lines { (first_text(r, r.line_start(n.from)), r.line_start(n.to)) } else { (n.from, n.to) }
+    // On a single line both ends sit on the first letter, so leaving visual mode leaves you there.
+    v.sels[i] = bled.text.Sel { anchor: if n.lines && n.from == n.to { a } else { b }, head: a, want: FROM_POS }
+}
+
+fn Vim.start_vein(mut v: Vim) -> bool {
+    let r = v.buf.rope
+    if v.is_visual() { v.leave_visual() }
+    for i in 0..v.sels.len() {
+        let line = r.line_of(v.sels[i].head)
+        // On an empty line, the next one with something on it.
+        while line + 1 < r.line_count() && depth(r, line, v.tab) is .None { line += 1 }
+        v.hold(i, block(r, top_of(r, line, v.tab), v.tab))
+    }
+    v.mode = .VisualLine
+    v.vein = true
+    v.vein_lines = true
+    v.vein_way.clear()
+    v.tidy()
+    true
+}
+
+/// One of the four moves, `n` times.
+fn Vim.vein_move(mut v: Vim, dir: u32, n: u64) -> bool {
+    let moved = false
+    for _k in 0..n {
+        let was = v.node(0)
+        // `j` after `k` goes back where you came from, not to the first thing inside.
+        if dir == 'j' && v.sels.len() == 1 && v.vein_way.len() > 0 {
+            let back = v.vein_way[v.vein_way.len() - 1]
+            v.vein_way.truncate(v.vein_way.len() - 1)
+            v.hold(0, back)
+            v.set_vein(back.lines)
+            moved = true
+            continue
+        }
+        let to: Vec<Option<Node>> = []
+        let lines = true
+        for i in 0..v.sels.len() {
+            let at = v.node(i)
+            let next = v.vein_step(at, dir)
+            let end = next ?? at
+            if !end.lines { lines = false }
+            to.push(next)
+        }
+        // With several cursors, some could be in brackets and others on lines. One selection can't be
+        // both, so then nobody moves.
+        for i in 0..to.len() { if (to[i] ?? v.node(i)).lines != lines { return moved } }
+        let any = false
+        for i in 0..to.len() { if to[i] is .Some(x) { v.hold(i, x); any = true } }
+        if !any { return moved }
+        moved = true
+        v.set_vein(lines)
+        if v.sels.len() == 1 { if dir == 'k' { v.vein_way.push(was) } else { v.vein_way.clear() } }
+    }
+    v.tidy()
+    moved
+}
+
+priv fn Vim.set_vein(mut v: Vim, lines: bool) {
+    v.vein_lines = lines
+    v.mode = if lines { .VisualLine } else { .Visual }
+}
+
+priv fn Vim.vein_step(v: Vim, n: Node, dir: u32) -> Option<Node> {
+    let r = v.buf.rope
+    if !n.lines { return step_in_line(r, n, dir, v.tab) }
+    match dir { 'k' => parent(r, n, v.tab), 'j' => child(r, n, v.tab), 'h' => sibling(r, n, true, v.tab), _ => sibling(r, n, false, v.tab) }
+}
+
+/// Which way a key goes in Vein, or 0.
+fn vein_dir(k: u32) -> u32 {
+    match k { 'h' | K_LEFT => 'h', 'j' | K_DOWN => 'j', 'k' | K_UP => 'k', 'l' | K_RIGHT => 'l', _ => 0 }
+}

@@ -34,6 +34,8 @@ pub fn Vim.click(mut v: Vim, line: u64, col: u64, drag: bool) {
     let typing = v.mode == .Insert || v.mode == .Replace
     let at = at_column(r, std.num.min(line, r.line_count() - 1), col, typing || drag, v.tab)
     if drag {
+        v.hunt.on = false
+        v.vein = false
         if v.sels[0].head == at { return }
         if typing { let _ = v.key(ESC) }
         if !v.is_visual() { v.sels.truncate(1); v.mode = .Visual }
@@ -43,6 +45,7 @@ pub fn Vim.click(mut v: Vim, line: u64, col: u64, drag: bool) {
     }
     v.keys.clear()
     v.typing_at = NOWHERE
+    v.hunt.on = false
     if v.is_visual() { v.leave_visual() }
     if typing {
         // Like an arrow key: what was typed before is finished, and typing goes on in the new place.
@@ -57,6 +60,15 @@ pub fn Vim.click(mut v: Vim, line: u64, col: u64, drag: bool) {
         v.begin_insert(1, false)
         v.mode = mode
     }
+}
+
+/// The first cursor that could be on a line starting at `start`. With two thousand of them, asking
+/// each one about each line would take longer than drawing the frame.
+pub fn Vim.first_near(v: Vim, start: u64) -> u64 {
+    let (lo, hi) = (0u64, v.sels.len())
+    if hi < 64 { return 0 }
+    while lo < hi { let mid = (lo + hi) / 2; if high(v.sels[mid]) < start { lo = mid + 1 } else { hi = mid } }
+    lo
 }
 
 /// True if `k` is about to use the system clipboard, so its text has to be put in first. Asking for
@@ -88,6 +100,9 @@ pub fn Vim.swap(mut v: Vim, move buf: bled.text.Buffer) {
     v.buf = move buf
     v.sels = [bled.text.Sel { want: FROM_POS }]
     v.mode = .Normal
+    v.hunt.on = false
+    v.vein = false
+    v.wounds.clear()
     v.keys.clear()
     v.typing_at = NOWHERE
     v.marks = [NOWHERE; 32]

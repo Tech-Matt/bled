@@ -1,0 +1,81 @@
+namespace bled.wound_tests
+
+const S: u64 = 1_000_000_000
+
+priv fn seed_next(mut s: u64, n: u64) -> u64 { s = (s * 1103515245 + 12345) % 2147483648; s / 1024 % n }
+
+/// The slow and obvious way: every letter remembers when it was written.
+test "wounds agree with letters that remember their own age" {
+    let s: u64 = 7
+    let bad: u64 = 0
+    for _round in 0..60u64 {
+        let ages: Vec<u64> = []
+        for _i in 0..200u64 { ages.push(0) }
+        let w = bled.wound.Wounds.new()
+        let log = bled.text.Log { on: true, edits: [], text: std.bytes.Bytes.new() }
+        // Beats are ten seconds apart, so two of them never become one wound.
+        for beat in 1..12u64 {
+            let now = beat * 10 * S
+            log.edits.clear()
+            w.seen = 0
+            let way = seed_next(mut s, 3)
+            let at = if way == 1 { ages.len() } else { 0 }
+            for _e in 0..(1 + seed_next(mut s, 12)) {
+                // Forwards, backwards, or all over the place.
+                let from = match way {
+                    0 => std.num.min(at + seed_next(mut s, 20), ages.len()), 1 => at - std.num.min(seed_next(mut s, 20), at)
+                    _ => seed_next(mut s, ages.len() + 1)
+                }
+                let room = if way == 1 { at - from } else { ages.len() - from }
+                let gone = std.num.min(seed_next(mut s, 5), room)
+                let added = seed_next(mut s, 5)
+                log.edits.push(bled.text.Edit { at: from, gone, added, line: 0, moved_lines: false })
+                let after: Vec<u64> = []
+                for i in 0..from { after.push(ages[i]) }
+                for _i in 0..added { after.push(now) }
+                for i in (from + gone)..ages.len() { after.push(ages[i]) }
+                ages = move after
+                at = if way == 1 { from } else { from + added }
+            }
+            w.follow(log, now)
+            let end: u64 = 0
+            let marked: Vec<u64> = []
+            for _i in 0..ages.len() { marked.push(0) }
+            for x in w.list {
+                if x.from < end || x.to < x.from || x.to > ages.len() { bad += 1; continue }
+                end = x.to
+                for i in x.from..x.to { marked[i] = x.born }
+            }
+            // Dry neighbours may be put together, so only what's fresh has to have the right age.
+            for i in 0..ages.len() { if (ages[i] == now) != (marked[i] == now) || (ages[i] == 0) != (marked[i] == 0) { bad += 1 } }
+        }
+    }
+    assert bad == 0
+}
+
+test "a wound dries in four steps and then rests" {
+    let w = bled.wound.Wounds.new()
+    let log = bled.text.Log { on: true, edits: [bled.text.Edit { at: 3, gone: 0, added: 2, line: 0, moved_lines: false }], text: std.bytes.Bytes.new() }
+    w.follow(log, 100 * S)
+    let now = 100 * S
+    let steps: u64 = 0
+    while w.next_change(now) is .Some(ns) { assert ns > 0; now += ns; steps += 1; assert bled.wound.step(w.list[0].born, now) == steps }
+    assert steps == 4 && now == 108 * S
+    assert w.list.len() == 1
+}
+
+test "writing on makes the wound longer, and dries from the start" {
+    let w = bled.wound.Wounds.new()
+    let log = bled.text.Log { on: true, edits: [], text: std.bytes.Bytes.new() }
+    for i in 0..20u64 {
+        log.edits.clear()
+        w.seen = 0
+        log.edits.push(bled.text.Edit { at: i, gone: 0, added: 1, line: 0, moved_lines: false })
+        w.follow(log, 100 * S + i * S / 10)
+    }
+    assert w.list.len() == 4
+    assert w.list[0].from == 0 && w.list[3].to == 20
+    // They're one place to jump to.
+    assert w.jump(20, true, 1) is .Some(0)
+    assert w.jump(0, false, 1) is .Some(0)
+}

@@ -1,0 +1,75 @@
+namespace bled.vim
+
+/// Aim: where the operator you've started could go.
+///
+/// It answers by asking the parser and the motions themselves, with one more key each time. So
+/// `d2` shows where `d2w` really ends, and `cw` stops at the end of the word like it always does.
+@derive(Copy)
+pub struct Aim {
+    at: u64
+    /// The key to press, and the one after it for `gg` and friends, or 0.
+    key: u32
+    then: u32
+}
+
+priv const KEYS: str = "web$0^}{%jk;,nWEBG"
+priv const OBJECTS: str = "w({[<\"'`p"
+/// Looking for brackets can mean reading the whole file, and nobody should wait for a hint.
+priv const QUICK: u64 = 1_000_000
+
+/// An operator is waiting for the rest of the command.
+pub fn Vim.is_aiming(v: Vim) -> bool {
+    if v.keys.len() == 0 || v.typing_at != NOWHERE || v.mode != .Normal { return false }
+    // Whatever `w` completes to a command with an operator is one. `dfw` isn't what we're after,
+    // because after `df` any letter is fine.
+    let k = v.keys.clone()
+    k.push('w')
+    if parse(k.view_of(), false, false) is .Ready { cmd } { cmd.op != .None && !cmd.twice && (cmd.key == 'w' || cmd.key == 'i' || cmd.key == 'a') && cmd.pre == 0 } else { false }
+}
+
+pub fn Vim.aims(mut v: Vim, mut out: Vec<Aim>) {
+    out.clear()
+    if !v.is_aiming() { return }
+    let last = v.keys[v.keys.len() - 1]
+    let in_object = last == 'i' || last == 'a'
+    let (lit, said) = (v.search.lit, v.message.clone())
+    for c in std.text.chars(if in_object { OBJECTS } else { KEYS }) { let k: u32 = c; v.try_aim(k, 0, mut out) }
+    if !in_object { v.try_aim('g', 'e', mut out); v.try_aim('g', 'g', mut out) }
+    v.search.lit = lit
+    v.message = move said
+}
+
+priv fn Vim.try_aim(mut v: Vim, key: u32, then: u32, mut out: Vec<Aim>) {
+    let small = v.buf.rope.len() <= QUICK
+    if !small && key != 'w' && (key == '%' || key == 'n' || v.keys[v.keys.len() - 1] == 'i' || v.keys[v.keys.len() - 1] == 'a') { return }
+    if key == 'n' && v.search.found.len() == 0 { return }
+    v.keys.push(key)
+    if then != 0 { v.keys.push(then) }
+    let p = parse(v.keys.view_of(), false, false)
+    v.keys.truncate(v.keys.len() - (if then != 0 { 2 } else { 1 }))
+    let .Ready { cmd } = p else { return }
+    if cmd.twice { return }
+    let i = v.main()
+    let at = v.sels[i].head
+    let to = at
+    if cmd.pre == 0 && (cmd.key == 'i' || cmd.key == 'a') {
+        let g = v.reach(i, cmd)
+        if !g.ok { return }
+        // The cursor covers the start of the word it's on, so the hint goes to the other end.
+        to = if g.from == at { prev(v.buf.rope, g.to) } else { g.from }
+    } else if cmd.op == .Change && cmd.key == 'w' && cmd.pre == 0 {
+        let r = v.buf.rope
+        let .Some(m) = change_word(r, at, std.num.max(cmd.count, 1), false, at_eol(r, at) || is_blank(r.byte(at))) else { return }
+        to = m.to
+    } else {
+        let .Some(m) = v.motion(cmd) else { return }
+        let .Some(there) = v.travel_from(i, m, cmd.count, true, false) else { return }
+        to = there.to
+    }
+    if to == at { return }
+    let a = Aim { at: to, key, then }
+    for o in out { if a.at < o.at + o.width() && o.at < a.at + a.width() { return } }
+    out.push(a)
+}
+
+pub fn Aim.width(a: Aim) -> u64 { if a.then == 0 { 1 } else { 2 } }

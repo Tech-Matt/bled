@@ -2,10 +2,16 @@ namespace bled.app
 
 /// What a stretch of cells on a row looks like, besides the colour of its code.
 @derive(Copy, Eq)
-pub enum Look { Match, Peek, Select, Cursor }
+pub enum Look { Match, Peek, Select, Cursor, Wet, Prey, Now, Taken, Aim }
 
 @derive(Copy)
-pub struct Mark { from: u64, to: u64, look: Look }
+pub struct Mark {
+    from: u64
+    to: u64
+    look: Look
+    /// How dry a wound is, or which hint this is.
+    level: u64 = 0
+}
 
 /// One line on screen.
 pub struct Row {
@@ -16,6 +22,7 @@ pub struct Row {
     /// starts at.
     part: str
     part_col: u64
+    part_at: u64
     is_part: bool
 }
 
@@ -62,6 +69,13 @@ pub struct App {
     peek_top: Option<f64> = .None
     trial: Vec<regex.Matcher>
 
+    /// The hints on screen after an operator, and when to show them. They only come when you stop to
+    /// think, or every fast `dw` would flicker.
+    aims: Vec<bled.vim.Aim>
+    aim_due: Option<u64> = .None
+    /// When blood on screen gets a step drier.
+    dry_due: Option<u64> = .None
+
     /// Work for the keeper, in order. The window loop hands it over.
     jobs: Vec<bled.keeper.Job>
     /// Changes the journal doesn't have yet.
@@ -90,7 +104,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let rows: Vec<Row> = []
     App {
         vim: bled.vim.Vim.new(move buf), state: state.clone(), pid, syn: bled.syn.Highlighter.new(""), theme: bled.theme.Theme {}
-        rows: move rows, marks: Vec.with_capacity(256), trial: [], jobs: [], unsent: std.bytes.Bytes.with_capacity(4096)
+        rows: move rows, marks: Vec.with_capacity(256), trial: [], aims: Vec.with_capacity(32), jobs: [], unsent: std.bytes.Bytes.with_capacity(4096)
     }
 }
 
@@ -170,6 +184,8 @@ priv fn App.recover(mut a: App, journal: str, len: u64) -> bool needs { std.sys.
 pub fn App.settle(mut a: App) {
     if a.vim.buf.log.edits.is_empty() { return }
     a.syn.follow(a.vim.buf.log)
+    a.vim.wounds.follow(a.vim.buf.log, a.vim.now)
+    a.vim.wounds.seen = 0
     if !a.path.is_empty() { bled.journal.put_edits(mut a.unsent, a.vim.buf.log) }
     a.vim.buf.log.clear()
 }
@@ -207,6 +223,30 @@ pub fn App.scroll(mut a: App, dy: f64) {
 /// The line at the top. Half a line or more out of view doesn't count.
 priv fn App.top_line(a: App) -> u64 { (a.top / a.line_h.to_f64() + 0.5).to_u64() }
 
+/// How long a pause after `d` has to be before the hints appear.
+pub const THINKING: u64 = 200_000_000
+
+/// Hints follow the keys: gone when the command is done, and up to date while it grows.
+priv fn App.take_aim(mut a: App) {
+    if !a.vim.is_aiming() { a.aims.clear(); a.aim_due = .None; return }
+    if a.aims.is_empty() { a.aim_due = .Some(a.vim.now + THINKING) } else { a.vim.aims(mut a.aims) }
+}
+
+/// Everything that happens because time went by. True if the window has to be drawn again.
+pub fn App.tick(mut a: App, now: u64) -> bool {
+    a.vim.now = now
+    let changed = false
+    if a.aim_due is .Some(t) { if now >= t { a.aim_due = .None; a.vim.aims(mut a.aims); changed = !a.aims.is_empty() } }
+    if a.dry_due is .Some(t) { if now >= t { a.dry_due = .None; changed = true } }
+    changed
+}
+
+/// When the next tick has something to do. None if nothing is going to change by itself.
+pub fn App.due(a: App) -> Option<u64> {
+    if a.aim_due is .Some(x) && a.dry_due is .Some(y) { return .Some(std.num.min(x, y)) }
+    if a.aim_due is .Some(_) { a.aim_due } else { a.dry_due }
+}
+
 /// Takes one key, and does whatever it leads to.
 pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     a.note.clear()
@@ -218,6 +258,7 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     if a.vim.top != top { a.top = 0.0; a.scroll(a.vim.top.to_f64() * a.line_h.to_f64()) }
     a.settle()
     a.answer()
+    a.take_aim()
     a.look_ahead()
     if a.peek_top is .None { a.reveal() }
 }
@@ -227,6 +268,7 @@ pub fn App.click(mut a: App, x: f32, y: f32, drag: bool) {
     let col = std.num.max((x - a.gutter_w() - PAD) / a.cell_w + 0.3, 0.0).to_u64() + a.left
     let line = std.num.max((a.top + y.to_f64()) / a.line_h.to_f64(), 0.0).to_u64()
     a.vim.click(line, col, drag)
+    a.take_aim()
     a.peek = .None
     a.peek_top = .None
     a.settle()
@@ -260,8 +302,12 @@ priv fn App.col(mut a: App, at: u64) -> u64 {
     a.col_is
 }
 
-/// Brings the first cursor into view.
-priv fn App.reveal(mut a: App) { a.show(a.vim.sels[0].head) }
+/// The place that has to be in view: a cursor, or the prey to decide about.
+priv fn App.focus(a: App) -> u64 {
+    if a.vim.hunt.on { a.vim.hunt.prey[a.vim.hunt.now].from } else { a.vim.sels[a.vim.main()].head }
+}
+
+priv fn App.reveal(mut a: App) { a.show(a.focus()) }
 
 priv fn App.show(mut a: App, at: u64) {
     let r = a.vim.buf.rope
@@ -393,13 +439,75 @@ pub fn App.prepare(mut a: App) {
     a.syn.prepare(a.vim.buf.rope, a.first, a.last)
     a.marks.clear()
     for i in a.first..a.last { a.mark(i) }
+    // Only what's in view has to be drawn again when it dries.
+    a.dry_due = if a.vim.wounds.next_change(a.vim.now) is .Some(ns) { .Some(a.vim.now + ns) } else { .None }
     a.words()
+}
+
+/// Marks fresh blood, prey and hints on a line that goes from `start` to `end`.
+priv fn App.hurt(mut a: App, i: u64, start: u64, end: u64) {
+    let r = a.vim.buf.rope
+    let tab = a.vim.tab
+    let k = i - a.first
+    // In an enormous line, counting columns from its beginning would take longer than the frame has.
+    let part = a.rows[k].is_part
+    let from = if part { a.rows[k].part_at } else { start }
+    let to = if part { from + a.rows[k].part.len() } else { end }
+    let col = if part { a.rows[k].part_col } else { 0 }
+    let first_col = col
+    let at = from
+    for n in a.vim.wounds.first_from(from)..a.vim.wounds.list.len() {
+        let w = a.vim.wounds.list[n]
+        if w.from > to { break }
+        let level = bled.wound.step(w.born, a.vim.now)
+        if level == bled.wound.DRY.len || w.from == w.to { continue }
+        let _ = bled.vim.walk(r, at, std.num.max(w.from, from), mut col, bled.vim.FAR, tab)
+        let c = col
+        at = std.num.clamp(w.to, from, to)
+        let _ = bled.vim.walk(r, std.num.max(w.from, from), at, mut col, bled.vim.FAR, tab)
+        a.marks.push(Mark { from: c, to: col, look: .Wet, level })
+    }
+    if a.vim.hunt.on {
+        at = from
+        col = first_col
+        for n in a.vim.hunt.first_from(from)..a.vim.hunt.prey.len() {
+            let p = a.vim.hunt.prey[n]
+            if p.from > to { break }
+            let _ = bled.vim.walk(r, at, std.num.max(p.from, from), mut col, bled.vim.FAR, tab)
+            let c = col
+            at = std.num.clamp(p.to, from, to)
+            let _ = bled.vim.walk(r, std.num.max(p.from, from), at, mut col, bled.vim.FAR, tab)
+            if p.fate == .Taken { a.marks.push(Mark { from: c, to: col, look: .Taken }) }
+            else if p.fate == .Free { a.marks.push(Mark { from: c, to: col, look: .Prey }) }
+            if n == a.vim.hunt.now { a.marks.push(Mark { from: c, to: col, look: .Now }) }
+        }
+    }
+    for n in 0..a.aims.len() {
+        let g = a.aims[n]
+        if g.at < from || g.at > to { continue }
+        let c = first_col
+        let _ = bled.vim.walk(r, from, g.at, mut c, bled.vim.FAR, tab)
+        a.marks.push(Mark { from: c, to: c + g.width(), look: .Aim, level: n })
+    }
+}
+
+/// How fresh the newest wound on line `i` is, deletions included.
+pub fn App.freshness(a: App, i: u64) -> u64 {
+    let r = a.vim.buf.rope
+    let (start, end) = (r.line_start(i), r.line_end(i))
+    let best = bled.wound.DRY.len
+    for n in a.vim.wounds.first_from(start)..a.vim.wounds.list.len() {
+        let w = a.vim.wounds.list[n]
+        if w.from > end { break }
+        best = std.num.min(best, bled.wound.step(w.born, a.vim.now))
+    }
+    best
 }
 
 /// Finds the marks of line `i`.
 priv fn App.mark(mut a: App, i: u64) {
     let k = i - a.first
-    while a.rows.len() <= k { a.rows.push(Row { from: 0, to: 0, part: "", part_col: 0, is_part: false }) }
+    while a.rows.len() <= k { a.rows.push(Row { from: 0, to: 0, part: "", part_col: 0, part_at: 0, is_part: false }) }
     let r = a.vim.buf.rope
     let tab = a.vim.tab
     let start = r.line_start(i)
@@ -415,6 +523,7 @@ priv fn App.mark(mut a: App, i: u64) {
         let at = col
         let to = bled.vim.walk(r, from, end, mut at, right, tab)
         a.rows[k].part_col = col
+        a.rows[k].part_at = from
         r.to_text(from, to, mut a.rows[k].part)
     }
     let peeking = a.trial.len() > 0
@@ -438,13 +547,16 @@ priv fn App.mark(mut a: App, i: u64) {
             a.marks.push(Mark { from, to: col, look: if now { .Peek } else { .Match } })
         }
     }
-    for c in 0..a.vim.sels.len() {
+    a.hurt(i, start, end)
+    let c = a.vim.first_near(start)
+    while c < a.vim.sels.len() && std.num.min(a.vim.sels[c].anchor, a.vim.sels[c].head) <= end {
         if a.vim.lit(c, i) is .Some(s) { a.marks.push(Mark { from: s.lo, to: s.hi, look: .Select }) }
         let head = a.vim.sels[c].head
         if head >= start && head <= end {
-            let col = if c == 0 { a.col(head) } else { bled.vim.column(r, head, tab) }
+            let col = if head == a.col_for.at || a.vim.sels.len() == 1 { a.col(head) } else { bled.vim.column(r, head, tab) }
             a.marks.push(Mark { from: col, to: col + a.vim.cursor_width(c, col), look: .Cursor })
         }
+        c += 1
     }
     a.rows[k].to = a.marks.len()
 }
@@ -458,6 +570,15 @@ priv fn App.words(mut a: App) {
         a.status.push(p.text)
     } else if !a.note.is_empty() { a.status.push(a.note) }
     else if !a.vim.message.is_empty() { a.status.push(a.vim.message) }
+    else if a.vim.hunt.on {
+        std.text.push_u64(mut a.status, a.vim.hunt.count(.Taken))
+        a.status.push(" taken, ")
+        std.text.push_u64(mut a.status, a.vim.hunt.count(.Free))
+        a.status.push(if a.vim.hunt.more { " left of the first " } else { " left" })
+        if a.vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
+        a.status.push("   n takes  x skips  a takes all  u goes back")
+    }
+    else if a.vim.keys.len() == 1 && a.vim.keys[0] == ' ' { a.status.push("h hunts the word here   v selects the block here") }
     else if a.path.is_empty() { a.status.push(if a.vim.buf.is_dirty() { "no name yet" } else { "" }) }
     else { a.status.push(a.file) }
 
@@ -467,7 +588,7 @@ priv fn App.words(mut a: App) {
         for k in a.vim.keys { if k >= 32 && k < 0x110000 { a.place.push_scalar(k) } }
         if a.vim.keys.len() > 0 { a.place.push("   ") }
     }
-    let head = a.vim.sels[0].head
+    let head = a.focus()
     let col = a.col(head)
     std.text.push_u64(mut a.place, a.vim.buf.rope.line_of(head) + 1)
     a.place.push(":")

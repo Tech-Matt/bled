@@ -13,6 +13,11 @@ pub struct Theme {
     /// Behind matches of the last search, and behind the one a search is about to go to.
     found: u32 = 0x4a2410
     found_now: u32 = 0x6e3000
+    /// Hints for where to go, and prey that's been taken, with `aim_text` on them.
+    aim: u32 = 0xc4101f
+    aim_text: u32 = 0xffffff
+    /// Fresh blood.
+    wet: u32 = 0xff2b38
     gutter: u32 = 0x8f4d53
     gutter_now: u32 = 0xffa28a
     text: u32 = 0xf4ddd6
@@ -43,6 +48,19 @@ pub fn bytes(hex: u32) -> [u8; 3] {
 /// too dark for that, since the selection is red as well.
 pub fn Theme.raised(t: Theme, hex: u32) -> u32 {
     if hex == t.keyword { 0xff918c } else if hex == t.kind { 0xffa3b3 } else if hex == t.comment { 0xe0a3a6 } else if hex == t.punct { 0xe8b5b2 } else { hex }
+}
+
+/// A colour with blood on it, from fully wet at step 0 to its own at step 4.
+pub fn Theme.wetted(t: Theme, hex: u32, step: u64) -> u32 {
+    let parts: [u32; 5] = [100, 70, 45, 20, 0]
+    let p = parts[std.num.min(step, 4)]
+    let out: u32 = 0
+    for k in 0..3u32 {
+        let shift = 16 - k * 8
+        let (a, b) = ((t.wet >> shift) & 0xff, (hex >> shift) & 0xff)
+        out = (out << 8) | ((a * p + b * (100 - p)) / 100)
+    }
+    out
 }
 
 pub fn Theme.tone(t: Theme, tone: syntax.Tone) -> u32 {

@@ -31,7 +31,7 @@ pub struct Cmd {
     twice: bool = false
     /// `v` or `V` between operator and motion, which changes how much the motion covers.
     force: u32 = 0
-    /// `g`, or 0.
+    /// `g`, `[`, `]`, `z`, `Z` or Space, or 0.
     pre: u32 = 0
     key: u32 = 0
     /// The character some commands need, like the `x` in `fx`.
@@ -117,7 +117,7 @@ priv fn parse(keys: [u32], visual: bool, recording: bool) -> Parsed {
         c.text_at = i
         return .Ready { cmd: c }
     }
-    if c.key == 'g' || (c.op == .None && (c.key == 'z' || (c.key == 'Z' && !visual))) {
+    if c.key == 'g' || c.key == '[' || c.key == ']' || (c.op == .None && (c.key == ' ' || c.key == 'z' || (c.key == 'Z' && !visual))) {
         if i >= keys.len { return .More }
         c.pre = c.key
         c.key = keys[i]

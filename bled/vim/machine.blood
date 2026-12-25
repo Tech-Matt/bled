@@ -23,7 +23,7 @@ pub const CLIP: u64 = 37
 priv const MARKS: u64 = 32
 priv const MARK_JUMP: u64 = 26
 priv const MARK_FROM: u64 = 27
-priv const MARK_TO: u64 = 28
+pub const MARK_TO: u64 = 28
 priv const MARK_INSERT: u64 = 29
 priv const MARK_LT: u64 = 30
 priv const MARK_GT: u64 = 31
@@ -31,7 +31,11 @@ priv const MARK_GT: u64 = 31
 /// How big a visual selection was. `.` can't reuse the selection itself, because that text may be
 /// gone, so it takes the same amount of text from wherever the cursor is.
 @derive(Copy)
-struct Extent { mode: Mode = .Normal, lines: u64 = 0, cols: u64 = 0 }
+struct Extent {
+    mode: Mode = .Normal, lines: u64 = 0, cols: u64 = 0
+    /// It was a block from Vein, and then `.` takes the block at the cursor, however long that is.
+    vein: bool = false
+}
 
 /// Vim without a screen: keys go in, and the text and the cursors change.
 ///
@@ -68,6 +72,16 @@ pub struct Vim {
 
     ins: Insert
     search: Search
+    hunt: Hunt
+    late: Late
+    /// What changed lately. `now` is the time for it, because the engine has no clock of its own.
+    wounds: bled.wound.Wounds
+    now: u64 = 0
+    /// Visual mode came from `Space v`, and `h j k l` go from block to block. `vein_lines` says if
+    /// the block is made of whole lines, and `vein_way` is the way back in after `k`.
+    vein: bool = false
+    vein_lines: bool = true
+    vein_way: Vec<Node>
     /// Something to tell the person, until the next key.
     message: str = ""
     /// Something only the rest of the editor can do.
@@ -92,7 +106,7 @@ pub fn Vim.new(move buf: bled.text.Buffer) -> Vim {
     for _i in 0..REGS { regs.push(Register { parts: [], shape: .Chars }) }
     Vim {
         buf: move buf, sels: [bled.text.Sel { want: FROM_POS }], keys: [], regs: move regs
-        marks: [NOWHERE; 32], old_sels: [], tape: [], dot_keys: [], ins: Insert.new(), search: Search.new()
+        marks: [NOWHERE; 32], old_sels: [], tape: [], dot_keys: [], ins: Insert.new(), search: Search.new(), hunt: Hunt.new(), late: Late { edits: [], since: [] }, wounds: bled.wound.Wounds.new(), vein_way: []
     }
 }
 
@@ -108,6 +122,7 @@ pub fn Vim.key(mut v: Vim, k: u32) -> bool {
 fn Vim.feed(mut v: Vim, k: u32) -> bool {
     if v.mode == .Insert || v.mode == .Replace { return v.insert_key(k) }
     if v.typing_at != NOWHERE && v.edit_prompt(k) { return true }
+    if v.hunt.on { if v.hunt_key(k) is .Some(ok) { return ok } }
     if k == ':' && v.keys.len() == 0 && v.is_visual() {
         // `:` on a selection means those lines.
         for c in std.text.chars(":'<,'>") { let x: u32 = c; v.keys.push(x) }
@@ -171,6 +186,7 @@ fn high(s: bled.text.Sel) -> u64 { std.num.max(s.anchor, s.head) }
 
 fn Vim.put_cursor(mut v: Vim, i: u64, at: u64) {
     v.sels[i] = bled.text.Sel { anchor: at, head: at, want: FROM_POS }
+    if v.late.on { v.late.since[i] = v.late.edits.len() }
 }
 
 /// The column the cursor wants to be in when it moves up or down.
@@ -193,6 +209,12 @@ fn Vim.motion(v: Vim, c: Cmd) -> Option<Motion> {
             '_' => .Some(.LineLastText), 'j' => .Some(.Down), 'k' => .Some(.Up), _ => .None
         }
     }
+    if (c.pre == '[' || c.pre == ']') && c.key == 'w' {
+        let to = v.wounds.jump(v.sels[v.main()].head, c.pre == '[', std.num.max(c.count, 1))
+        return if to is .Some(at) { .Some(.Spot { at, line: false }) } else { .None }
+    }
+    // `zt` isn't a `t`.
+    if c.pre != 0 { return .None }
     if c.key == ctrl('n') || c.key == ctrl('j') { return .Some(.Down) }
     if c.key == ctrl('p') { return .Some(.Up) }
     match c.key {
@@ -279,12 +301,17 @@ fn Vim.go(mut v: Vim, m: Motion, count: u64) -> bool {
 }
 
 fn Vim.run(mut v: Vim, c: Cmd) -> bool {
+    if c.pre == '[' || c.pre == ']' {
+        v.wounds.follow(v.buf.log, v.now)
+        if v.wounds.list.is_empty() { return v.sorry("Nothing has changed yet") }
+    }
     if (c.key == '*' || c.key == '#') && (c.pre == 0 || c.pre == 'g') && !v.look_for_word(c.key == '#', c.pre == 'g') { return false }
     if v.is_visual() { return v.run_visual(c) }
     if c.op != .None { return v.operate(c) }
     if v.motion(c) is .Some(m) { return v.go(m, c.count) }
     if v.scroll(c) is .Some(ok) { return ok }
     let n = std.num.max(c.count, 1)
+    if c.pre == ' ' { return v.special(c.key) }
     if c.pre == 'Z' {
         if c.key == 'Z' && !v.buf.is_dirty() { v.ask = .Quit { force: false }; return true }
         if c.key == 'Z' { v.ask = .Write { path: "", force: false, quit: true }; return true }
@@ -313,7 +340,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
     if c.key == ctrl('a') { return v.add(c, false) }
     if c.key == ctrl('x') { return v.add(c, true) }
     match c.key {
-        ESC => { v.sels.truncate(1); v.search.lit = false; true }
+        ESC => { v.sels = [v.sels[v.main()]]; v.search.lit = false; true }
         'i' | 'I' | 'a' | 'A' | 'o' | 'O' | 'R' => v.start_insert(c)
         'p' | 'P' => v.paste(c)
         'J' => v.join(c)
@@ -331,6 +358,11 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
         '@' => v.play(c)
         _ => false
     }
+}
+
+/// The keys behind Space, which are Bled's own.
+fn Vim.special(mut v: Vim, k: u32) -> bool {
+    match k { 'h' => v.start_hunt(), 'v' => v.start_vein(), _ => false }
 }
 
 fn short(c: Cmd, op: Op, key: u32) -> Cmd { Cmd { count: c.count, reg: c.reg, op, key } }
@@ -369,6 +401,7 @@ fn Vim.remember_visual(mut v: Vim) {
 fn Vim.leave_visual(mut v: Vim) {
     v.remember_visual()
     v.mode = .Normal
+    v.vein = false
     for i in 0..v.sels.len() {
         let want = v.sels[i].want
         v.put_cursor(i, resting(v.buf.rope, v.sels[i].head, false))
@@ -471,10 +504,11 @@ fn Vim.extent(v: Vim) -> Extent {
     let cols = if s.want == FAR { FAR }
         else if v.mode == .VisualBlock { std.num.max(ca, cb) - std.num.min(ca, cb) }
         else if lines == 1 { cb - ca } else { cb }
-    Extent { mode: v.mode, lines, cols }
+    Extent { mode: v.mode, lines, cols, vein: v.vein && v.vein_lines }
 }
 
 fn Vim.select_extent(mut v: Vim, e: Extent) {
+    if e.vein { let _ = v.start_vein(); return }
     v.mode = e.mode
     for i in 0..v.sels.len() {
         let r = v.buf.rope

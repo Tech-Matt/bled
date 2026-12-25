@@ -136,8 +136,10 @@ fn Vim.insert_key(mut v: Vim, k: u32) -> bool {
 
 /// Runs `f` for each cursor, the last one first.
 fn for_each_back(mut v: Vim, f: |mut Vim, u64|) {
+    v.hold_back()
     let i = v.sels.len()
-    while i > 0 { i -= 1; f(mut v, i) }
+    while i > 0 { i -= 1; v.in_front(v.sels[i].head + 1); f(mut v, i) }
+    v.catch_up()
 }
 
 /// Typed text at one cursor. In replace mode each letter takes the place of the one under it.

@@ -47,4 +47,16 @@ test "all text is readable on a selection and on search matches" {
         assert contrast(t.wordmark, back) >= 4.5
     }
     assert contrast(t.under, t.cursor) >= 4.5
+    assert contrast(t.aim_text, t.aim) >= 4.5
+}
+
+test "fresh blood is readable at every step, and dries to the normal colour" {
+    let t = bled.theme.Theme {}
+    for ink in [t.text, t.keyword, t.string, t.function, t.kind, t.number, t.comment, t.punct] {
+        for step in 0..5u64 {
+            for back in [t.bg, t.line] { assert contrast(t.wetted(ink, step), back) >= 4.5 }
+        }
+        assert t.wetted(ink, 4) == ink
+        assert t.wetted(ink, 0) == t.wet
+    }
 }

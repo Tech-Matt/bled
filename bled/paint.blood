@@ -17,7 +17,7 @@ priv fn put(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, hex: u3
 /// frame to find out what we already know: every row has the same height.
 pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
     let t = a.theme
-    let shade = match a.vim.mode { .Insert | .Replace => t.bar_insert, .Normal => t.bar, _ => t.bar_visual }
+    let shade = if a.vim.hunt.on { t.bar_visual } else { match a.vim.mode { .Insert | .Replace => t.bar_insert, .Normal => t.bar, _ => t.bar_visual } }
     let ground = v.style(ui.Style { bg: .Some(bled.theme.ink(t.bg)), clip_children: true })
     let red = v.style(ui.Style { bg: .Some(bled.theme.ink(shade)), clip_children: true })
     // Within one node ui puts all text above all rectangles, so the bar can't cover a half-visible
@@ -40,11 +40,13 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
 priv fn y_of(a: bled.app.App, i: u64) -> f32 { (i.to_f64() * a.line_h.to_f64() - a.top).to_f32() }
 
 priv fn gutter(mut v: ui.View<u8>, a: bled.app.App) {
-    let now = a.vim.buf.rope.line_of(a.vim.sels[0].head)
+    let now = a.vim.buf.rope.line_of(a.vim.sels[a.vim.main()].head)
     let number: str = ""
     for i in a.first..a.last {
         let y = y_of(a, i)
         if i == now { rect(mut v, 0.0, y, a.gutter_w(), a.line_h, a.theme.line) }
+        let fresh = a.freshness(i)
+        if fresh < bled.wound.DRY.len { rect(mut v, 0.0, y, 3.0, a.line_h, a.theme.wetted(a.theme.bg, fresh)) }
         number.clear()
         std.text.push_u64(mut number, i + 1)
         put(mut v, a, a.gutter_w() - (number.len() + 1).to_f32() * a.cell_w, y, number, if i == now { a.theme.gutter_now } else { a.theme.gutter })
@@ -57,7 +59,7 @@ priv fn row(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
     let y = y_of(a, i)
     let k = i - a.first
     let end = a.left + a.cols() + 1
-    if i == a.vim.buf.rope.line_of(a.vim.sels[0].head) && !a.vim.is_visual() { rect(mut v, 0.0, y, a.w, a.line_h, t.line) }
+    if i == a.vim.buf.rope.line_of(a.vim.sels[a.vim.main()].head) && !a.vim.is_visual() { rect(mut v, 0.0, y, a.w, a.line_h, t.line) }
     for m in a.rows[k].from..a.rows[k].to {
         let mark = a.marks[m]
         let from = std.num.max(mark.from, a.left)
@@ -71,11 +73,30 @@ priv fn row(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
             .Peek => rect(mut v, x, y, w, a.line_h, t.found_now)
             .Select => rect(mut v, x, y, w, a.line_h, t.select)
             .Cursor => cursor(mut v, a, x, y, w)
+            .Prey => rect(mut v, x, y, w, a.line_h, t.select)
+            .Taken | .Aim => rect(mut v, x, y, w, a.line_h, t.aim)
+            .Now => frame(mut v, a, x, y, w, t.aim_text)
+            .Wet => ()
         }
+    }
+    for m in a.rows[k].from..a.rows[k].to {
+        let mark = a.marks[m]
+        if mark.look != .Aim || mark.from < a.left || mark.from >= end { continue }
+        let g = a.aims[mark.level]
+        let x = bled.app.PAD + (mark.from - a.left).to_f32() * a.cell_w
+        put(mut v, a, x, y, std.text.from_scalar(g.key), t.aim_text)
+        if g.then != 0 { put(mut v, a, x + a.cell_w, y, std.text.from_scalar(g.then), t.aim_text) }
     }
     let r = a.rows[k]
     if r.is_part { text(mut v, a, k, r.part, [], r.part_col, y, end) }
     else { text(mut v, a, k, a.syn.rows[bled.syn.slot(i)].text, a.syn.row(i), 0, y, end) }
+}
+
+priv fn frame(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, hex: u32) {
+    rect(mut v, x, y, w, 1.0, hex)
+    rect(mut v, x, y + a.line_h - 1.0, w, 1.0, hex)
+    rect(mut v, x, y, 1.0, a.line_h, hex)
+    rect(mut v, x + w - 1.0, y, 1.0, a.line_h, hex)
 }
 
 /// A block, a bar or an underline, so you can see the mode without looking away from the text.
@@ -83,10 +104,7 @@ priv fn cursor(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32) {
     let hex = a.theme.cursor
     // The search line has the cursor while you're typing there, and another window may have it too.
     if !a.focused || a.vim.prompt() is .Some(_) {
-        rect(mut v, x, y, w, 1.0, hex)
-        rect(mut v, x, y + a.line_h - 1.0, w, 1.0, hex)
-        rect(mut v, x, y, 1.0, a.line_h, hex)
-        rect(mut v, x + w - 1.0, y, 1.0, a.line_h, hex)
+        frame(mut v, a, x, y, w, hex)
         return
     }
     match a.vim.mode {
@@ -98,10 +116,19 @@ priv fn cursor(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32) {
 
 /// How the text in column `col` has to be drawn, and up to which column that goes.
 @derive(Copy)
-priv struct Zone { to: u64, raised: bool, under: bool }
+priv struct Zone {
+    to: u64 = bled.vim.FAR
+    raised: bool = false
+    under: bool = false
+    /// On a solid red patch.
+    bright: bool = false
+    /// Nothing at all, because there's a hint in this place.
+    hidden: bool = false
+    wet: u64 = 4
+}
 
 priv fn zone(a: bled.app.App, k: u64, col: u64) -> Zone {
-    let z = Zone { to: bled.vim.FAR, raised: false, under: false }
+    let z = Zone {}
     let solid = a.focused && a.vim.mode != .Insert && a.vim.mode != .Replace && a.vim.prompt() is .None
     for i in a.rows[k].from..a.rows[k].to {
         let m = a.marks[i]
@@ -109,7 +136,10 @@ priv fn zone(a: bled.app.App, k: u64, col: u64) -> Zone {
         if col < m.from { z.to = std.num.min(z.to, m.from); continue }
         if col >= m.to { continue }
         z.to = std.num.min(z.to, m.to)
-        if m.look == .Cursor { z.under = true } else { z.raised = true }
+        match m.look {
+            .Cursor => { z.under = true }, .Wet => { z.wet = m.level }, .Aim => { z.hidden = true }
+            .Taken => { z.bright = true }, .Now => (), _ => { z.raised = true }
+        }
     }
     z
 }
@@ -123,7 +153,7 @@ priv fn text(mut v: ui.View<u8>, a: bled.app.App, k: u64, s: str, spans: [syntax
     let n: u64 = 0
     let i: u64 = 0
     let marked = a.rows[k].to > a.rows[k].from
-    let z = if marked { zone(a, k, col) } else { Zone { to: bled.vim.FAR, raised: false, under: false } }
+    let z = if marked { zone(a, k, col) } else { Zone {} }
     while i < b.len && col < end {
         // The next stretch of one colour.
         let hex = a.theme.text
@@ -139,7 +169,8 @@ priv fn text(mut v: ui.View<u8>, a: bled.app.App, k: u64, s: str, spans: [syntax
             // Tabs and runs of spaces are gaps, not glyphs.
             if b[i] == '\t' { col += a.vim.tab - col % a.vim.tab; i += 1; continue }
             if b[i] == ' ' { col += 1; i += 1; continue }
-            let ink = if z.under { a.theme.under } else if z.raised { a.theme.raised(hex) } else { hex }
+            let ink = if z.under { a.theme.under } else if z.bright { a.theme.aim_text } else if z.raised { a.theme.raised(hex) }
+                else if z.wet < 4 { a.theme.wetted(hex, z.wet) } else { hex }
             let x = bled.app.PAD + (col.to_f32() - a.left.to_f32()) * a.cell_w
             let start = i
             let at = col
@@ -147,14 +178,14 @@ priv fn text(mut v: ui.View<u8>, a: bled.app.App, k: u64, s: str, spans: [syntax
             while i < to && col < end && col < z.to && b[i] > ' ' && b[i] < 0x7f { i += 1; col += 1
                 if i + 1 < to && b[i] == ' ' && b[i + 1] > ' ' && b[i + 1] < 0x7f && col + 1 < z.to { i += 1; col += 1 }
             }
-            if i > start { if col > a.left { put(mut v, a, x, y, s[start..i], ink) }; continue }
+            if i > start { if col > a.left && !z.hidden { put(mut v, a, x, y, s[start..i], ink) }; continue }
             // Anything else goes on its own. It may come from another font with other widths, and
             // must not push the rest of the line out of its cells.
             i += 1
             while i < b.len && (b[i] & 0xc0) == 0x80 { i += 1 }
             let c = bled.vim.first_char(s[start..i])
             col += bled.vim.width_of(c, at, a.vim.tab)
-            if col <= a.left { continue }
+            if col <= a.left || z.hidden { continue }
             // Characters you can't see get a picture, so a stray one doesn't hide.
             if c < 32 { put(mut v, a, x, y, std.text.from_scalar(0x2400 + c), a.theme.comment) }
             else if c == 0x7f { put(mut v, a, x, y, "\u{2421}", a.theme.comment) }
@@ -167,10 +198,10 @@ priv fn bar(mut v: ui.View<u8>, a: bled.app.App) {
     let ty = (bled.app.BAR_H - a.line_h) / 2.0
     let t = a.theme
     put(mut v, a, bled.app.PAD, ty, bled.brand.NAME, t.wordmark)
-    let mode = match a.vim.mode {
+    let mode = if a.vim.hunt.on { "HUNT" } else if a.vim.vein { "VEIN" } else { match a.vim.mode {
         .Normal => "NORMAL", .Insert => "INSERT", .Replace => "REPLACE"
         .Visual => "VISUAL", .VisualLine => "V-LINE", .VisualBlock => "V-BLOCK"
-    }
+    } }
     put(mut v, a, bled.app.PAD + 6.0 * a.cell_w, ty, mode, t.bar_text)
     let x = bled.app.PAD + 15.0 * a.cell_w
     if a.vim.buf.is_dirty() { put(mut v, a, x - 2.0 * a.cell_w, ty, "●", t.bar_text) }

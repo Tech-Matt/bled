@@ -200,3 +200,68 @@ test "the view follows the cursor" {
         std.test.TempDir.close_quiet(move dir)
     }
 }
+
+const MS: u64 = 1_000_000
+
+test "hints wait until you stop to think, and go away with the command" {
+    provide { std.sys.Host, std.os.Libc } {
+        let d = sit("/nowhere")
+        keys(mut d, "ione two three\u{1b}0")
+        d.a.vim.now = 10_000 * MS
+        d.a.prepare()
+        keys(mut d, "d")
+        assert d.a.aims.is_empty()
+        assert !d.a.tick(10_100 * MS)
+        assert d.a.tick(10_200 * MS)
+        d.a.prepare()
+        let hints: u64 = 0
+        for m in d.a.marks { if m.look == .Aim { hints += 1 } }
+        assert hints == d.a.aims.len() && hints >= 3
+        // They're up already, so a count moves them right away.
+        keys(mut d, "2")
+        assert d.a.aims[0].at == 8
+        keys(mut d, "w")
+        assert d.a.aims.is_empty()
+        assert text(d) == "three"
+        // A quick `dw` never shows any.
+        keys(mut d, "udw")
+        let _ = d.a.tick(11_000 * MS)
+        assert d.a.aims.is_empty()
+    }
+}
+
+test "blood dries on its own, and then nothing happens any more" {
+    provide { std.sys.Host, std.os.Libc } {
+        let d = sit("/nowhere")
+        d.a.vim.buf.log.on = true
+        d.a.vim.now = 10_000 * MS
+        keys(mut d, "ione\u{1b}")
+        let levels: Vec<u64> = []
+        while d.a.due() is .Some(t) {
+            for m in d.a.marks { if m.look == .Wet { levels.push(m.level) } }
+            assert d.a.tick(t)
+            d.a.prepare()
+        }
+        assert levels.view_of() == [0, 1, 2, 3]
+        for m in d.a.marks { assert m.look != .Wet }
+        // Dry places can still be found again.
+        keys(mut d, "ofour\u{1b}gg0]w")
+        assert d.a.vim.buf.rope.line_of(d.a.vim.sels[0].head) <= 1
+    }
+}
+
+test "the view goes to the prey, and then stays with the cursors you can see" {
+    provide { std.sys.Host, std.os.Libc } {
+        let d = sit("/nowhere")
+        keys(mut d, "iprey\r\u{1b}")
+        keys(mut d, "100ofiller\u{1b}oprey\u{1b}gg0 h")
+        keys(mut d, "k")
+        let line = d.a.vim.buf.rope.line_count() - 1
+        assert d.a.first > 50 && d.a.last >= line
+        // Taking both and typing leaves the view where it is, although the first cursor is far away.
+        keys(mut d, "aciwX")
+        assert d.a.vim.sels.len() == 2 && d.a.first > 50
+        keys(mut d, "\u{1b}")
+        assert text(d).starts_with("X\n") && text(d).ends_with("X")
+    }
+}
