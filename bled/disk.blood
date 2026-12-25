@@ -55,7 +55,7 @@ pub fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) c
 
 /// Big enough that reading it takes longer than starting a thread for it.
 pub fn is_big(path: str) -> bool needs { std.sys.Fs } {
-    let real = std.sys.Fs.resolve(path) catch { _ => { return false } }
+    let real = bled.home.real(path) catch { _ => { return false } }
     stamp_of(real).len > 4 << 20
 }
 
@@ -80,7 +80,7 @@ priv fn Raw.into_loaded(move f: Raw, move buf: bled.text.Buffer) -> Loaded {
 }
 
 priv fn read(path: str) -> Raw needs { std.sys.Fs } fails { Trouble } {
-    let real = std.sys.Fs.resolve(path) catch { e => { fail Trouble { why: why(e) } } }
+    let real = bled.home.real(path) catch { e => { fail Trouble { why: why(e) } } }
     let kind = std.sys.Fs.stat(real) catch { e => {
         if e.kind != .NotFound { fail Trouble { why: why(e) } }
         return Raw { path: move real, bytes: [], ends: Ends {}, stamp: Stamp {}, exists: false }

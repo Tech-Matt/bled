@@ -1,0 +1,81 @@
+/// What's different between Linux, macOS and Windows. Everything else in Bled is the same code on all of
+/// them, and if something isn't, it belongs here.
+namespace bled.home
+
+/// The real place of a file, with links followed. Inside Bled every path has forward slashes. Windows
+/// takes those too, and then nothing else has to know that it would rather write `C:\code\main.rs`.
+pub fn real(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = std.sys.Fs.resolve(path)?
+    if std.os.target() is .Windows { slashes(p) } else { p }
+}
+
+/// `\\?\C:\code` is how Windows says "exactly this path", and that form doesn't take forward slashes.
+pub fn slashes(path: str) -> str {
+    let p = if path.starts_with("\\\\?\\UNC\\") { "\\\\${path[8..path.len()]}" } else if path.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
+    p.replace("\\", "/")
+}
+
+priv fn var(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(v) = std.sys.Env.var_non_empty(name) else { return .None }
+    .Some(if std.os.target() is .Windows { slashes(v) } else { v })
+}
+
+/// The folder with `config.toml` in it.
+pub fn config() -> Option<str> needs { std.sys.Env } {
+    if var("XDG_CONFIG_HOME") is .Some(d) { return .Some("$d/bled") }
+    if std.os.target() is .Windows { if var("APPDATA") is .Some(d) { return .Some("$d/Bled") } }
+    if var("HOME") is .Some(h) { .Some("$h/.config/bled") } else { .None }
+}
+
+/// The folder for the journals that bring unsaved changes back.
+pub fn state() -> Option<str> needs { std.sys.Env } {
+    if var("XDG_STATE_HOME") is .Some(d) { return .Some("$d/bled") }
+    if std.os.target() is .Windows { if var("LOCALAPPDATA") is .Some(d) { return .Some("$d/Bled/state") } }
+    let .Some(h) = var("HOME") else { return .None }
+    .Some(if std.os.target() is .MacOs { "$h/Library/Application Support/Bled" } else { "$h/.local/state/bled" })
+}
+
+/// Makes the folder for the journals. Your unsaved text can be a password file, so nobody else gets to
+/// look in there.
+pub fn make_private(folder: str) needs { std.sys.Fs, std.os.Libc } {
+    if bled.disk.there(folder) { return }
+    std.sys.Fs.make_dir_all(std.path.parent(folder) catch { _ => "." }) catch { _ => () }
+    std.os.mkdir(folder, 0o700) catch { _ => () }
+}
+
+/// A file that stays locked for as long as this Bled runs. Only Linux has `/proc`, where you can look up
+/// a process, and everywhere else this is how another Bled can tell that we're still here. The system
+/// lets go of the lock by itself if we crash.
+pub fn claim(folder: str, pid: u32) -> Option<std.os.Fd> needs { std.sys.Fs, std.os.Libc } {
+    make_private(folder)
+    let fd = std.sys.Fs.open(lock_of(folder, pid), .Append) catch { _ => { return .None } }
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => { std.sys.Fs.close_quiet(move fd); return .None } }
+    .Some(move fd)
+}
+
+pub fn give_back(folder: str, pid: u32, move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.remove(lock_of(folder, pid)) catch { _ => () }
+}
+
+priv fn lock_of(folder: str, pid: u32) -> str { "$folder/$pid.running" }
+
+/// Whether process `pid` is still there and still a Bled. Process ids get reused.
+pub fn is_running(folder: str, pid: u32) -> bool needs { std.sys.Fs } {
+    if std.os.target() is .Linux {
+        let name = std.sys.Fs.read_text("/proc/$pid/comm") catch { _ => { return false } }
+        return name.trim() == "bled"
+    }
+    is_locked(folder, pid)
+}
+
+pub fn is_locked(folder: str, pid: u32) -> bool needs { std.sys.Fs } {
+    let path = lock_of(folder, pid)
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { return false }
+    // If we can't even open it, it's safer to believe that somebody has it.
+    let fd = std.sys.Fs.open(path, .Append) catch { _ => { return true } }
+    let held = false
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => { held = true } }
+    std.sys.Fs.close_quiet(move fd)
+    held
+}

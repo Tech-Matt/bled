@@ -16,12 +16,6 @@ pub struct Base {
     text_len: u64
 }
 
-pub fn folder() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { return .Some("$d/bled") }
-    if std.sys.Env.var_non_empty("HOME") is .Some(h) { return .Some("$h/.local/state/bled") }
-    .None
-}
-
 /// Where the journal of `path` lives. The name is a hash, since a path can be longer than a file
 /// name is allowed to be.
 pub fn place(folder: str, path: str) -> str {

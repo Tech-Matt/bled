@@ -32,7 +32,7 @@ priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
     // caret sits two letters off and ui cuts the line short with an ellipsis.
     let family = "monospace"
     a.face = ui.FACE_MONO
-    for name in [a.conf.font.clone(), "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono"] {
+    for name in [a.conf.font.clone(), "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Cascadia Mono", "Consolas"] {
         if name.is_empty() { continue }
         if win.sh.font(ui.FACE_USER, name, 0u8) { a.face = ui.FACE_USER; family = name; break }
     }
@@ -106,6 +106,8 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
                 else { presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" }) }
                 return true
             }
+            // On a Mac the shortcuts everybody knows are on Command, and Ctrl stays with Vim.
+            if std.os.target() is .MacOs { if ev.kind == 7 && (ev.mods & 9) == 8 { if command(mut win, mut a, ev.mods, code) { return true } } }
             if ev.kind == 7 && a.chord(ev.mods, code) { pump(mut win, mut a); return true }
             // Alt with a letter. AltGr, which types things like @ on many keyboards, is another key.
             if ev.kind == 8 && (ev.mods & 4) != 0 { if a.alt(code.to_u32()) { return true } }
@@ -119,6 +121,22 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
         13 => { a.focused = true; true }
         _ => false
     }
+}
+
+/// Command and a letter. False if it doesn't mean anything here.
+fn command(mut win: Win, mut a: bled.app.App, mods: u32, code: i32) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if code == 'q' { a.close(); return true }
+    if a.chord((mods & 6) | 1, code) { pump(mut win, mut a); return true }
+    if a.is_covered() { return false }
+    match code {
+        'c' | 'x' => { if a.docs[a.doc()].vim.is_visual() { presses(mut win, mut a, if code == 'c' { "\"+y" } else { "\"+d" }) } }
+        'v' => presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" })
+        'w' => a.close_tab(a.doc())
+        'f' => presses(mut win, mut a, "\u{1b}/"), 'a' => presses(mut win, mut a, "\u{1b}ggVG")
+        'z' => presses(mut win, mut a, if (mods & 2) != 0 { "\u{1b}\u{12}" } else { "\u{1b}u" })
+        _ => { return false }
+    }
+    true
 }
 
 priv fn presses(mut win: Win, mut a: bled.app.App, keys: str) needs { ui.WindowHost, std.sys.Fs } {
@@ -265,10 +283,10 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln(usage())
             return 2
         }
-        let me = std.sys.Fs.read_link("/proc/self") catch { _ => "0" }
-        let pid = std.num.parse_u64(me) ?? 0
+        let pid = std.os.current_pid()
+        let state = if bench || shot { Option<str>.None } else { bled.home.state() }
         // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
-        let a = bled.app.App.new(if bench || shot { .None } else { bled.journal.folder() }, pid.to_u32())
+        let a = bled.app.App.new(state.clone(), pid)
         // A benchmark with somebody's own settings couldn't be compared with anything.
         if !bench {
             a.conf_path = bled.config.place()
@@ -278,8 +296,8 @@ pub fn main() -> u8 {
         let name = if args.len() > at { args[at].clone() } else { "" }
         if name != "" && !bled.app.is_folder(name) {
             a.docs[0].file = name.clone()
-            a.set_root(bled.tree.root_of(std.sys.Fs.resolve(name) catch { _ => name.clone() }))
-        } else if name == "" { a.set_root(std.sys.Fs.resolve(".") catch { _ => "/" }) }
+            a.set_root(bled.tree.root_of(bled.home.real(name) catch { _ => name.clone() }))
+        } else if name == "" { a.set_root(bled.home.real(".") catch { _ => "/" }) }
         // Reading 100 MB takes longer than opening a window, so a big file does both at once. A small
         // one is quicker first, and then a mistake in its name doesn't make a window flash by.
         let win = if bled.disk.is_big(name) {
@@ -309,8 +327,11 @@ pub fn main() -> u8 {
             let done: std.sync.Channel<bled.keeper.Answer> = std.sync.Channel.unbounded()
             let asks: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()
             let news: std.sync.Channel<bled.scout.News> = std.sync.Channel.unbounded()
+            // Linux can look a process up, so it needs no lock.
+            let claim: Option<std.os.Fd> = .None
+            if !(std.os.target() is .Linux) { if state.clone() is .Some(f) { claim = bled.home.claim(f, pid) } }
             scope {
-                let keeper = fork { bled.keeper.work(jobs, done, pid.to_u32()) }
+                let keeper = fork { bled.keeper.work(jobs, done, pid) }
                 let scout = fork { bled.scout.work(asks, news) }
                 run(mut win, mut a, jobs, done, asks, news, if drive { args[1].clone() } else { "" })
                 // Closing lets the keeper finish what's still in line, and then it stops.
@@ -319,6 +340,7 @@ pub fn main() -> u8 {
                 std.sync.Channel.close(asks)
                 std.tasks.Task.join_ok(move scout)
             }
+            match move claim { .Some(fd) => bled.home.give_back(state ?? "", pid, move fd), .None => () }
             std.sync.Channel.release(move jobs)
             std.sync.Channel.release(move done)
             std.sync.Channel.release(move asks)

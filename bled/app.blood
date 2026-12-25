@@ -144,7 +144,7 @@ pub fn is_folder(name: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.stat(name
 
 /// Makes a folder the project and shows its tree.
 pub fn App.open_folder(mut a: App, name: str) needs { std.sys.Fs } {
-    a.set_root(std.sys.Fs.resolve(name) catch { _ => name.clone() })
+    a.set_root(bled.home.real(name) catch { _ => name.clone() })
     a.tree.on = true
     a.tree.has_keys = a.is_empty()
 }
@@ -164,7 +164,7 @@ priv fn App.short(a: App, path: str) -> str {
 
 /// Shows a file that's open already. False if it isn't.
 priv fn App.go_to(mut a: App, name: str) -> bool needs { std.sys.Fs } {
-    let path = std.sys.Fs.resolve(name) catch { _ => { return false } }
+    let path = bled.home.real(name) catch { _ => { return false } }
     for i in 0..a.docs.len() { if a.docs[i].path == path { a.put(a.at, i); return true } }
     false
 }

@@ -58,11 +58,7 @@ pub struct Map { from: Vec<u32>, to: Vec<u32> }
 
 pub fn Config.new() -> Config { Config { normal: [], visual: [], insert: [] } }
 
-pub fn place() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(d) { return .Some("$d/bled/config.toml") }
-    if std.sys.Env.var_non_empty("HOME") is .Some(h) { return .Some("$h/.config/bled/config.toml") }
-    .None
-}
+pub fn place() -> Option<str> needs { std.sys.Env } { if bled.home.config() is .Some(d) { .Some("$d/config.toml") } else { .None } }
 
 pub fn load(path: str) -> Config needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(path) catch { e => {

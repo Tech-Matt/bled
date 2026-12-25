@@ -115,15 +115,10 @@ priv fn Keeper.forget(mut k: Keeper) needs { std.sys.Fs } {
 priv fn Keeper.append(mut k: Keeper, bytes: [u8]) needs { std.sys.Fs, std.os.Libc } fails { bled.disk.Trouble } {
     let out = std.bytes.Bytes.new()
     if !k.live {
-        // Your unsaved text can be a password file, so nobody else gets to look in here.
         let folder = std.path.parent(k.journal) catch { _ => "." }
-        if !bled.disk.there(folder) {
-            let up = std.path.parent(folder) catch { _ => "." }
-            std.sys.Fs.make_dir_all(up) catch { _ => () }
-            std.os.mkdir(folder, 0o700) catch { _ => () }
-        }
+        bled.home.make_private(folder)
         if owner(k.journal) is .Some(pid) {
-            if pid != k.pid && is_running(pid) { fail bled.disk.Trouble { why: "another Bled is changing this file too" } }
+            if pid != k.pid && bled.home.is_running(folder, pid) { fail bled.disk.Trouble { why: "another Bled is changing this file too" } }
         }
         bled.journal.put_base(mut out, k.base, k.pid)
     }
@@ -147,10 +142,4 @@ pub fn owner(journal: str) -> Option<u32> needs { std.sys.Fs } {
     let j = std.sys.Fs.read(journal) catch { _ => { return .None } }
     let .Some(f) = bled.journal.read_base(j) else { return .None }
     .Some(f.pid)
-}
-
-/// Whether that process is still there and still a Bled. Process ids get reused.
-pub fn is_running(pid: u32) -> bool needs { std.sys.Fs } {
-    let name = std.sys.Fs.read_text("/proc/$pid/comm") catch { _ => { return false } }
-    name.trim() == "bled"
 }
