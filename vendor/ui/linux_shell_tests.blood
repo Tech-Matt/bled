@@ -1030,6 +1030,7 @@ int main(void) {
     refill();
     assert(blood_ui_post_event(h, EV_QUIT, 0, 0, 0));
     send_text('a');
+    for (uint32_t left = INBOX_CAP; left > 256u; left -= 256u) assert(blood_ui_poll(h, 0, ev, 256) == 256);
     assert(blood_ui_poll(h, 0, ev, 256) == 256 && ev[254].kind == EV_UP && ev[255].kind == EV_QUIT);
     assert(blood_ui_poll(h, 0, ev, 256) == 1 && ev[0].kind == EV_TEXT);
 
@@ -4498,6 +4499,9 @@ int main(void) {
     if (send_callback_done(sv[1], s.frame_cb) != 0) return 11;
     if (wl_display_dispatch(s.wl_dpy) < 0 || s.frame_cb != NULL || !s.repaint_pending) return 12;
     HostEvent ev128[128];
+    for (uint32_t left = INBOX_CAP; left > 256u; left -= 128u) {
+        if (blood_linux_poll(host, 0uLL, ev128, 128uLL) != 128uLL || !s.repaint_pending) return 13;
+    }
     if (blood_linux_poll(host, 0uLL, ev128, 128uLL) != 128uLL || !s.repaint_pending) return 13;
     HostEvent ev127[127];
     if (blood_linux_poll(host, 0uLL, ev127, 127uLL) != 127uLL || !s.repaint_pending) return 14;
