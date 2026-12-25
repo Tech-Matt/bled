@@ -1,0 +1,172 @@
+namespace bled.config_tests
+
+priv fn sit(text: str) -> bled.app.App {
+    let a = bled.app.App.new(.None, 1)
+    a.w = 900.0
+    a.h = 626.0
+    a.use_config(bled.config.parse(text))
+    a.arrange()
+    a
+}
+
+/// Types the way the window does, `gap` nanoseconds apart.
+priv fn keys(mut a: bled.app.App, s: str, gap: u64) needs { std.sys.Fs } {
+    for c in std.text.chars(s) {
+        let x: u32 = c
+        a.now += gap
+        a.typed(x)
+        pump(mut a)
+    }
+}
+
+priv fn pump(mut a: bled.app.App) needs { std.sys.Fs } { while a.next_key() is .Some(k) { a.key(k); a.prepare() } }
+
+priv fn text(a: bled.app.App) -> str {
+    let i = a.doc()
+    let out = ""
+    a.docs[i].vim.buf.rope.to_text(0, a.docs[i].vim.buf.rope.len(), mut out)
+    out
+}
+
+const MS: u64 = 1_000_000
+
+test "settings are read, and a mistake is named without losing the rest" {
+    let c = bled.config.parse("font = \"Mono X\"\nfont_size = 15.5\ntab = 2\nspaces = false\naim_delay = 0\n[colors]\nkeyword = \"#00FF7f\"\n[keys]\n\"ctrl-s\" = \":w<Enter>\"\n[keys.insert]\n\"jk\" = \"<Esc>\"\n")
+    assert c.trouble == ""
+    assert c.font == "Mono X" && c.font_size == 15.5 && c.tab == 2 && !c.spaces && c.aim_delay == 0
+    assert c.theme.keyword == 0x00ff7f && c.theme.text == 0xf4ddd6
+    assert c.normal[0].from == [19u32] && c.normal[0].to == [':', 'w', bled.vim.ENTER]
+    assert c.insert[0].from == ['j', 'k'] && c.insert[0].to == [bled.vim.ESC]
+    // Each of these is wrong in one place, and says where.
+    let wrong = [
+        ("tab = 0\nspaces = false", "tab"), ("spaces = false\ntab = \"x\"", "tab"), ("spaces = false\nfont_size = 500", "font_size")
+        ("spaces = false\n[colors]\nkeyword = \"red\"", "colors.keyword"), ("spaces = false\n[colors]\nkeywrod = \"#ffffff\"", "keywrod")
+        ("spaces = false\nfnot = 1", "fnot"), ("spaces = false\n[keys]\n\"<Nope>\" = \"x\"", "<Nope>"), ("spaces = false\n[keys.insert]\n\"ctrl-x ctrl-y\" = \"x\"", "ctrl-x ctrl-y")
+    ]
+    for w in wrong {
+        let c = bled.config.parse(w.0)
+        assert c.trouble.contains(w.1) && !c.spaces
+    }
+    assert bled.config.parse("tab = 2\nfoo = = 3").trouble.contains("line 2")
+    // The list you start with is all comments, so it changes nothing.
+    let t = bled.config.parse(bled.config.TEMPLATE)
+    assert t.trouble == "" && t.normal.len() + t.insert.len() + t.visual.len() == 0
+}
+
+/// Whoever takes the # away has to get something that works.
+test "everything in the template is right, and is what Bled does anyway" {
+    let out = ""
+    for line in bled.config.TEMPLATE.split("\n") {
+        let on = line.starts_with("# ") && line.contains(" = ")
+        out.push(if on { line[2..line.len()].clone() } else { line.clone() })
+        out.push("\n")
+    }
+    let c = bled.config.parse(out)
+    assert c.trouble == ""
+    let d = bled.config.Config.new()
+    assert c.font_size == d.font_size && c.tab == d.tab && c.spaces == d.spaces && c.aim_delay == d.aim_delay
+    assert c.theme.bg == d.theme.bg && c.theme.text == d.theme.text && c.theme.keyword == d.theme.keyword && c.theme.kind == d.theme.kind
+    assert c.theme.string == d.theme.string && c.theme.function == d.theme.function && c.theme.number == d.theme.number && c.theme.comment == d.theme.comment
+    assert c.theme.cursor == d.theme.cursor && c.theme.select == d.theme.select && c.theme.bar == d.theme.bar
+    assert c.normal.len() == 2 && c.insert.len() == 1 && c.visual.len() == 1
+}
+
+test "how keys are written" {
+    assert (bled.config.keys_of("<C-w>v") ?? []) == [23, 'v']
+    assert (bled.config.keys_of("<Space>w") ?? []) == [' ', 'w']
+    assert (bled.config.keys_of("<<") ?? []) == ['<', '<']
+    assert (bled.config.keys_of("a < b > c") ?? []).len() == 9
+    assert (bled.config.keys_of("é") ?? []) == [0xe9u32]
+    assert bled.config.keys_of("ctrl-é") is .None
+}
+
+test "your own keys" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("[keys]\n\"H\" = \"0\"\n\"gh\" = \"ione <Esc>\"\n\"0\" = \"itwo<Esc>\"\n\"<Space>x\" = \"dd\"\n[keys.insert]\n\"jk\" = \"<Esc>\"\n[keys.visual]\n\"x\" = \"y\"\n")
+        keys(mut a, "gh", 50 * MS)
+        assert text(a) == "one "
+        // What a key types isn't looked up again: H is the old 0, not the new one.
+        keys(mut a, "H", 50 * MS)
+        assert text(a) == "one " && a.docs[0].vim.sels[0].head == 0
+        // Other keys that start with g still work, and so does one inside of another command.
+        keys(mut a, "gUw", 50 * MS)
+        assert text(a) == "ONE "
+        keys(mut a, "$$xi H\u{1b}0", 50 * MS)
+        assert text(a).contains("two")
+        keys(mut a, "ggfHr!", 50 * MS)
+        assert text(a).contains("!")
+        // In a selection only the visual ones count.
+        let was = text(a)
+        keys(mut a, "vx", 50 * MS)
+        assert text(a) == was
+        // Space can wait as long as it likes.
+        keys(mut a, " x", 5000 * MS)
+        assert text(a) == ""
+    }
+}
+
+test "an unfinished key lets go after a second" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("[keys]\n\"xy\" = \"dd\"\n")
+        keys(mut a, "iabc\u{1b}x", 50 * MS)
+        assert text(a) == "abc"
+        let .Some(t) = a.due() else { assert false; return }
+        assert t == a.now + 1000 * MS
+        a.now = t
+        pump(mut a)
+        assert text(a) == "ab" && a.held.is_empty()
+    }
+}
+
+test "jk leaves insert mode, but only when it's quick" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("[keys.insert]\n\"jk\" = \"<Esc>\"\n")
+        // The j shows at once.
+        keys(mut a, "ihij", 50 * MS)
+        assert text(a) == "hij"
+        keys(mut a, "k", 50 * MS)
+        assert text(a) == "hi" && a.docs[0].vim.mode == .Normal
+        keys(mut a, "Aj", 50 * MS)
+        keys(mut a, "k", 400 * MS)
+        assert text(a) == "hijk" && a.docs[0].vim.mode == .Insert
+        // `.` repeats what was meant.
+        keys(mut a, "\u{1b}0iajk", 50 * MS)
+        assert text(a) == "ahijk"
+        keys(mut a, ".", 50 * MS)
+        assert text(a) == "aahijk"
+        // A search box isn't insert mode.
+        keys(mut a, "/jk\r", 50 * MS)
+        assert a.docs[0].vim.sels[0].head == 4
+    }
+}
+
+priv fn tell(s: str) -> Option<(u64, bool)> { bled.config.indent_of(bled.text.Rope.from_bytes(s)) }
+
+test "a file keeps the indentation it has" {
+    assert tell("a\n  b\n    c\n  d\n") == .Some((2, true))
+    assert tell("a {\n    b {\n        c\n    }\n}\n") == .Some((4, true))
+    assert tell("func a() {\n\tb()\n\tc()\n}\n") == .Some((4, false))
+    assert tell("/*\n * a\n * b\n */\nint a() {\n    return 1;\n}\n") == .Some((4, true))
+    assert tell("plain\ntext\n") is .None
+}
+
+test ":config opens the settings, and saving them counts at once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let path = "${dir.path()}/bled/config.toml"
+        let a = sit("")
+        a.conf_path = .Some(path.clone())
+        let k = bled.keeper.Keepers.new(1)
+        keys(mut a, ":config\r", MS)
+        assert text(a).starts_with("# Settings for Bled")
+        assert !(std.sys.Fs.exists(path) catch { _ => true })
+        keys(mut a, "ggOfont_size = 20\u{1b}:w\r", MS)
+        for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } }
+        assert (std.sys.Fs.read_text(path) catch { _ => "" }).starts_with("font_size = 20\n# Settings")
+        assert a.size_pt == 20.0 && a.new_font && a.line_h == 31.0
+        keys(mut a, "ggccfont_size = 2\u{1b}:w\r", MS)
+        for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } }
+        assert a.note.contains("font_size")
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

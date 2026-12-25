@@ -49,7 +49,8 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs
         let h0 = std.perf.heap_allocs()
         let t0 = std.sys.Clock.now()
         a.now = t0
-        a.key(if i % 6 == 5 { ' ' } else { 'x' })
+        a.typed(if i % 6 == 5 { ' ' } else { 'x' })
+        while a.next_key() is .Some(k) { a.key(k) }
         a.prepare()
         win.scene.invalidate()
         let kind = win.scene.step_host_with(a, mut win.sh, bled.paint.draw)
@@ -92,7 +93,7 @@ pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str) needs 
     let s = bled.scout.Scout.new()
     serve(mut a, mut s)
     // As if somebody stopped to think, so the hints are in the picture.
-    let _ = a.tick(a.now + bled.app.THINKING)
+    let _ = a.tick(a.now + a.conf.aim_delay * 1_000_000)
     for _i in 0..3u64 { let _ = bled.frame(mut win, mut a, false); drain(mut win, mut a, 10) }
     let size = win.sh.pixel_size()
     std.sys.Stdio.eprintln("window ${a.w} x ${a.h} pt, ${size.w} x ${size.h} px, cell ${a.cell_w}")
@@ -105,6 +106,46 @@ pub fn serve(mut a: bled.app.App, mut s: bled.scout.Scout) needs { std.sys.Fs, s
     let news: std.sync.Channel<bled.scout.News> = std.sync.Channel.unbounded()
     for q in move std.mem.take(mut a.asks) { s.run(move q, jobs, news) }
     while news.try_recv() is .Ok(n) { let _ = a.hear(move n) }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
+}
+
+/// Times the finder and the search on a real folder, with no window.
+pub fn find(root: str) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<bled.scout.News> = std.sync.Channel.unbounded()
+    let s = bled.scout.Scout.new()
+    let a = bled.app.App.new(.None, 0)
+    a.w = 1100.0
+    a.h = 720.0
+    a.root = root.clone()
+    a.open_finder(.Files, "")
+    let t0 = std.sys.Clock.now()
+    for q in move std.mem.take(mut a.asks) { s.run(move q, jobs, news) }
+    std.sys.Stdio.eprintln("walk: ${(std.sys.Clock.now() - t0) / 1000} us, ${s.files.len()} files")
+    while news.try_recv() is .Ok(n) { let _ = a.hear(move n) }
+    let took: Vec<u64> = Vec.with_capacity(100)
+    let allocs: u64 = 0
+    for word in ["main", "string_view", "stdio.h", "src/x"] {
+        a.finder.open(.Files, "")
+        for c in std.text.chars(word) {
+            let k: u32 = c
+            let h = std.perf.heap_allocs()
+            let t = std.sys.Clock.now()
+            a.key(k)
+            a.prepare()
+            took.push(std.sys.Clock.now() - t)
+            allocs += std.perf.heap_allocs() - h
+        }
+    }
+    report("a letter in the finder", mut took, allocs)
+    for word in ["e", "printf", "no_such_thing_anywhere"] {
+        let t = std.sys.Clock.now()
+        s.run(.Grep { text: word.clone(), turn: 1 }, jobs, news)
+        let hits: u64 = 0
+        while news.try_recv() is .Ok(n) { if n is .Hits { hits: h, .. } { hits += h.len() } }
+        std.sys.Stdio.eprintln("search \"$word\": ${(std.sys.Clock.now() - t) / 1000} us, $hits lines")
+    }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move news)
 }

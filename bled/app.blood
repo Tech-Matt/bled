@@ -35,6 +35,19 @@ pub struct App {
     /// When open files were last compared with the disk, and whether that's going on now.
     looked: u64 = 0
     looking: bool = false
+    conf: bled.config.Config
+    conf_path: Option<str> = .None
+    /// The window has to measure the font again.
+    new_font: bool = false
+    /// Keys on their way to `key`, after your own ones were replaced.
+    ready: Vec<u32>
+    /// The beginning of one of your own keys, and since when it's been waiting.
+    held: Vec<u32>
+    held_at: u64 = 0
+    /// The last letters typed in insert mode, for things like `jk`.
+    tail: Vec<u32>
+    tail_at: u64 = 0
+
     /// Ctrl-W was pressed in the tree, so "right" means the pane that had the keys before.
     from_tree: bool = false
 
@@ -60,14 +73,16 @@ pub const TABS_H: f32 = 28.0
 pub const HEAD_H: f32 = 22.0
 /// Narrower or lower than this, a pane isn't worth having.
 priv const SMALLEST: f32 = 90.0
-/// How long a pause after `d` has to be before the hints appear.
-pub const THINKING: u64 = 200_000_000
+/// How long the letters of something like `jk` may be apart to count as one key.
+priv const QUICK: u64 = 300_000_000
+/// How long an unfinished key of your own waits for the rest.
+priv const PATIENT: u64 = 1_000_000_000
 
 pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), asks: [], files: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), asks: [], files: [], conf: bled.config.Config.new(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -119,6 +134,7 @@ pub fn App.show_file(mut a: App, name: str, move f: bled.disk.Loaded) needs { st
     if !a.docs[i].is_blank() { i = a.add_doc() }
     a.docs[i].vim.now = a.now
     a.docs[i].take(name, move f)
+    a.indent(i)
     a.take_note(i)
     // The colours were for a file without a name, so any pane on it needs new ones.
     for p in mut a.panes { if p.doc == i { p.syn = bled.syn.Highlighter.new(name); p.top = 0.0; p.left = 0 } }
@@ -128,6 +144,7 @@ pub fn App.show_file(mut a: App, name: str, move f: bled.disk.Loaded) needs { st
 priv fn App.add_doc(mut a: App) -> u64 {
     a.docs.push(bled.doc.Doc.new(a.next_id, a.state, a.pid))
     a.next_id += 1
+    a.indent(a.docs.len() - 1)
     a.docs.len() - 1
 }
 
@@ -274,7 +291,110 @@ priv fn App.leave(mut a: App, forget: bool) {
     a.quit = true
 }
 
+// Settings.
+
+/// Puts the settings to work.
+pub fn App.use_config(mut a: App, move c: bled.config.Config) {
+    if !c.trouble.is_empty() { a.note = c.trouble.clone() }
+    a.new_font = a.new_font || c.font != a.conf.font || c.font_size != a.size_pt
+    a.theme = c.theme.clone()
+    a.size_pt = c.font_size
+    a.line_h = std.f64.round(c.font_size.to_f64() * 20.0 / 13.0).to_f32()
+    a.conf = move c
+    a.held.clear()
+    a.tail.clear()
+    for i in 0..a.docs.len() { a.indent(i) }
+}
+
+/// The file's own indentation, or else the one from the settings.
+priv fn App.indent(mut a: App, i: u64) {
+    let (tab, spaces) = bled.config.indent_of(a.docs[i].vim.buf.rope) ?? (a.conf.tab, a.conf.spaces)
+    a.docs[i].vim.spaces = spaces
+    a.docs[i].vim.shift = tab
+    // Tabs are as wide as you like them, however deep the levels in this file are.
+    a.docs[i].vim.tab = if spaces { tab } else { a.conf.tab }
+    if !spaces { a.docs[i].vim.shift = a.conf.tab }
+}
+
+/// `:config`. Without a file it starts with a list of everything there is.
+priv fn App.open_config(mut a: App) needs { std.sys.Fs } {
+    let .Some(path) = a.conf_path.clone() else { a.note = "There's no home folder to keep settings in"; return }
+    let is_new = !(std.sys.Fs.exists(path) catch { _ => true })
+    if !a.open(path) || !is_new { return }
+    let d = a.doc()
+    if a.docs[d].vim.buf.rope.len() > 0 { return }
+    let r = bled.text.Rope.from_bytes(bled.config.TEMPLATE)
+    let cuts = bled.text.changes(a.docs[d].vim.buf.rope, r)
+    a.docs[d].vim.absorb(r, cuts.view_of())
+    a.settle(d)
+    a.note = "These are all the settings. :w keeps them in $path"
+}
+
 // Keys and clicks.
+
+/// A key as it was pressed. What it means comes out of `next_key`, since it can be one of your own.
+pub fn App.typed(mut a: App, k: u32) { if a.held.is_empty() { a.held_at = a.now }; a.held.push(k) }
+
+/// The next key for `key`. None if there isn't one, or if it could still be the start of a longer one.
+///
+/// Your own keys only count when nothing else is going on: with `x` mapped to something, `fx` still
+/// has to find an x. What they type isn't looked up again, so `j = "gj"` and `gj = "j"` can't go
+/// around in circles.
+pub fn App.next_key(mut a: App) -> Option<u32> {
+    loop {
+        if a.ready.len() > 0 { return .Some(first(mut a.ready)) }
+        if a.held.is_empty() { return .None }
+        let d = a.doc()
+        let free = !a.finder.on && !a.tree.has_keys && a.docs[d].vim.keys.is_empty()
+        let mode = a.docs[d].vim.mode
+        if mode == .Insert || mode == .Replace {
+            let k = first(mut a.held)
+            if !free || !a.shortcut(k) { return .Some(k) }
+            continue
+        }
+        a.tail.clear()
+        if !free { return .Some(first(mut a.held)) }
+        let hit: Option<u64> = .None
+        let longer = false
+        let size: u64 = 0
+        let maps = if mode == .Normal { a.conf.normal } else { a.conf.visual }
+        for i in 0..maps.len() {
+            let from = maps[i].from
+            let n = std.num.min(from.len(), a.held.len())
+            if from.view_of()[0..n] != a.held.view_of()[0..n] { continue }
+            if from.len() > a.held.len() { longer = true } else if n > size { hit = .Some(i); size = n }
+        }
+        // Space opens a menu, so it can take all the time it wants.
+        if longer && (a.held[0] == ' ' || a.now < a.held_at + PATIENT) { return .None }
+        let .Some(i) = hit else { return .Some(first(mut a.held)) }
+        for k in maps[i].to { a.ready.push(k) }
+        for _k in 0..size { let _ = first(mut a.held) }
+        a.held_at = a.now
+    }
+}
+
+priv fn first(mut v: Vec<u32>) -> u32 { v.remove(0) catch { _ => 0 } }
+
+/// Something like `jk` in insert mode. The `j` is in the text already by the time the `k` comes, so
+/// it's taken out again. Waiting to see what comes after every j would make typing feel sticky.
+priv fn App.shortcut(mut a: App, k: u32) -> bool {
+    if a.conf.insert.is_empty() { return false }
+    if a.now > a.tail_at + QUICK { a.tail.clear() }
+    a.tail_at = a.now
+    a.tail.push(k)
+    for m in a.conf.insert {
+        let n = m.from.len()
+        if n > a.tail.len() || a.tail.view_of()[a.tail.len() - n..a.tail.len()] != m.from.view_of() { continue }
+        for _i in 1..n { a.ready.push(bled.vim.DEL) }
+        for k in m.to { a.ready.push(k) }
+        a.tail.clear()
+        return true
+    }
+    // Only letters in a row count. After an arrow key the j is somewhere else.
+    if k <= 32 || k > 0x10ffff { a.tail.clear() }
+    if a.tail.len() > 16 { let _ = first(mut a.tail) }
+    false
+}
 
 /// Takes one key, and does whatever it leads to.
 pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
@@ -412,7 +532,7 @@ pub fn App.tree_w(a: App) -> f32 { if a.tree.on { std.num.min((bled.tree.COLS.to
 /// Brings the view up to date with the document it shows.
 priv fn App.after(mut a: App) {
     let (p, d) = (a.at, a.doc())
-    a.panes[p].take_aim(mut a.docs[d], THINKING)
+    a.panes[p].take_aim(mut a.docs[d], a.conf.aim_delay * 1_000_000)
     if !a.panes[p].look_ahead(mut a.docs[d]) { a.panes[p].reveal(a.docs[d]) }
 }
 
@@ -468,7 +588,7 @@ pub fn App.point(mut a: App, x: f32, y: f32, drag: bool) {
     let (line, col) = a.panes[p].spot(a.docs[d], x - a.panes[p].x, y - a.panes[p].y)
     a.docs[d].vim.now = a.now
     a.docs[d].vim.click(line, col, drag)
-    a.panes[p].take_aim(mut a.docs[d], THINKING)
+    a.panes[p].take_aim(mut a.docs[d], a.conf.aim_delay * 1_000_000)
     a.panes[p].forget_search()
     a.settle(d)
     if drag { a.panes[p].reveal(a.docs[d]) }
@@ -492,6 +612,8 @@ priv fn App.answer(mut a: App) needs { std.sys.Fs } {
         .Quit { force } => a.close_view(force)
         .Write { path, force, quit } => {
             let named = a.docs[d].path.is_empty()
+            // The first time, the folder for the settings isn't there yet.
+            if a.conf_path is .Some(c) { if c == a.docs[d].path { std.sys.Fs.make_dir_all(std.path.parent(c) catch { _ => "/" }) catch { e => { a.note = "Can't make the folder: ${bled.disk.why(e)}" } } } }
             if a.docs[d].write(path, force) {
                 a.docs[d].leaving = quit
                 // Now that it has a name, we know what language it is.
@@ -520,6 +642,7 @@ pub fn App.reload(mut a: App, d: u64) needs { std.sys.Fs } {
         // The journal was about the text before this.
         a.docs[d].forget()
         a.docs[d].track(false)
+        a.maybe_config(d)
     }
     a.take_note(d)
 }
@@ -546,7 +669,7 @@ priv fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
             a.leave(true)
         }
         .Tree => a.toggle_tree(), .Files => a.open_finder(.Files, ""), .Tabs => a.open_finder(.Tabs, "")
-        .Config => ()
+        .Config => a.open_config()
     }
 }
 
@@ -603,12 +726,13 @@ pub fn App.flush(mut a: App) { for d in mut a.docs { d.flush() } }
 pub fn App.saving(a: App) -> u64 { let n: u64 = 0; for d in a.docs { n += d.saving }; n }
 
 /// What came back from the keeper.
-pub fn App.done(mut a: App, move back: bled.keeper.Answer) {
+pub fn App.done(mut a: App, move back: bled.keeper.Answer) needs { std.sys.Fs } {
     let id = back.id
     for i in 0..a.docs.len() {
         if a.docs[i].id != id { continue }
         a.docs[i].done(move back.done)
         a.take_note(i)
+        a.maybe_config(i)
         if a.docs[i].leaving && a.docs[i].saving == 0 {
             a.docs[i].leaving = false
             // A dirty one was typed in while it was being saved, or saved under another name.
@@ -617,6 +741,15 @@ pub fn App.done(mut a: App, move back: bled.keeper.Answer) {
         break
     }
     a.maybe_leave()
+}
+
+/// The settings were saved or loaded again, so they count from now on.
+priv fn App.maybe_config(mut a: App, i: u64) needs { std.sys.Fs } {
+    let .Some(c) = a.conf_path else { return }
+    if a.docs[i].path != c || a.docs[i].saving > 0 || a.docs[i].vim.buf.is_dirty() { return }
+    let text = ""
+    a.docs[i].vim.buf.rope.to_text(0, a.docs[i].vim.buf.rope.len(), mut text)
+    a.use_config(bled.config.parse(text))
 }
 
 priv fn App.maybe_leave(mut a: App) {
@@ -695,11 +828,16 @@ pub fn App.tick(mut a: App, now: u64) -> bool {
     changed
 }
 
+priv fn sooner(x: Option<u64>, y: Option<u64>) -> Option<u64> {
+    let .Some(a) = x else { return y }
+    let .Some(b) = y else { return x }
+    .Some(std.num.min(a, b))
+}
+
 /// When the next tick has something to do. None if nothing is going to change by itself.
 pub fn App.due(a: App) -> Option<u64> {
-    let aim = a.panes[a.at].aim_due
-    if aim is .Some(x) && a.dry_due is .Some(y) { return .Some(std.num.min(x, y)) }
-    if aim is .Some(_) { aim } else { a.dry_due }
+    let soon = sooner(a.panes[a.at].aim_due, a.dry_due)
+    if a.held.is_empty() || a.held[0] == ' ' { soon } else { sooner(soon, .Some(a.held_at + PATIENT)) }
 }
 
 // Where things are.
@@ -794,6 +932,7 @@ priv fn App.words(mut a: App) {
     let (p, d) = (a.at, a.doc())
     if a.finder.on {
         let n = a.finder.count()
+        if a.finder.kind == .Grep && n >= bled.scout.MOST_HITS { a.status.push("the first ") }
         std.text.push_u64(mut a.status, n)
         a.status.push(if a.finder.kind == .Grep { if n == 1 { " line" } else { " lines" } } else if n == 1 { " file" } else { " files" })
         if a.finder.busy { a.status.push(", still looking") }
@@ -814,7 +953,7 @@ priv fn App.words(mut a: App) {
         if a.docs[d].vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
         a.status.push("   n takes  x skips  a takes all  u goes back")
     }
-    else if a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ' { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein") }
+    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein") }
     else if a.docs[d].path.is_empty() { a.status.push(if a.docs[d].vim.buf.is_dirty() { "no name yet" } else { "" }) }
     else { a.status.push(a.docs[d].file) }
 
@@ -822,7 +961,8 @@ priv fn App.words(mut a: App) {
     if a.docs[d].vim.sels.len() > 1 { std.text.push_u64(mut a.place, a.docs[d].vim.sels.len()); a.place.push(" cursors   ") }
     if a.docs[d].vim.prompt() is .None {
         for k in a.docs[d].vim.keys { if k >= 32 && k < 0x110000 { a.place.push_scalar(k) } }
-        if a.docs[d].vim.keys.len() > 0 { a.place.push("   ") }
+        for k in a.held { if k >= 32 && k < 0x110000 { a.place.push_scalar(k) } }
+        if a.docs[d].vim.keys.len() + a.held.len() > 0 { a.place.push("   ") }
     }
     let head = a.panes[p].focus(a.docs[d])
     let col = a.panes[p].col(a.docs[d], head)

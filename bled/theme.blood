@@ -49,20 +49,24 @@ pub fn bytes(hex: u32) -> [u8; 3] {
 /// The same colour, but light enough to read on a selection. Keywords, types and comments are
 /// too dark for that, since the selection is red as well.
 pub fn Theme.raised(t: Theme, hex: u32) -> u32 {
-    if hex == t.keyword { 0xff918c } else if hex == t.kind { 0xffa3b3 } else if hex == t.comment { 0xe0a3a6 } else if hex == t.punct { 0xe8b5b2 } else { hex }
+    match hex {
+        0xff4d4d => 0xff918c, 0xff8095 => 0xffa3b3, 0xb56f74 => 0xe0a3a6, 0xc98a88 => 0xe8b5b2
+        // Somebody's own colour. We don't know what's behind it, so it only moves toward the text.
+        _ => if hex == t.keyword || hex == t.kind || hex == t.comment || hex == t.punct { mix(t.text, hex, 45) } else { hex }
+    }
+}
+
+/// `p` percent of `a`, and the rest of `b`.
+priv fn mix(a: u32, b: u32, p: u32) -> u32 {
+    let out: u32 = 0
+    for k in 0..3u32 { let shift = 16 - k * 8; out = (out << 8) | ((((a >> shift) & 0xff) * p + ((b >> shift) & 0xff) * (100 - p)) / 100) }
+    out
 }
 
 /// A colour with blood on it, from fully wet at step 0 to its own at step 4.
 pub fn Theme.wetted(t: Theme, hex: u32, step: u64) -> u32 {
     let parts: [u32; 5] = [100, 70, 45, 20, 0]
-    let p = parts[std.num.min(step, 4)]
-    let out: u32 = 0
-    for k in 0..3u32 {
-        let shift = 16 - k * 8
-        let (a, b) = ((t.wet >> shift) & 0xff, (hex >> shift) & 0xff)
-        out = (out << 8) | ((a * p + b * (100 - p)) / 100)
-    }
-    out
+    mix(t.wet, hex, parts[std.num.min(step, 4)])
 }
 
 pub fn Theme.tone(t: Theme, tone: syntax.Tone) -> u32 {

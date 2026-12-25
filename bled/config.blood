@@ -1,0 +1,229 @@
+/// The settings in `~/.config/bled/config.toml`. Without that file everything keeps its default, and a
+/// mistake in it only costs you the line it's in.
+namespace bled.config
+
+pub struct Config {
+    /// Empty means the first one we know that's installed.
+    font: str = ""
+    font_size: f32 = 13.0
+    /// For files that don't show how they're indented.
+    tab: u64 = 4
+    spaces: bool = true
+    /// How long to stop after `d` before the hints appear, in milliseconds.
+    aim_delay: u64 = 200
+    theme: bled.theme.Theme = bled.theme.Theme {}
+    normal: Vec<Map>
+    visual: Vec<Map>
+    insert: Vec<Map>
+    /// The first thing that's wrong with the file, if there is one.
+    trouble: str = ""
+}
+
+/// Pressing `from` types `to` instead.
+pub struct Map { from: Vec<u32>, to: Vec<u32> }
+
+pub fn Config.new() -> Config { Config { normal: [], visual: [], insert: [] } }
+
+pub fn place() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(d) { return .Some("$d/bled/config.toml") }
+    if std.sys.Env.var_non_empty("HOME") is .Some(h) { return .Some("$h/.config/bled/config.toml") }
+    .None
+}
+
+pub fn load(path: str) -> Config needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { e => {
+        let c = Config.new()
+        if e.kind != .NotFound { c.trouble = "Can't read $path: ${bled.disk.why(e)}" }
+        return move c
+    } }
+    parse(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+pub fn parse(text: str) -> Config {
+    let c = Config.new()
+    let all = toml.parse(text) catch { e => { c.trouble = "config.toml, line ${e.line}: ${e.msg}"; return move c } }
+    let .Table { entries } = all else { return move c }
+    for e in entries {
+        match e.key {
+            "font" => { if e.value is .Str { v } { c.font = v.clone() } else { c.wrong("font", "a name in quotes") } }
+            "font_size" => { if number(e.value) is .Some(n) { if n >= 6.0 && n <= 72.0 { c.font_size = n.to_f32() } else { c.wrong("font_size", "between 6 and 72") } } else { c.wrong("font_size", "a number") } }
+            "tab" => { if whole(e.value, 1, 16) is .Some(n) { c.tab = n } else { c.wrong("tab", "between 1 and 16") } }
+            "aim_delay" => { if whole(e.value, 0, 60_000) is .Some(n) { c.aim_delay = n } else { c.wrong("aim_delay", "a number of milliseconds") } }
+            "spaces" => { if e.value is .Bool { v } { c.spaces = v } else { c.wrong("spaces", "true or false") } }
+            "colors" => { if e.value is .Table { entries: list } { for x in list { c.color(x) } } else { c.wrong("colors", "a table") } }
+            "keys" => {
+                if e.value is .Table { entries: list } {
+                    for x in list {
+                        match x.value {
+                            .Table { entries: more } => {
+                                if x.key != "insert" && x.key != "visual" { c.wrong("keys.${x.key}", "keys.insert or keys.visual"); continue }
+                                for y in more { c.map(x.key, y) }
+                            }
+                            _ => c.map("", x)
+                        }
+                    }
+                } else { c.wrong("keys", "a table") }
+            }
+            _ => { if c.trouble.is_empty() { c.trouble = "config.toml: there's no setting called ${e.key}" } }
+        }
+    }
+    move c
+}
+
+priv fn Config.wrong(mut c: Config, name: str, want: str) { if c.trouble.is_empty() { c.trouble = "config.toml: $name has to be $want" } }
+
+priv fn number(v: toml.Value) -> Option<f64> { match v { .Int { v: n } => .Some(n.to_f64()), .Float { v: n } => .Some(n), _ => .None } }
+
+priv fn whole(v: toml.Value, lo: i64, hi: i64) -> Option<u64> {
+    let .Int { v: n } = v else { return .None }
+    if n < lo || n > hi { .None } else { .Some(n.to_u64()) }
+}
+
+priv fn Config.color(mut c: Config, e: toml.Entry) {
+    let hex: Option<u32> = if e.value is .Str { v } { hex_of(v) } else { .None }
+    let .Some(x) = hex else { c.wrong("colors.${e.key}", "like \"#ff1f2d\""); return }
+    match e.key {
+        "background" => { c.theme.bg = x; c.theme.under = x }
+        "line" => { c.theme.line = x }, "selection" => { c.theme.select = x }, "edge" => { c.theme.edge = x }
+        "bar" => { c.theme.bar = x }, "bar_insert" => { c.theme.bar_insert = x }, "bar_visual" => { c.theme.bar_visual = x }, "bar_text" => { c.theme.bar_text = x }
+        "match" => { c.theme.found = x }, "match_now" => { c.theme.found_now = x }
+        "aim" => { c.theme.aim = x }, "aim_text" => { c.theme.aim_text = x }, "fresh" => { c.theme.wet = x }
+        "line_number" => { c.theme.gutter = x }, "line_number_now" => { c.theme.gutter_now = x }
+        "text" => { c.theme.text = x }, "keyword" => { c.theme.keyword = x }, "string" => { c.theme.string = x }, "function" => { c.theme.function = x }
+        "type" => { c.theme.kind = x }, "number" => { c.theme.number = x }, "comment" => { c.theme.comment = x }, "punctuation" => { c.theme.punct = x }
+        "cursor" => { c.theme.cursor = x }
+        _ => { if c.trouble.is_empty() { c.trouble = "config.toml: there's no colour called ${e.key}" } }
+    }
+}
+
+pub fn hex_of(s: str) -> Option<u32> {
+    if s.len() != 7 || s.byte(0) != '#' { return .None }
+    let out: u32 = 0
+    for i in 1..7u64 {
+        let b = s.byte(i)
+        let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        out = out * 16 + d.to_u32()
+    }
+    .Some(out)
+}
+
+priv fn Config.map(mut c: Config, mode: str, e: toml.Entry) {
+    let .Str { v } = e.value else { c.wrong("keys.${e.key}", "keys in quotes"); return }
+    let .Some(from) = keys_of(e.key) else { c.wrong("the key ${e.key}", "like \"ctrl-s\" or \"<Space>w\""); return }
+    let .Some(to) = keys_of(v) else { c.wrong("keys.${e.key}", "keys like \":w<Enter>\""); return }
+    if from.is_empty() { return }
+    if mode == "insert" {
+        // The letters of a longer one get typed at first and are taken back when it's complete, so
+        // typing never waits. That only works for letters.
+        if from.len() > 1 { for k in from { if k <= 32 || k > 0x10ffff { c.wrong("keys.insert.${e.key}", "one key, or a few letters"); return } } }
+        c.insert.push(Map { from: move from, to: move to })
+    } else if mode == "visual" { c.visual.push(Map { from: move from, to: move to }) }
+    else { c.normal.push(Map { from: move from, to: move to }) }
+}
+
+/// Reads keys the way people write them: `ctrl-s`, `<C-s>`, `:w<Enter>`, `<Space>w`. None if there's a
+/// name in it that isn't a key.
+pub fn keys_of(s: str) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    if named(s) is .Some(k) { out.push(k); return .Some(move out) }
+    // "ctrl-" and then something that can't go with it.
+    if s.starts_with("ctrl-") { return .None }
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '<' {
+            let end = i + 1
+            while end < s.len() && s.byte(end) != '>' && s.byte(end) != ' ' { end += 1 }
+            // A `<` on its own is just that key, as in `<<`.
+            if end < s.len() && s.byte(end) == '>' && end > i + 1 {
+                let .Some(k) = named(s[i + 1..end]) else { return .None }
+                out.push(k)
+                i = end + 1
+                continue
+            }
+        }
+        let k = i + 1
+        while k < s.len() && (s.byte(k) & 0xc0) == 0x80 { k += 1 }
+        for c in std.text.chars(s[i..k]) { let x: u32 = c; out.push(x) }
+        i = k
+    }
+    .Some(move out)
+}
+
+priv fn named(name: str) -> Option<u32> {
+    let n = std.text.ascii_lower_str(name)
+    let c = if n.starts_with("ctrl-") { n[5..n.len()].clone() } else if n.starts_with("c-") { n[2..n.len()].clone() } else { "" }
+    if c.len() == 1 {
+        let b = c.byte(0).to_u32()
+        return if (b >= 'a' && b <= 'z') || b == '[' { .Some(b & 31) } else { .None }
+    }
+    let k: u32 = match n {
+        "esc" | "escape" => bled.vim.ESC, "enter" | "cr" | "return" => bled.vim.ENTER, "space" => 32, "tab" => 9
+        "backspace" | "bs" => bled.vim.DEL, "delete" | "del" => bled.vim.K_DELETE, "lt" => '<', "bar" => '|'
+        "left" => bled.vim.K_LEFT, "right" => bled.vim.K_RIGHT, "up" => bled.vim.K_UP, "down" => bled.vim.K_DOWN
+        "home" => bled.vim.K_HOME, "end" => bled.vim.K_END, "pageup" => bled.vim.K_PAGE_UP, "pagedown" => bled.vim.K_PAGE_DOWN
+        _ => 0
+    }
+    if k == 0 { .None } else { .Some(k) }
+}
+
+/// What `:config` shows before there's a file.
+pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Take the # away to change something.
+# Saving this file puts it to work at once.
+
+# font = \"JetBrains Mono\"
+# font_size = 13
+
+# For new files. Bled looks at the others to see how they're indented.
+# tab = 4
+# spaces = true
+
+# How many milliseconds after d, c or y the hints appear.
+# aim_delay = 200
+
+[colors]
+# background = \"#140306\"
+# text = \"#f4ddd6\"
+# keyword = \"#ff4d4d\"
+# type = \"#ff8095\"
+# string = \"#ffa28a\"
+# function = \"#ffc9b8\"
+# number = \"#ffb454\"
+# comment = \"#b56f74\"
+# cursor = \"#ff1f2d\"
+# selection = \"#5a0d17\"
+# bar = \"#6e0a16\"
+
+# Keys in normal mode. What's on the right is typed for you.
+[keys]
+# \"ctrl-s\" = \":w<Enter>\"
+# \"<Space>w\" = \":w<Enter>\"
+
+[keys.insert]
+# \"jk\" = \"<Esc>\"
+
+[keys.visual]
+# \"ctrl-c\" = '\"+y'
+"
+
+/// How a file is indented, from its first lines. None if it doesn't show.
+pub fn indent_of(r: bled.text.Rope) -> Option<(u64, bool)> {
+    let tabs: u64 = 0
+    let steps: [u64; 9] = [0; 9]
+    let before: u64 = 0
+    for n in 0..std.num.min(r.line_count(), 400) {
+        let (from, to) = (r.line_start(n), r.line_end(n))
+        if from == to { continue }
+        if r.byte(from) == '\t' { tabs += 1; continue }
+        let i = from
+        while i < to && i - from < 64 && r.byte(i) == ' ' { i += 1 }
+        if i == to || i - from == 64 { continue }
+        let deep = i - from
+        // ` * text` in the middle of a comment isn't a level of its own.
+        if deep > before && deep - before <= 8 && r.byte(i) != '*' { steps[deep - before] += 1 }
+        if r.byte(i) != '*' { before = deep }
+    }
+    let best: u64 = 0
+    for k in [2u64, 4, 8, 3] { if steps[k] > steps[best] { best = k } }
+    if tabs > steps[best] { return .Some((4, false)) }
+    if best == 0 { .None } else { .Some((best, true)) }
+}

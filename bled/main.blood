@@ -20,18 +20,28 @@ priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode) -> Win needs { ui
     // "Bled". Otherwise every file gets its own id, and window rules can't match any of them.
     let sh = ui.Window.open(a.w, a.h, bled.brand.NAME, .Dark, mode)
     let _ = sh.set_title(bled.brand.title(a.docs[a.doc()].file, false))
+    let win = Win { sh: move sh, scene: ui.Scene.new<u8>(a.w, a.h), held: false, mouse: [0.0, 0.0] }
+    win.take_font(mut a)
+    move win
+}
+
+/// Loads the font from the settings and measures it.
+priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost } {
+    a.new_font = false
     // The cell has to come from the font we draw with. Guess even 2% too small, and by column 90 the
     // caret sits two letters off and ui cuts the line short with an ellipsis.
     let family = "monospace"
-    for name in ["FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono"] {
-        if sh.font(ui.FACE_USER, name, 0u8) { a.face = ui.FACE_USER; family = name; break }
+    a.face = ui.FACE_MONO
+    for name in [a.conf.font.clone(), "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono"] {
+        if name.is_empty() { continue }
+        if win.sh.font(ui.FACE_USER, name, 0u8) { a.face = ui.FACE_USER; family = name; break }
     }
     // Measuring a long run averages out the rounding a single glyph would have.
     let hundred: Vec<u8> = Vec.with_capacity(100)
     for _i in 0..100u64 { hundred.push('0') }
-    let wide = sh.measure_bytes(hundred.view_of(), a.size_pt, 0u8, std.bytes.of_str(family))
+    let wide = win.sh.measure_bytes(hundred.view_of(), a.size_pt, 0u8, std.bytes.of_str(family))
     if wide > 0.0 { a.cell_w = wide / 100.0 }
-    Win { sh: move sh, scene: ui.Scene.new<u8>(a.w, a.h), held: false, mouse: [0.0, 0.0] }
+    if !a.conf.font.is_empty() && family != a.conf.font { a.note = "There's no font called ${a.conf.font}" }
 }
 
 /// Draws and submits one frame. False means nobody saw it: when the window is hidden or the screen
@@ -84,7 +94,8 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
                 return true
             }
             let .Some(k) = vim_key(ev.kind, ev.mods, code) else { return false }
-            press(mut win, mut a, k)
+            a.typed(k)
+            pump(mut win, mut a)
             true
         }
         10 => { a.close(); true }
@@ -96,6 +107,11 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
 
 priv fn presses(mut win: Win, mut a: bled.app.App, keys: str) needs { ui.WindowHost, std.sys.Fs } {
     for c in std.text.chars(keys) { let k: u32 = c; press(mut win, mut a, k) }
+}
+
+/// Passes on the keys that are ready.
+priv fn pump(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost, std.sys.Fs } {
+    while !a.quit { let .Some(k) = a.next_key() else { return }; press(mut win, mut a, k) }
 }
 
 /// One key for Vim, with the clipboard filled before and passed on after, if the key uses it.
@@ -167,8 +183,10 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
             }
         }
         if a.tick(a.now) { dirty = true }
+        if a.held.len() > 0 { let n = a.held.len(); pump(mut win, mut a); if a.held.len() != n { dirty = true } }
         while news.try_recv() is .Ok(n) { if a.hear(move n) { dirty = true } }
         while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
+        if a.new_font { win.take_font(mut a); dirty = true }
         if dirty && !a.quit {
             let shown = frame(mut win, mut a, false)
             let now = std.sys.Clock.now()
@@ -194,7 +212,7 @@ pub fn send(mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>) {
     for j in move a.orders() { let _ = jobs.send(move j) }
 }
 
-priv fn usage() -> str { "usage: bled [FILE]\n       bled --bench FILE [KEYS] | --bench-offscreen FILE | --bench-text | --shot OUT.png FILE [KEYS] | --type KEYS FILE" }
+priv fn usage() -> str { "usage: bled [FILE]\n       bled --bench FILE [KEYS] | --bench-offscreen FILE | --bench-text | --bench-find FOLDER | --shot OUT.png FILE [KEYS] | --type KEYS FILE" }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks } {
@@ -205,6 +223,7 @@ pub fn main() -> u8 {
         let shot = first == "--shot"
         let drive = first == "--type"
         if first == "--bench-text" { bled.bench.text(); return 0 }
+        if first == "--bench-find" && args.len() > 1 { bled.bench.find(args[1]); return 0 }
         if first == "--replay" && args.len() > 2 {
             let cases = std.sys.Fs.read_text(args[1]) catch { _ => {
                 std.sys.Stdio.eprintln("bled: can't read ${args[1]}")
@@ -225,6 +244,11 @@ pub fn main() -> u8 {
         let pid = std.num.parse_u64(me) ?? 0
         // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
         let a = bled.app.App.new(if bench || shot { .None } else { bled.journal.folder() }, pid.to_u32())
+        // A benchmark with somebody's own settings couldn't be compared with anything.
+        if !bench {
+            a.conf_path = bled.config.place()
+            if a.conf_path.clone() is .Some(p) { a.use_config(bled.config.load(p)) }
+        }
         let mode: ui.SurfaceMode = if offscreen || shot { .Headless {} } else { .Standard {} }
         let name = if args.len() > at { args[at].clone() } else { "" }
         if name != "" && !bled.app.is_folder(name) {

@@ -146,7 +146,9 @@ priv fn tabs(mut v: ui.View<u8>, a: bled.app.App) {
 priv fn title(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
     let p = a.panes[i]
     if p.active { rect(mut v, 0.0, 0.0, p.w, p.head, a.theme.line) }
-    put(mut v, a, bled.pane.PAD, (p.head - a.line_h) / 2.0, if a.docs[p.doc].file.is_empty() { "no name" } else { a.docs[p.doc].file.clone() }, if p.active { a.theme.text } else { a.theme.comment })
+    let name = if a.docs[p.doc].file.is_empty() { "no name" } else { a.docs[p.doc].file.clone() }
+    let room = (std.num.max(p.w - bled.pane.PAD * 2.0, 0.0) / a.cell_w).to_u64()
+    letters(mut v, a, bled.pane.PAD, (p.head - a.line_h) / 2.0, name, [], false, room, true, if p.active { a.theme.text } else { a.theme.comment })
 }
 
 priv fn y_of(p: bled.pane.Pane, i: u64) -> f32 { (i.to_f64() * p.line_h.to_f64() - p.top).to_f32() }
