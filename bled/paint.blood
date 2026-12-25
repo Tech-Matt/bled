@@ -33,7 +33,13 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
                 if p.head > 0.0 { place(mut v, 100 + i, Spot { x: p.x, y: p.y - p.head, w: p.w, h: p.head }, ground, { mut v => title(mut v, a, i) }) }
                 place(mut v, 200 + i, Spot { x: p.x, y: p.y, w: p.gutter_w(a.docs[p.doc]), h: p.h }, ground, { mut v => gutter(mut v, a, i) })
                 let g = p.gutter_w(a.docs[p.doc])
-                place(mut v, 300 + i, Spot { x: p.x + g, y: p.y, w: std.num.max(p.w - g, 0.0), h: p.h }, ground, { mut v => for k in p.first..p.last { row(mut v, a, p, a.docs[p.doc], k) } })
+                place(mut v, 300 + i, Spot { x: p.x + g, y: p.y, w: std.num.max(p.w - g, 0.0), h: p.h }, ground, { mut v =>
+                    let grid = Grid { dot: a.dot, ox: p.x + g, oy: p.y }
+                    // First what lies flat, and then what sticks out of its line, or the next line would cover it.
+                    for k in p.first..p.last { ground_of(mut v, a, p, a.docs[p.doc], k) }
+                    if a.conf.blood && p.active { passing(mut v, a, grid) }
+                    for k in p.first..p.last { row(mut v, a, grid, p, a.docs[p.doc], k) }
+                })
             }
             if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: a.menu_h(), w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
         }
@@ -84,8 +90,8 @@ priv fn menus(mut v: ui.View<u8>, a: bled.app.App) {
     for n in 0..bled.app.TOOLS.len {
         let x = a.tool_x(n)
         if (a.hover == .Tool { n }) { round(mut v, x + 2.0, 3.0, bled.app.TOOL_W - 4.0, bled.app.MENU_H - 7.0, t.select) }
-        let on = (n == 0 && a.tree.on) || (n == 1 && a.finder.on && a.finder.kind == .Grep) || (n == 3 && a.finder.on && a.finder.kind == .Commands) || (n == 4 && a.options.on)
-        icon(mut v, n, x + bled.app.TOOL_W / 2.0 - 8.0, (bled.app.MENU_H - 17.0) / 2.0, if on { t.cursor } else { t.gutter_now })
+        let on = (n == 0 && a.tree.on) || (n == 1 && a.finder.on && a.finder.kind == .Grep) || (n == 3 && a.finder.on && a.finder.kind == .Commands) || (n == 4 && a.conf.blood) || (n == 5 && a.options.on)
+        icon(mut v, n, on, x + bled.app.TOOL_W / 2.0 - 8.0, (bled.app.MENU_H - 17.0) / 2.0, if on { t.cursor } else { t.gutter_now })
     }
     // The project and the file, in the middle if they fit there.
     let project = bled.brand.leaf(a.root)
@@ -111,12 +117,19 @@ priv fn outline(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, r: f32, hex:
 
 /// The pictures on the buttons, 16 by 16. They're made of rectangles, because a font with icons isn't
 /// something everybody has.
-priv fn icon(mut v: ui.View<u8>, n: u64, x: f32, y: f32, hex: u32) {
+priv fn icon(mut v: ui.View<u8>, n: u64, on: bool, x: f32, y: f32, hex: u32) {
     match n {
         0 => { outline(mut v, x, y + 1.0, 16.0, 14.0, 3.0, hex); rect(mut v, x + 2.5, y + 3.5, 3.5, 9.0, hex) }
         1 => { outline(mut v, x + 1.0, y + 1.0, 11.0, 11.0, 5.5, hex); for k in 0..4u64 { let d = 10.0 + k.to_f32() * 1.3; rect(mut v, x + d, y + d, 2.0, 2.0, hex) } }
         2 => { outline(mut v, x, y + 1.0, 16.0, 14.0, 3.0, hex); rect(mut v, x + 7.25, y + 2.0, 1.5, 12.0, hex) }
         3 => { for k in 0..3u64 { let yy = y + 3.0 + k.to_f32() * 4.5; rect(mut v, x + 1.0, yy, 2.0, 2.0, hex); rect(mut v, x + 5.0, yy, 10.0, 2.0, hex) } }
+        4 => {
+            // A drop: a round belly, and a neck of thinner and thinner slices.
+            for k in 0..14u64 { let f = k.to_f32() / 13.0; let half = 0.6 + 4.2 * f * f; rect(mut v, x + 8.0 - half, y + 0.5 + k.to_f32() * 0.6, half * 2.0, 0.8, hex) }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 2.8, y + 5.2, 10.4, 10.4), fill: bled.theme.ink(hex), radius: 5.2 })
+            // Crossed out while there's none.
+            if !on { for k in 0..27u64 { let d = k.to_f32() * 0.6; rect(mut v, x + d - 0.5, y + 15.6 - d, 2.4, 2.4, 0x140306) }; for k in 0..27u64 { let d = k.to_f32() * 0.6; rect(mut v, x + d, y + 15.6 - d, 1.3, 1.3, hex) } }
+        }
         _ => { for k in 0..3u64 { let yy = y + 3.0 + k.to_f32() * 4.5; rect(mut v, x + 1.0, yy, 14.0, 1.5, hex); round(mut v, x + (if k == 1 { 9.0 } else { 3.0 }), yy - 1.75, 4.0, 5.0, hex) } }
     }
 }
@@ -139,21 +152,32 @@ priv fn options(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
     let t = a.theme
     let pad = bled.pane.PAD
     put(mut v, a, pad, 9.0, "Options", t.gutter_now)
+    for n in 0..bled.options.PAGES.len {
+        let px = a.page_x(n)
+        let here = n == a.options.page
+        let long = bled.options.PAGES[n].len().to_f32() * a.cell_w
+        let b = a.options_box()
+        if here && a.conf.blood { stamp(mut v, Grid { dot: a.dot, ox: b.x, oy: b.y }, n + 5, px - a.cell_w * 0.6, 8.0, long + a.cell_w * 1.2, a.line_h + 1.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) }
+        else if here || (a.hover == .Page { n }) { round(mut v, px - a.cell_w, 6.0, long + a.cell_w * 2.0, a.line_h + 5.0, if here { t.select } else { t.line }) }
+        put(mut v, a, px, 9.0, bled.options.PAGES[n], if here { if a.conf.blood { t.black } else { t.text } } else { t.comment })
+    }
     rect(mut v, 0.0, a.box_head() - 5.0, w, 1.0, t.edge)
     let (left, right) = a.arrows(w)
-    for i in 0..bled.options.ITEMS.len {
-        let item = bled.options.ITEMS[i]
+    for i in 0..bled.options.count(a.options.page) {
+        let item = bled.options.item(a.options.page, i)
+        // With the big switch off, the others on its page wait.
+        let idle = a.options.page == 1 && i > 0 && !a.conf.blood
         let y = a.box_head() + i.to_f32() * a.item_h()
         let here = i == a.options.at
         if here { rect(mut v, 0.0, y, w, a.item_h(), t.select) }
-        put(mut v, a, pad, y + 3.0, bled.options.name(item), t.text)
+        put(mut v, a, pad, y + 3.0, bled.options.name(item), if idle { if here { t.raised(t.comment) } else { t.comment } } else { t.text })
         let s = bled.options.value(a.conf, item)
-        put(mut v, a, (left + right + a.cell_w - cells(s).to_f32() * a.cell_w) / 2.0, y + 3.0, s, if s == "off" { if here { t.raised(t.comment) } else { t.comment } } else { t.number })
+        put(mut v, a, (left + right + a.cell_w - cells(s).to_f32() * a.cell_w) / 2.0, y + 3.0, s, if s == "off" || idle { if here { t.raised(t.comment) } else { t.comment } } else { t.number })
         if here { put(mut v, a, left, y + 3.0, "‹", t.text); put(mut v, a, right, y + 3.0, "›", t.text) }
     }
-    let y = a.box_head() + bled.options.ITEMS.len.to_f32() * a.item_h() + 10.0
-    put(mut v, a, pad, y, bled.options.help(bled.options.ITEMS[a.options.at]), t.text)
-    put(mut v, a, pad, y + a.line_h, "Left and right change it, Escape closes. Kept in config.toml", t.comment)
+    let y = a.box_head() + bled.options.MOST.to_f32() * a.item_h() + 10.0
+    put(mut v, a, pad, y, bled.options.help(bled.options.item(a.options.page, a.options.at)), t.text)
+    put(mut v, a, pad, y + a.line_h, "Left and right change it, Tab turns the page, Escape closes", t.comment)
 }
 
 /// The card of the tour.
@@ -274,7 +298,11 @@ priv fn tabs(mut v: ui.View<u8>, a: bled.app.App) {
         let w = a.tab_w(i)
         let here = i == a.doc()
         if x + w > 0.0 && x < a.w {
-            if here { rect(mut v, x, 0.0, w, bled.app.TABS_H, t.line); rect(mut v, x, 0.0, w, 2.0, t.cursor) }
+            if here {
+                rect(mut v, x, 0.0, w, bled.app.TABS_H, t.line)
+                if a.conf.blood { stroke(mut v, Grid { dot: a.dot, ox: 0.0, oy: a.menu_h() }, a.docs[i].id + 3, x + a.cell_w * 2.0, bled.app.TABS_H - 6.0, a.tab_name(i).len().to_f32() * a.cell_w, t.ink) }
+                else { rect(mut v, x, 0.0, w, 2.0, t.cursor) }
+            }
             if a.docs[i].vim.buf.is_dirty() { put(mut v, a, x + a.cell_w * 0.5, y, "●", t.gutter_now) }
             put(mut v, a, x + a.cell_w * 2.0, y, a.tab_name(i), if here || (a.hover == .Tab { n: i }) { t.text } else { t.comment })
             cross(mut v, x + w - bled.app.CROSS_W, 0.0, bled.app.CROSS_W, bled.app.TABS_H - 1.0, a.hover == .Cross { n: i }, if here { t.gutter_now } else { t.gutter }, t)
@@ -339,13 +367,21 @@ priv fn gutter(mut v: ui.View<u8>, a: bled.app.App, at: u64) {
     }
 }
 
+/// The line with the cursor is a little lighter.
+priv fn ground_of(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, d: bled.doc.Doc, i: u64) {
+    if i == d.vim.buf.rope.line_of(p.focus(d)) && p.active && !d.vim.is_visual() { rect(mut v, 0.0, y_of(p, i), a.w, a.line_h, a.theme.line) }
+}
+
+/// With the big switch off, everything looks plain.
+fn look_of(a: bled.app.App, l: bled.config.Look) -> bled.config.Look { if a.conf.blood { l } else { .Plain } }
+
 /// One row: first what's behind the text, then the text.
-priv fn row(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, d: bled.doc.Doc, i: u64) {
+priv fn row(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, d: bled.doc.Doc, i: u64) {
     let t = a.theme
     let y = y_of(p, i)
+    let (picked, found) = (look_of(a, a.conf.selection), look_of(a, a.conf.matches))
     let k = i - p.first
     let end = p.left + p.cols(d) + 1
-    if i == d.vim.buf.rope.line_of(p.focus(d)) && p.active && !d.vim.is_visual() { rect(mut v, 0.0, y, a.w, a.line_h, t.line) }
     for m in p.rows[k].from..p.rows[k].to {
         let mark = p.marks[m]
         let from = std.num.max(mark.from, p.left)
@@ -355,12 +391,21 @@ priv fn row(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, d: bled.doc.
         let x = bled.pane.PAD + (from - p.left).to_f32() * a.cell_w
         let w = (to - from).to_f32() * a.cell_w
         match mark.look {
-            .Match => rect(mut v, x, y, w, a.line_h, t.found)
-            .Peek => rect(mut v, x, y, w, a.line_h, t.found_now)
-            .Select => rect(mut v, x, y, w, a.line_h, t.select)
-            .Cursor => cursor(mut v, a, p, x, y, w)
-            .Prey => rect(mut v, x, y, w, a.line_h, t.select)
-            .Taken | .Aim => rect(mut v, x, y, w, a.line_h, t.aim)
+            .Match | .Peek => match found {
+                .Ink => stamp(mut v, g, i * 131 + mark.from, x - 1.5, y + 1.5, w + 3.0, a.line_h - 3.0, t.ink, TOP | BOTTOM | LEFT | RIGHT)
+                .Soft => {
+                    rect(mut v, x, y, w, a.line_h, if mark.look == .Peek { t.found_now } else { t.found })
+                    stroke(mut v, g, i * 131 + mark.from, x, y + a.line_h - 3.0 * g.dot, w, t.ink)
+                }
+                .Plain => rect(mut v, x, y, w, a.line_h, if mark.look == .Peek { t.found_now } else { t.found })
+            }
+            .Select => match picked {
+                .Ink => puddle(mut v, a, g, p, k, mark, x, y, w, t.ink), .Soft => puddle(mut v, a, g, p, k, mark, x, y, w, t.select)
+                .Plain => rect(mut v, x, y, w, a.line_h, t.select)
+            }
+            .Cursor => cursor(mut v, a, g, p, x, y, w, is_on_ink(a, p, k, mark.from))
+            .Prey => { rect(mut v, x, y, w, a.line_h, t.select); if a.conf.blood { stroke(mut v, g, i * 131 + mark.from, x, y + a.line_h - 3.0 * g.dot, w, t.ink) } }
+            .Taken | .Aim => { if a.conf.blood { stamp(mut v, g, i * 131 + mark.from, x - 0.5, y + 1.0, w + 1.0, a.line_h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else { rect(mut v, x, y, w, a.line_h, t.aim) } }
             .Now => frame(mut v, a, x, y, w, t.aim_text)
             .Wet => ()
         }
@@ -368,10 +413,11 @@ priv fn row(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, d: bled.doc.
     for m in p.rows[k].from..p.rows[k].to {
         let mark = p.marks[m]
         if mark.look != .Aim || mark.from < p.left || mark.from >= end { continue }
-        let g = p.aims[mark.level]
+        let h = p.aims[mark.level]
         let x = bled.pane.PAD + (mark.from - p.left).to_f32() * a.cell_w
-        put(mut v, a, x, y, std.text.from_scalar(g.key), t.aim_text)
-        if g.then != 0 { put(mut v, a, x + a.cell_w, y, std.text.from_scalar(g.then), t.aim_text) }
+        let hex = if a.conf.blood { t.black } else { t.aim_text }
+        put(mut v, a, x, y, std.text.from_scalar(h.key), hex)
+        if h.then != 0 { put(mut v, a, x + a.cell_w, y, std.text.from_scalar(h.then), hex) }
     }
     let r = p.rows[k]
     if r.is_part { text(mut v, a, p, k, r.part, [], r.part_col, y, end) }
@@ -391,18 +437,30 @@ priv fn is_thin(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && (
 priv fn is_solid(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && !is_thin(a, p) }
 
 /// A block, a bar or an underline, so you can see the mode without looking away from the text.
-priv fn cursor(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, x: f32, y: f32, w: f32) {
-    let hex = a.theme.cursor
+priv fn cursor(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, x: f32, y: f32, w: f32, on_ink: bool) {
+    let hex = if on_ink { a.theme.paper } else { a.theme.cursor }
     // The search line has the cursor while you're typing there, and another window may have it too.
     if !is_solid(a, p) && !is_thin(a, p) {
         frame(mut v, a, x, y, w, hex)
         return
     }
+    if a.conf.blood { wet_cursor(mut v, a, g, p, x, y, w, hex); return }
     match a.docs[p.doc].vim.mode {
         .Insert => rect(mut v, x - 1.0, y + 1.0, 2.0, a.line_h - 2.0, hex)
         .Replace => rect(mut v, x, y + a.line_h - 3.0, w, 3.0, hex)
         _ => rect(mut v, x, y, w, a.line_h, hex)
     }
+}
+
+/// A block of ink lies under this column, so a red cursor would disappear in it.
+priv fn is_on_ink(a: bled.app.App, p: bled.pane.Pane, k: u64, col: u64) -> bool {
+    for i in p.rows[k].from..p.rows[k].to { let m = p.marks[i]; if col >= m.from && col < m.to && inks(a, m.look) { return true } }
+    false
+}
+
+/// Marks that are a solid block, which takes black letters.
+priv fn inks(a: bled.app.App, l: bled.pane.Look) -> bool {
+    match l { .Match | .Peek => look_of(a, a.conf.matches) == .Ink, .Select => look_of(a, a.conf.selection) == .Ink, .Taken => a.conf.blood, _ => false }
 }
 
 /// How the text in column `col` has to be drawn, and up to which column that goes.
@@ -413,6 +471,8 @@ priv struct Zone {
     under: bool = false
     /// On a solid red patch.
     bright: bool = false
+    /// On a block of ink.
+    inked: bool = false
     /// Nothing at all, because there's a hint in this place.
     hidden: bool = false
     wet: u64 = 4
@@ -427,6 +487,7 @@ priv fn zone(a: bled.app.App, p: bled.pane.Pane, k: u64, col: u64) -> Zone {
         if col < m.from { z.to = std.num.min(z.to, m.from); continue }
         if col >= m.to { continue }
         z.to = std.num.min(z.to, m.to)
+        if inks(a, m.look) { z.inked = true; continue }
         match m.look {
             .Cursor => { z.under = true }, .Wet => { z.wet = m.level }, .Aim => { z.hidden = true }
             .Taken => { z.bright = true }, .Now => (), _ => { z.raised = true }
@@ -461,7 +522,7 @@ priv fn text(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, k: u64, s: 
             // Tabs and runs of spaces are gaps, not glyphs.
             if b[i] == '\t' { col += tab - col % tab; i += 1; continue }
             if b[i] == ' ' { col += 1; i += 1; continue }
-            let ink = if z.under { a.theme.under } else if z.bright { a.theme.aim_text } else if z.raised { a.theme.raised(hex) }
+            let ink = if z.under { a.theme.under } else if z.inked { a.theme.black } else if z.bright { a.theme.aim_text } else if z.raised { a.theme.raised(hex) }
                 else if z.wet < 4 { a.theme.wetted(hex, z.wet) } else { hex }
             let x = bled.pane.PAD + (col.to_f32() - p.left.to_f32()) * a.cell_w
             let start = i
@@ -495,7 +556,8 @@ priv fn bar(mut v: ui.View<u8>, a: bled.app.App) {
         .Normal => "NORMAL", .Insert => "INSERT", .Replace => "REPLACE"
         .Visual => "VISUAL", .VisualLine => "V-LINE", .VisualBlock => "V-BLOCK"
     } }
-    put(mut v, a, bled.pane.PAD + 6.0 * a.cell_w, ty, mode, t.bar_text)
+    if a.conf.blood { stamp(mut v, Grid { dot: a.dot, ox: 0.0, oy: a.h - bled.app.BAR_H }, 3, bled.pane.PAD + 5.4 * a.cell_w, ty + 1.0, (mode.len().to_f32() + 1.2) * a.cell_w, a.line_h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) }
+    put(mut v, a, bled.pane.PAD + 6.0 * a.cell_w, ty, mode, if a.conf.blood { t.black } else { t.bar_text })
     let x = bled.pane.PAD + 15.0 * a.cell_w
     if vim.buf.is_dirty() { put(mut v, a, x - 2.0 * a.cell_w, ty, "●", t.bar_text) }
     let place_x = a.w - bled.pane.PAD - cells(a.place).to_f32() * a.cell_w

@@ -31,6 +31,11 @@ pub struct Theme {
     comment: u32 = 0xb56f74
     punct: u32 = 0xc98a88
     cursor: u32 = 0xff1f2d
+    /// Blood as a print has it: blocks of this, with `black` letters on them. On top of a block the cursor
+    /// can't be red as well, so there it has the colour of paper.
+    ink: u32 = 0xe5283f
+    black: u32 = 0x050304
+    paper: u32 = 0xf7f2e8
     added: u32 = 0x7fd6c2
     removed: u32 = 0xff6b6b
     wordmark: u32 = 0xffffff

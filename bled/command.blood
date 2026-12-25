@@ -66,7 +66,8 @@ pub fn all() -> Vec<Command> {
     act(mut out, g, "Bigger text", "Ctrl +", .Bigger); line(mut out)
     act(mut out, g, "Smaller text", "Ctrl -", .Smaller)
     act(mut out, g, "Normal text size", "Ctrl 0", .NormalSize)
-    act(mut out, g, "Show or hide this bar", "F10 opens it", .Toolbar); line(mut out)
+    act(mut out, g, "Blood effects on or off", "Space B", .Blood); line(mut out)
+    act(mut out, g, "Show or hide this bar", "F10 opens it", .Toolbar)
     g = .Go
     act(mut out, g, "Find text in all files", "Space /", .Grep)
     act(mut out, g, "Open files", "Space b", .Tabs)

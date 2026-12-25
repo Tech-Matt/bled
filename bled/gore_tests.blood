@@ -1,0 +1,137 @@
+/// The blood effects: that they come, that they go, and that the switch turns off every one of them.
+namespace bled.gore_tests
+
+priv const MS: u64 = 1_000_000
+
+priv fn sit(dir: str) -> bled.app.App needs { std.sys.Fs } {
+    let a = bled.app.App.new(.None, 1)
+    a.w = 1000.0
+    a.h = 700.0
+    a.now = 1000 * MS
+    a.conf_path = .Some("$dir/bled/config.toml")
+    a.docs[0].vim.buf.log.on = true
+    let s = "i"
+    for _i in 0..60u64 { s = "${s}one two three\r" }
+    keys(mut a, "$s\u{1b}gg")
+    // Whatever that did is over by now.
+    a.now += 60_000 * MS
+    a.prepare()
+    a
+}
+
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
+    for c in std.text.chars(s) { let x: u32 = c; a.key(x); while a.next_key() is .Some(k) { a.key(k) } }
+    a.prepare()
+}
+
+/// Lets time go by like the window does, and counts the frames.
+priv fn wait(mut a: bled.app.App, ms: u64) -> u64 {
+    let end = a.now + ms * MS
+    let n: u64 = 0
+    while a.due() is .Some(t) {
+        if t > end { break }
+        assert t > a.now
+        if a.tick(t) { n += 1; a.prepare() }
+    }
+    a.now = end
+    n
+}
+
+test "the cursor moves for a while after the last key, and then nothing gets drawn any more" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        keys(mut a, "l")
+        assert a.bled_for() == 0.0
+        // While you're typing there's nothing extra to draw.
+        assert wait(mut a, 400) == 0
+        assert wait(mut a, 4_500) > 100
+        assert a.bled_for() == 4.0
+        assert wait(mut a, 600_000) == 0
+        keys(mut a, "l")
+        assert a.bled_for() == 0.0
+        // Another window has the keys.
+        a.focused = false
+        a.prepare()
+        assert wait(mut a, 10_000) == 0
+    }
+}
+
+test "a long jump leaves a trail, but a short one and typing don't" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        keys(mut a, "j")
+        assert !a.gore.is_flying(a.now)
+        keys(mut a, "15j")
+        assert a.gore.is_jumping(a.now) && a.gore.from_y < a.gore.y
+        // The cursor itself is there already.
+        assert a.gore.head == a.docs[0].vim.sels[0].head
+        let _ = wait(mut a, 300)
+        assert !a.gore.is_flying(a.now)
+        keys(mut a, "ix")
+        assert !a.gore.is_flying(a.now)
+        // Scrolling moves the text, and nobody jumped.
+        keys(mut a, "\u{1b}")
+        a.wheel(300.0, 300.0, 200.0)
+        a.prepare()
+        assert !a.gore.is_flying(a.now)
+    }
+}
+
+test "cutting something out splashes, except while typing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        keys(mut a, "dw")
+        assert a.gore.is_flying(a.now) && a.gore.spurts[0].drops > 0
+        assert wait(mut a, 5_000) > 0
+        assert !a.gore.is_flying(a.now)
+        keys(mut a, "Aab\u{8}\u{7f}")
+        assert !a.gore.is_flying(a.now)
+    }
+}
+
+test "the drop in the toolbar switches everything off, and on again" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let f = "${dir.path()}/bled/config.toml"
+        let a = sit(dir.path())
+        let _ = a.press(a.tool_x(4) + 5.0, 10.0)
+        a.prepare()
+        assert !a.conf.blood && !a.conf.moves() && !a.conf.shows_fresh()
+        assert !bled.config.parse(std.sys.Fs.read_text(f) catch { _ => "" }).blood
+        keys(mut a, "20jdwviw")
+        assert !a.gore.is_flying(a.now) && !a.panes[0].fresh
+        assert a.gore.due is .None && wait(mut a, 20_000) == 0
+        // Each effect keeps its own setting for when you want them back.
+        assert a.conf.trail && a.conf.selection == .Ink && a.conf.splatter
+        keys(mut a, "\u{1b} B")
+        assert a.conf.blood && bled.config.parse(std.sys.Fs.read_text(f) catch { _ => "" }).blood
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "with zero seconds everything stands still" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        a.conf.drip_for = 0
+        keys(mut a, "20jdwvj")
+        assert !a.gore.is_flying(a.now) && a.gore.due is .None && a.bled_for() == 0.0
+    }
+}
+
+test "every option on both pages can go up and down, and the file understands it" {
+    let c = bled.config.Config.new()
+    for page in 0..2u64 {
+        for n in 0..bled.options.count(page) {
+            let i = bled.options.item(page, n)
+            assert bled.options.name(i) != "" && bled.options.help(i).len() <= 74
+            let was = bled.options.value(c, i)
+            let op = bled.options.change(mut c, i, true)
+            let new = toml.edit(bled.config.TEMPLATE, [op]) catch { _ => { assert false; return } }
+            let back = bled.config.parse(new)
+            assert back.trouble == "" && bled.options.value(back, i) == bled.options.value(c, i)
+            let _ = bled.options.change(mut c, i, false)
+            // The amount can't go any higher than it starts plus one, and all others come back too.
+            assert bled.options.value(c, i) == was
+        }
+    }
+}

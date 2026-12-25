@@ -1,0 +1,223 @@
+/// What the blood effects look like. Their clocks are in `gore.blood`.
+///
+/// It's printed, not painted, the way blood looks on the website of the language: flat crimson with edges
+/// torn in whole pixels, black letters on top, and shades made of square grains. A grain is there if the
+/// light in its place is stronger than a fixed pattern of noise. Nothing is blurred and nothing is round.
+///
+/// All of it lies behind the text, so it can't make code harder to read.
+namespace bled.paint
+
+/// The grains of the screen. They sit on whole pixels of the display, wherever a pane begins, because a
+/// grain between two pixels would turn into a soft spot.
+@derive(Copy)
+struct Grid { dot: f32, ox: f32, oy: f32 }
+
+fn Grid.x(g: Grid, x: f32) -> f32 { std.f32.floor((x + g.ox) / g.dot + 0.5) * g.dot - g.ox }
+fn Grid.y(g: Grid, y: f32) -> f32 { std.f32.floor((y + g.oy) / g.dot + 0.5) * g.dot - g.oy }
+
+/// Whether there's ink in this place if it's `lit` this much, from 0 to 1.
+fn Grid.has(g: Grid, x: f32, y: f32, lit: f32) -> bool { lit > noise((x + g.ox) / g.dot + 0.5, (y + g.oy) / g.dot + 0.5) }
+
+/// Jorge Jimenez's interleaved gradient noise. Its values are spread so evenly that a grey made with it
+/// looks like a print, where real random numbers would look like dirt.
+fn noise(x: f32, y: f32) -> f32 { part(52.9829189 * part(0.06711056 * std.f32.floor(x) + 0.00583715 * std.f32.floor(y))) }
+priv fn part(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// A number from 0 to 1 that looks random, but is always the same for the same thing.
+fn chance(k: u64, n: f32) -> f32 { part(std.f32.sin((k % 100_003).to_f32() * 12.9898 + n * 78.233) * 437.585) }
+
+priv const TOP: u32 = 1
+priv const BOTTOM: u32 = 2
+priv const LEFT: u32 = 4
+priv const RIGHT: u32 = 8
+
+/// A block of ink. The edges in `torn` stick out in some places and have a bite taken out in others.
+fn stamp(mut v: ui.View<u8>, g: Grid, seed: u64, x: f32, y: f32, w: f32, h: f32, hex: u32, torn: u32) {
+    let d = g.dot
+    let (x0, x1, y0, y1) = (g.x(x), g.x(x + w), g.y(y), g.y(y + h))
+    if x1 <= x0 || y1 <= y0 { return }
+    let (l, r) = (if (torn & LEFT) != 0 { x0 + d } else { x0 }, if (torn & RIGHT) != 0 { x1 - d } else { x1 })
+    let (t, b) = (if (torn & TOP) != 0 { y0 + d } else { y0 }, if (torn & BOTTOM) != 0 { y1 - d } else { y1 })
+    rect(mut v, l, t, r - l, b - t, hex)
+    if (torn & TOP) != 0 { tear(mut v, d, seed, l, r, y0 + d, -1.0, false, hex) }
+    if (torn & BOTTOM) != 0 { tear(mut v, d, seed + 11, l, r, y1 - d, 1.0, false, hex) }
+    if (torn & LEFT) != 0 { tear(mut v, d, seed + 23, t, b, x0 + d, -1.0, true, hex) }
+    if (torn & RIGHT) != 0 { tear(mut v, d, seed + 37, t, b, x1 - d, 1.0, true, hex) }
+}
+
+/// One torn edge, going along from `from` to `to`. `out` says on which side of `at` the ink goes.
+priv fn tear(mut v: ui.View<u8>, d: f32, seed: u64, from: f32, to: f32, at: f32, out: f32, upright: bool, hex: u32) {
+    let p = from
+    let n: f32 = 0.0
+    while p < to - 0.01 {
+        let c = chance(seed, n)
+        let long = if upright { 2.0 + std.f32.floor(c * 4.0) } else { 3.0 + std.f32.floor(c * 9.0) }
+        let q = std.num.min(p + long * d, to)
+        let kind = chance(seed + 5, n + 0.5)
+        // Mostly level, sometimes a grain further out, and now and then nothing.
+        let deep = if kind < 0.14 { 0.0 } else if kind < 0.62 { d } else { d * 2.0 }
+        if deep > 0.0 {
+            let a = if out < 0.0 { at - deep } else { at }
+            if upright { rect(mut v, a, p, deep, q - p, hex) } else { rect(mut v, p, a, q - p, deep, hex) }
+        }
+        p = q
+        n += 1.0
+    }
+}
+
+/// A line somebody drew with a brush that had too much on it.
+fn stroke(mut v: ui.View<u8>, g: Grid, seed: u64, x: f32, y: f32, w: f32, hex: u32) {
+    let d = g.dot
+    let (p, end, base) = (g.x(x), g.x(x + w), g.y(y))
+    let n: f32 = 0.0
+    while p < end - 0.01 {
+        let q = std.num.min(p + (4.0 + std.f32.floor(chance(seed, n) * 9.0)) * d, end)
+        let c = chance(seed + 3, n)
+        rect(mut v, p, base + (if c < 0.28 { 0.0 - d } else if c > 0.72 { d } else { 0.0 }), q - p, if chance(seed + 9, n) < 0.25 { d * 3.0 } else { d * 2.0 }, hex)
+        p = q
+        n += 1.0
+    }
+}
+
+/// A selected piece of one line. Lines that touch flow into one block, and only its outside is torn.
+priv fn puddle(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, k: u64, m: bled.pane.Mark, x: f32, y: f32, w: f32, hex: u32) {
+    let line = p.first + k
+    let end = p.left + 1000
+    let (from, to) = (std.num.max(m.from, p.left), std.num.min(m.to, end))
+    let h = a.line_h
+    let up = if k > 0 { beside(p, k - 1, m, from, to) } else { (from, from) }
+    let down = if k + 1 < p.last - p.first { beside(p, k + 1, m, from, to) } else { (from, from) }
+    let (x0, x1) = (g.x(x) - g.dot, g.x(x + w) + g.dot)
+    stamp(mut v, g, line * 7 + 1, x0, y, x1 - x0, h, hex, LEFT | RIGHT)
+    let top = g.y(y)
+    let foot = g.y(y + h)
+    // A line above that's selected as well has no edge between them.
+    if up.0 > from || up.1 == up.0 { tear(mut v, g.dot, line * 7 + 2, x0 + g.dot, if up.1 == up.0 { x1 - g.dot } else { edge(a, p, up.0, x0, x1) }, top, -1.0, false, hex) }
+    if up.1 > up.0 && up.1 < to { tear(mut v, g.dot, line * 7 + 3, edge(a, p, up.1, x0, x1), x1 - g.dot, top, -1.0, false, hex) }
+    if down.0 > from || down.1 == down.0 { tear(mut v, g.dot, line * 7 + 4, x0 + g.dot, if down.1 == down.0 { x1 - g.dot } else { edge(a, p, down.0, x0, x1) }, foot, 1.0, false, hex) }
+    if down.1 > down.0 && down.1 < to { tear(mut v, g.dot, line * 7 + 5, edge(a, p, down.1, x0, x1), x1 - g.dot, foot, 1.0, false, hex) }
+}
+
+priv fn edge(a: bled.app.App, p: bled.pane.Pane, col: u64, x0: f32, x1: f32) -> f32 { std.num.clamp(bled.pane.PAD + (col - p.left).to_f32() * a.cell_w, x0, x1) }
+
+/// Which of these columns row `k` has marked with the same thing. Two equal numbers mean none.
+priv fn beside(p: bled.pane.Pane, k: u64, m: bled.pane.Mark, from: u64, to: u64) -> (u64, u64) {
+    for i in p.rows[k].from..p.rows[k].to {
+        let q = p.marks[i]
+        let (lo, hi) = (std.num.max(q.from, from), std.num.min(q.to, to))
+        if q.look == m.look && hi > lo { return (lo, hi) }
+    }
+    (from, from)
+}
+
+/// The cursor, when there's blood in it. Its edges never stop moving while you think.
+priv fn wet_cursor(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, x: f32, y: f32, w: f32, hex: u32) {
+    let time = a.bled_for()
+    let seed = if a.conf.cursor == .Plain { 1 } else { (time * 8.0).to_u64() * 13 + 1 }
+    if a.conf.cursor == .Heart { halo(mut v, a, g, x, y, w, time) }
+    match a.docs[p.doc].vim.mode {
+        .Insert => {
+            let d = g.dot
+            let left = g.x(x) - d
+            rect(mut v, left, g.y(y), d * 2.0, a.line_h, hex)
+            tear(mut v, d, seed, g.y(y), g.y(y + a.line_h), left + d * 2.0, 1.0, true, hex)
+        }
+        .Replace => stroke(mut v, g, seed, x, y + a.line_h - 3.0 * g.dot, w, hex)
+        _ => stamp(mut v, g, seed, x - g.dot, y, w + g.dot * 2.0, a.line_h, hex, TOP | BOTTOM | LEFT | RIGHT)
+    }
+    if a.conf.cursor != .Ink { return }
+    // Grains that come loose and fall. Each is gone before it reaches the second line below.
+    let d = g.dot * 1.0
+    for n in 0..2 + a.conf.gore * 2 {
+        let every = 0.9 + chance(n, 3.0)
+        let turn = time / every - chance(n, 4.0) * 0.8
+        let round_n = std.f32.floor(turn)
+        let t = (turn - round_n) * every
+        if turn < 0.0 || t > 0.42 || a.conf.drip_for == 0 || time >= a.conf.drip_for.to_f32() { continue }
+        let gx = x + w * chance(n + 7, round_n)
+        rect(mut v, g.x(gx), g.y(y + a.line_h + 30.0 * t + 170.0 * t * t), d, if t > 0.2 { d * 2.0 } else { d }, hex)
+    }
+}
+
+/// Grains around the cursor, more of them with every beat.
+priv fn halo(mut v: ui.View<u8>, a: bled.app.App, g: Grid, x: f32, y: f32, w: f32, time: f32) {
+    let still = a.conf.drip_for == 0 || time >= a.conf.drip_for.to_f32() || time <= 0.0
+    let b = if still { 0.12 } else { 0.12 + 0.88 * std.num.min(beat(time), 1.0) }
+    let far = a.line_h * (0.5 + 0.3 * a.conf.gore.to_f32())
+    let hex = bled.theme.mix(a.theme.ink, a.theme.bg, 62)
+    let d = g.dot
+    let gy = g.y(y - far)
+    while gy < y + a.line_h + far {
+        let dy = if gy < y { y - gy } else if gy > y + a.line_h { gy - y - a.line_h } else { 0.0 }
+        let gx = g.x(x - far)
+        while gx < x + w + far {
+            let dx = if gx < x { x - gx } else if gx > x + w { gx - x - w } else { 0.0 }
+            let near = 1.0 - std.f32.sqrt(dx * dx + dy * dy) / far
+            if near > 0.0 && g.has(gx, gy, near * near * b) { rect(mut v, gx, gy, d, d, hex) }
+            gx += d
+        }
+        gy += d
+    }
+}
+
+/// What's gone again in a moment: the trail of a jump, and the blot where something got cut.
+priv fn passing(mut v: ui.View<u8>, a: bled.app.App, g: Grid) {
+    let hex = a.theme.ink
+    let (ox, oy) = (g.ox, g.oy)
+    if a.gore.is_jumping(a.now) {
+        let f = std.num.min((a.now - a.gore.left).to_f32() / bled.app.TRAIL.to_f32(), 1.0)
+        let (ex, ey) = (a.gore.x - ox + a.cell_w / 2.0, a.gore.y - oy + a.line_h / 2.0)
+        let (sx, sy) = (a.gore.from_x - ox + a.cell_w / 2.0, a.gore.from_y - oy + a.line_h / 2.0)
+        let (dx, dy) = (ex - sx, ey - sy)
+        let steep = std.f32.abs(dy) > std.f32.abs(dx)
+        let long = if steep { std.f32.abs(dy) } else { std.f32.abs(dx) }
+        // A long way gets coarser grains instead of more of them.
+        let d = if long > 420.0 { g.dot * 2.0 } else { g.dot }
+        let all = std.num.min((long / d).to_u64(), 700)
+        for i in (all.to_f32() * f * f).to_u64()..all {
+            let u = i.to_f32() / all.to_f32()
+            let half = (if steep { a.cell_w } else { a.line_h * 0.7 }) * (0.2 + 0.3 * u)
+            let lit = u * (1.3 - f)
+            let (mx, my) = (sx + dx * u, sy + dy * u)
+            let o = 0.0 - half
+            while o < half {
+                let (px, py) = if steep { (g.x(mx + o), g.y(my)) } else { (g.x(mx), g.y(my + o)) }
+                if g.has(px, py, lit) { rect(mut v, px, py, d, d, hex) }
+                o += d
+            }
+        }
+    }
+    for n in 0..4u64 {
+        let s = a.gore.spurts[n]
+        if !s.is_live(a.now) { continue }
+        let t = bled.app.ago(a.now, s.born)
+        let f = t * 1e9 / bled.app.SPURT.to_f32()
+        let (x, y) = (s.x - ox, s.y - oy)
+        let d = g.dot
+        // The ink where it was goes back into the paper, grain by grain.
+        let lit = 1.0 - f * 1.9
+        let gy = g.y(y + 2.0)
+        while lit > 0.0 && gy < y + a.line_h - 2.0 {
+            // Neighbours go in one piece, which saves most of the rectangles.
+            let (gx, from) = (g.x(x), g.x(x))
+            while gx < x + s.wide {
+                if !g.has(gx, gy, lit * (0.75 + 0.5 * chance(s.seed, std.f32.floor(gx / 9.0)))) {
+                    if gx > from { rect(mut v, from, gy, gx - from, d, hex) }
+                    from = gx + d
+                }
+                gx += d
+            }
+            if gx > from { rect(mut v, from, gy, gx - from, d, hex) }
+            gy += d
+        }
+        for i in 0..s.drops {
+            let k = s.seed + i * 31
+            let turn = 6.2832 * chance(k, 1.0)
+            let fast = 50.0 + 210.0 * chance(k, 2.0) * chance(k, 5.0)
+            let px = x + s.wide * chance(k, 6.0) + std.f32.cos(turn) * fast * t
+            let py = y + a.line_h / 2.0 + (std.f32.sin(turn) * fast * 0.7 - 60.0) * t + 400.0 * t * t
+            let size = if chance(k, 3.0) > 0.7 { d * 2.0 } else { d }
+            if chance(k, 4.0) > f * f { rect(mut v, g.x(px), g.y(py), size, size, hex) }
+        }
+    }
+}

@@ -3,7 +3,7 @@
 namespace bled.app
 
 /// What the buttons at the right end of the toolbar do, from left to right.
-pub const TOOLS: [bled.vim.Act; 5] = [.Tree, .Grep, .SplitRight, .Palette, .Options]
+pub const TOOLS: [bled.vim.Act; 6] = [.Tree, .Grep, .SplitRight, .Palette, .Blood, .Options]
 /// The lines on the start screen.
 pub const HINTS: [bled.vim.Act; 5] = [.Files, .Grep, .Tree, .Tour, .Options]
 pub const TOOL_W: f32 = 32.0
@@ -76,19 +76,23 @@ fn App.menu_key(mut a: App, g: u64, k: u32) needs { std.sys.Fs } {
 
 pub fn App.options_box(a: App) -> Area {
     let w = std.num.min(a.w - 40.0, 62.0 * a.cell_w)
-    let h = a.box_head() + bled.options.ITEMS.len.to_f32() * a.item_h() + a.line_h * 2.0 + 24.0
+    let h = a.box_head() + bled.options.MOST.to_f32() * a.item_h() + a.line_h * 2.0 + 24.0
     Area { x: (a.w - w) / 2.0, y: std.num.max((a.h - h) / 3.0, a.menu_h()), w, h }
 }
+
+/// Where the names of the pages are, from the left of the box.
+pub fn App.page_x(a: App, n: u64) -> f32 { bled.pane.PAD + (10 + n * 10).to_f32() * a.cell_w }
 
 /// Where the arrows around a value are, from the left of the box.
 pub fn App.arrows(a: App, w: f32) -> (f32, f32) { (w - 30.0 * a.cell_w, w - bled.pane.PAD - a.cell_w) }
 
 fn App.options_key(mut a: App, k: u32) needs { std.sys.Fs } {
-    let n = bled.options.ITEMS.len
-    let item = bled.options.ITEMS[a.options.at]
+    let n = bled.options.count(a.options.page)
+    let item = bled.options.item(a.options.page, a.options.at)
     match k {
         bled.vim.ESC | 'q' => { a.options.on = false }
-        'j' | bled.vim.K_DOWN | 9 => { a.options.at = (a.options.at + 1) % n }, 'k' | bled.vim.K_UP => { a.options.at = (a.options.at + n - 1) % n }
+        9 => { a.options.page = 1 - a.options.page; a.options.at = 0 }
+        'j' | bled.vim.K_DOWN => { a.options.at = (a.options.at + 1) % n }, 'k' | bled.vim.K_UP => { a.options.at = (a.options.at + n - 1) % n }
         'l' | bled.vim.K_RIGHT | bled.vim.ENTER | ' ' => a.change_option(item, true), 'h' | bled.vim.K_LEFT => a.change_option(item, false)
         _ => ()
     }
@@ -158,11 +162,12 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
     if a.options.on {
         let b = a.options_box()
         let top = b.y + a.box_head()
-        if !is_in(b, x, y) || y < top { return .None }
+        if !is_in(b, x, y) { return .None }
+        if y < top { for n in 0..bled.options.PAGES.len { let px = b.x + a.page_x(n); if x >= px && x < px + 10.0 * a.cell_w { return .Page { n } } }; return .None }
         let n = ((y - top) / a.item_h()).to_u64()
         // Anywhere on the line goes up. Only the left arrow goes down.
         let (left, _) = a.arrows(b.w)
-        return if n < bled.options.ITEMS.len { .Option { n, up: x < b.x + left - a.cell_w || x > b.x + left + a.cell_w * 2.0 } } else { .None }
+        return if n < bled.options.count(a.options.page) { .Option { n, up: x < b.x + left - a.cell_w || x > b.x + left + a.cell_w * 2.0 } } else { .None }
     }
     if a.finder.on { return .None }
     if y >= a.h - BAR_H {

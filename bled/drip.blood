@@ -38,8 +38,6 @@ struct Drop {
 }
 
 /// A number from 0 to 1 that looks random, but is always the same for the same drop.
-priv fn chance(k: u64, n: f32) -> f32 { std.f32.fract(std.f32.sin(k.to_f32() * 12.9898 + n * 78.233) * 437.585) }
-
 priv fn smooth(x: f32) -> f32 { let c = std.num.clamp(x, 0.0, 1.0); c * c * (3.0 - 2.0 * c) }
 
 priv fn drop_at(k: u64, t: f32, scale: f32, foot: f32, pool: f32) -> Drop {
@@ -72,7 +70,7 @@ priv fn ripple(x: f32, at: f32, age: f32, size: f32) -> f32 {
 }
 
 /// Two beats and a pause, like the real thing.
-priv fn beat(t: f32) -> f32 {
+fn beat(t: f32) -> f32 {
     let p = std.f32.fract(t / 1.25)
     let (a, b) = ((p - 0.08) / 0.055, (p - 0.30) / 0.065)
     std.f32.exp(0.0 - a * a) + 0.55 * std.f32.exp(0.0 - b * b)
@@ -99,7 +97,7 @@ fn welcome(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area) {
     // The pool fills up a little while you watch.
     let depth = std.num.min(s.h * 0.16, 34.0 + 34.0 * (1.0 - std.f32.exp(0.0 - time / 30.0)))
     let pool = s.h - depth
-    let pulse = if a.conf.motion { beat(time) } else { 0.0 }
+    let pulse = if a.conf.moves() { beat(time) } else { 0.0 }
 
     // A glow behind the name that swells with every beat.
     for k in 0..24u64 {

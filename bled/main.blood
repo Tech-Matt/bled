@@ -44,6 +44,14 @@ priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
     if !a.conf.font.is_empty() && family != a.conf.font { a.note = "There's no font called ${a.conf.font}" }
 }
 
+/// Two pixels on most screens, and one on those that don't have many.
+priv fn Win.dot(win: Win, w: f32) -> f32 needs { ui.WindowHost } {
+    let px = win.sh.pixel_size().w.to_f32()
+    if px <= 0.0 || w <= 0.0 { return 1.0 }
+    let per = px / w
+    std.num.max(std.f32.floor(per + 0.5), 1.0) / per
+}
+
 /// Draws and submits one frame. False means nobody saw it: when the window is hidden or the screen
 /// is locked, ui waits 100 ms for the display and then drops the frame.
 ///
@@ -51,6 +59,7 @@ priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
 /// only honest answer. There's no need to retry: ui sends a resize once the window is back.
 pub fn frame(mut win: Win, mut a: bled.app.App, active: bool) -> bool needs { ui.WindowHost } {
     a.prepare()
+    a.dot = win.dot(a.w)
     win.scene.invalidate()
     let kind = win.scene.step_host_with(a, mut win.sh, bled.paint.draw)
     win.sh.present(mut win.scene, kind, active) > 0

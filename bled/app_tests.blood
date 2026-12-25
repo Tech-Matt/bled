@@ -234,6 +234,8 @@ test "blood dries on its own, and then nothing happens any more" {
     provide { std.sys.Host, std.os.Libc } {
         let d = sit("/nowhere")
         d.a.docs[d.a.doc()].vim.buf.log.on = true
+        // The cursor has a clock of its own, and this is about the text.
+        d.a.conf.drip_for = 0
         d.a.now = 10_000 * MS
         keys(mut d, "ione\u{1b}")
         let levels: Vec<u64> = []

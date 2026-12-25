@@ -50,6 +50,9 @@ pub struct Log {
     text: std.bytes.Bytes
 }
 
+/// How much was taken out.
+pub fn Log.cut(l: Log) -> u64 { let n: u64 = 0; for e in l.edits { n += e.gone }; n }
+
 pub fn Log.clear(mut l: Log) { l.edits.clear(); l.text.clear() }
 
 /// The one place that changes the rope, so the log can't miss anything.

@@ -1,0 +1,102 @@
+/// The clocks behind the blood effects. What they look like is in `gush.blood`.
+///
+/// None of this may get between a key and its letter. The cursor itself is always where it belongs right
+/// away, and all of the rest only happens around it, stops by itself, and then costs nothing.
+namespace bled.app
+
+pub struct Gore {
+    /// When the next frame is due.
+    due: Option<u64> = .None
+    /// Whose cursor this is about: the pane, the document and the place in it.
+    pane: u64 = 0
+    doc: u64 = bled.vim.FAR
+    head: u64 = 0
+    /// Where it is in the window, and since when.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    still: u64 = 0
+    /// Where it came from after a long jump, and when it left.
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+    left: u64 = 0
+    /// Bytes taken out since the last frame.
+    cut: u64 = 0
+    spurts: [Spurt; 4] = [Spurt {}; 4]
+    next: u64 = 0
+}
+
+/// Something got cut here.
+@derive(Copy)
+pub struct Spurt { x: f32 = 0.0, y: f32 = 0.0, wide: f32 = 0.0, born: u64 = 0, drops: u64 = 0, seed: u64 = 0 }
+
+pub const TRAIL: u64 = 200_000_000
+pub const SPURT: u64 = 600_000_000
+/// The cursor only starts to move when you stop typing for this long.
+pub const PAUSE: u64 = 450_000_000
+/// What flies gets every frame of the screen. The rest looks more like a print with fewer.
+priv const QUICKLY: u64 = 5_000_000
+priv const SLOWLY: u64 = 33_000_000
+
+pub fn Gore.is_jumping(g: Gore, now: u64) -> bool { g.left > 0 && now >= g.left && now - g.left < TRAIL }
+pub fn Spurt.is_live(s: Spurt, now: u64) -> bool { s.drops > 0 && now >= s.born && now - s.born < SPURT }
+/// Something is moving fast right now.
+pub fn Gore.is_flying(g: Gore, now: u64) -> bool {
+    if g.is_jumping(now) { return true }
+    for s in g.spurts { if s.is_live(now) { return true } }
+    false
+}
+
+/// Seconds since `t`.
+pub fn ago(now: u64, t: u64) -> f32 { if now > t { ((now - t).to_f64() / 1e9).to_f32() } else { 0.0 } }
+
+/// How long the cursor has been at it, in seconds. It stops at some point and stays like that.
+pub fn App.bled_for(a: App) -> f32 {
+    if a.conf.drip_for == 0 { return 0.0 }
+    std.num.min(ago(a.now, a.gore.still + PAUSE), a.conf.drip_for.to_f32())
+}
+
+/// Looks at what happened since the last frame, and says when the next one is due.
+fn App.gush(mut a: App) {
+    let cut = std.mem.replace(mut a.gore.cut, 0)
+    a.gore.due = .None
+    if !a.conf.blood || a.is_empty() { a.gore.doc = bled.vim.FAR; a.gore.left = 0; return }
+    let (at, d, now) = (a.at, a.doc(), a.now)
+    let head = a.panes[at].focus(a.docs[d])
+    let line = a.docs[d].vim.buf.rope.line_of(head)
+    let col = a.panes[at].col(a.docs[d], head)
+    let p = a.panes[at]
+    let x = p.x + p.gutter_w(a.docs[d]) + bled.pane.PAD + (col.to_f32() - p.left.to_f32()) * a.cell_w
+    let y = p.y + (line.to_f64() * p.line_h.to_f64() - p.top).to_f32()
+    let id = a.docs[d].id
+    let quiet = a.conf.drip_for == 0 || !a.focused
+    let g = a.gore
+    let typing = a.docs[d].vim.mode == .Insert || a.docs[d].vim.mode == .Replace
+
+    let moved = g.doc != id || g.head != head || g.pane != at
+    if moved {
+        a.gore.still = now
+        let (dx, dy) = (x - g.x, y - g.y)
+        // Another file in the same pane isn't a jump. Scrolling isn't either, and doesn't get here.
+        let same = g.doc == id || (g.doc != bled.vim.FAR && g.pane != at)
+        let far = dx * dx + dy * dy > 36.0 * a.cell_w * a.cell_w
+        if far && same && a.conf.trail && !quiet && !typing { a.gore.left = now; a.gore.from_x = g.x; a.gore.from_y = g.y }
+        else if far { a.gore.left = 0 }
+    }
+    if cut > 0 && a.conf.splatter && !quiet && !typing && g.doc == id {
+        a.gore.spurts[g.next % 4] = Spurt { x, y, wide: std.num.min(cut, 32).to_f32() * a.cell_w, born: now, drops: std.num.min(6 + cut, 26) * (a.conf.gore + 1) / 3, seed: g.next * 97 + head }
+        a.gore.next += 1
+        a.gore.still = now
+    }
+    a.gore.doc = id
+    a.gore.pane = at
+    a.gore.head = head
+    a.gore.x = x
+    a.gore.y = y
+
+    if quiet { return }
+    if a.gore.is_flying(now) { a.gore.due = .Some(now + QUICKLY); return }
+    // Nobody looks at the cursor while a box is open.
+    if a.conf.cursor == .Plain || a.is_covered() || a.tree.has_keys || a.docs[d].vim.prompt() is .Some(_) { return }
+    if now < a.gore.still + PAUSE { a.gore.due = .Some(a.gore.still + PAUSE) }
+    else if now < a.gore.still + PAUSE + a.conf.drip_for * 1_000_000_000 { a.gore.due = .Some(now + SLOWLY) }
+}

@@ -5,6 +5,15 @@ namespace bled.config
 @derive(Copy, Eq)
 pub enum Numbers { On, Relative, Off }
 
+/// What the cursor does while you're not typing.
+@derive(Copy, Eq)
+pub enum Cursor { Ink, Heart, Plain }
+
+/// How marked text looks: a block of ink with black letters on it, something quieter that keeps the
+/// colours of the code, or no effect at all.
+@derive(Copy, Eq)
+pub enum Look { Ink, Soft, Plain }
+
 pub struct Config {
     /// Empty means the first one we know that's installed.
     font: str = ""
@@ -20,6 +29,17 @@ pub struct Config {
     toolbar: bool = true
     /// The start screen moves.
     motion: bool = true
+    /// The switch for every blood effect at once, `fresh` and `motion` included.
+    blood: bool = true
+    cursor: Cursor = .Ink
+    trail: bool = true
+    selection: Look = .Ink
+    matches: Look = .Ink
+    splatter: bool = true
+    /// How much of it, from 1 to 3.
+    gore: u64 = 2
+    /// How many seconds after the last key the cursor goes on moving. With 0 nothing moves at all.
+    drip_for: u64 = 4
     theme: bled.theme.Theme = bled.theme.Theme {}
     normal: Vec<Map>
     visual: Vec<Map>
@@ -27,6 +47,11 @@ pub struct Config {
     /// The first thing that's wrong with the file, if there is one.
     trouble: str = ""
 }
+
+/// The start screen moves.
+pub fn Config.moves(c: Config) -> bool { c.blood && c.motion }
+/// What you just changed shows in red.
+pub fn Config.shows_fresh(c: Config) -> bool { c.blood && c.fresh }
 
 /// Pressing `from` types `to` instead.
 pub struct Map { from: Vec<u32>, to: Vec<u32> }
@@ -62,6 +87,17 @@ pub fn parse(text: str) -> Config {
             "fresh_blood" => { if e.value is .Bool { v } { c.fresh = v } else { c.wrong("fresh_blood", "true or false") } }
             "toolbar" => { if e.value is .Bool { v } { c.toolbar = v } else { c.wrong("toolbar", "true or false") } }
             "animation" => { if e.value is .Bool { v } { c.motion = v } else { c.wrong("animation", "true or false") } }
+            "blood" => { if e.value is .Bool { v } { c.blood = v } else { c.wrong("blood", "true or false") } }
+            "cursor" => {
+                let word = if e.value is .Str { v } { v.clone() } else { "" }
+                match word { "ink" => { c.cursor = .Ink }, "heart" => { c.cursor = .Heart }, "plain" => { c.cursor = .Plain }, _ => c.wrong("cursor", "\"ink\", \"heart\" or \"plain\"") }
+            }
+            "cursor_trail" => { if e.value is .Bool { v } { c.trail = v } else { c.wrong("cursor_trail", "true or false") } }
+            "selection" => { if look(e.value) is .Some(l) { c.selection = l } else { c.wrong("selection", "\"ink\", \"soft\" or \"plain\"") } }
+            "matches" => { if look(e.value) is .Some(l) { c.matches = l } else { c.wrong("matches", "\"ink\", \"soft\" or \"plain\"") } }
+            "splatter" => { if e.value is .Bool { v } { c.splatter = v } else { c.wrong("splatter", "true or false") } }
+            "gore" => { if whole(e.value, 1, 3) is .Some(n) { c.gore = n } else { c.wrong("gore", "1, 2 or 3") } }
+            "cursor_seconds" => { if whole(e.value, 0, 60) is .Some(n) { c.drip_for = n } else { c.wrong("cursor_seconds", "between 0 and 60") } }
             "line_numbers" => {
                 let word = if e.value is .Str { v } { v.clone() } else { "" }
                 match word { "on" => { c.numbers = .On }, "relative" => { c.numbers = .Relative }, "off" => { c.numbers = .Off }, _ => c.wrong("line_numbers", "\"on\", \"relative\" or \"off\"") }
@@ -89,6 +125,11 @@ pub fn parse(text: str) -> Config {
 
 priv fn Config.wrong(mut c: Config, name: str, want: str) { if c.trouble.is_empty() { c.trouble = "config.toml: $name has to be $want" } }
 
+priv fn look(v: toml.Value) -> Option<Look> {
+    let .Str { v: s } = v else { return .None }
+    match s { "ink" => .Some(.Ink), "soft" => .Some(.Soft), "plain" => .Some(.Plain), _ => .None }
+}
+
 priv fn number(v: toml.Value) -> Option<f64> { match v { .Int { v: n } => .Some(n.to_f64()), .Float { v: n } => .Some(n), _ => .None } }
 
 priv fn whole(v: toml.Value, lo: i64, hi: i64) -> Option<u64> {
@@ -108,7 +149,7 @@ priv fn Config.color(mut c: Config, e: toml.Entry) {
         "line_number" => { c.theme.gutter = x }, "line_number_now" => { c.theme.gutter_now = x }
         "text" => { c.theme.text = x }, "keyword" => { c.theme.keyword = x }, "string" => { c.theme.string = x }, "function" => { c.theme.function = x }
         "type" => { c.theme.kind = x }, "number" => { c.theme.number = x }, "comment" => { c.theme.comment = x }, "punctuation" => { c.theme.punct = x }
-        "cursor" => { c.theme.cursor = x }
+        "cursor" => { c.theme.cursor = x }, "ink" => { c.theme.ink = x }
         _ => { if c.trouble.is_empty() { c.trouble = "config.toml: there's no colour called ${e.key}" } }
     }
 }
@@ -197,11 +238,23 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # line_numbers = \"on\"
 # toolbar = true
 
-# The start screen moves.
-# animation = true
-
+# The switch for all the blood at once. The drop in the toolbar and Space B do the same.
+# blood = true
+# What the cursor does while you think: \"ink\", \"heart\" or \"plain\".
+# cursor = \"ink\"
+# cursor_trail = true
+# \"ink\" is a block with black letters, \"soft\" keeps the colours of the code, and then there's \"plain\".
+# selection = \"ink\"
+# matches = \"ink\"
+# splatter = true
+# How much of it: 1, 2 or 3.
+# gore = 2
+# How many seconds after the last key the cursor goes on moving. With 0 nothing moves.
+# cursor_seconds = 4
 # Shows what just changed in red.
 # fresh_blood = true
+# The start screen moves.
+# animation = true
 
 # aim = true
 # How many milliseconds after d, c or y the hints appear.
@@ -217,6 +270,7 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # number = \"#ffb454\"
 # comment = \"#b56f74\"
 # cursor = \"#ff1f2d\"
+# ink = \"#e5283f\"
 # selection = \"#5a0d17\"
 # bar = \"#6e0a16\"
 

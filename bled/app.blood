@@ -17,6 +17,8 @@ pub struct App {
     cell_w: f32 = 8.0
     line_h: f32 = 20.0
     size_pt: f32 = 13.0
+    /// The size of a grain of ink in points. The window sets it, so that it's whole pixels.
+    dot: f32 = 1.0
     face: u8 = ui.FACE_MONO
     w: f32 = 0.0
     h: f32 = 0.0
@@ -43,6 +45,7 @@ pub struct App {
     /// What the mouse is over, if it does something.
     hover: Spot = .None
     drip: Drip = Drip {}
+    gore: Gore = Gore {}
     /// The file with unsaved changes that somebody wants to close.
     closing: Option<u64> = .None
     tour: Tour = Tour {}
@@ -102,7 +105,7 @@ priv const FRAME: u64 = 17_500_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
-pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 } }
+pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 } }
 
 pub const BAR_H: f32 = 26.0
 pub const TABS_H: f32 = 28.0
@@ -593,6 +596,7 @@ priv fn App.aim(mut a: App) {
 /// Everything that has to follow a changed text: the panes that show it, colours and the journal.
 pub fn App.settle(mut a: App, d: u64) {
     if a.docs[d].vim.buf.log.edits.is_empty() { return }
+    if d == a.doc() { a.gore.cut += a.docs[d].vim.buf.log.cut() }
     for p in mut a.panes { if p.doc == d { p.follow(a.docs[d]) } }
     a.docs[d].settle()
 }
@@ -618,7 +622,8 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         return false
     }
     if a.options.on {
-        if spot is .Option { n, up } { a.options.at = n; a.change_option(bled.options.ITEMS[n], up) }
+        if spot is .Option { n, up } { a.options.at = n; a.change_option(bled.options.item(a.options.page, n), up) }
+        if spot is .Page { n } { a.options.page = n; a.options.at = 0 }
         else { let b = a.options_box(); if x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h { a.options.on = false } }
         return false
     }
@@ -760,6 +765,10 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .Bigger => a.change_option(.FontSize, true), .Smaller => a.change_option(.FontSize, false)
         .NormalSize => { a.conf.font_size = bled.config.Config.new().font_size; a.use_config(a.conf.clone()); a.keep(bled.options.write(a.conf, .FontSize)) }
         .Toolbar => a.change_option(.Toolbar, true)
+        .Blood => {
+            a.change_option(.Blood, true)
+            if a.note.is_empty() { a.note = if a.conf.blood { "It bleeds again" } else { "No more blood. Space B brings it back" } }
+        }
     }
 }
 
@@ -925,6 +934,7 @@ pub fn App.tick(mut a: App, now: u64) -> bool {
     }
     if a.dry_due is .Some(t) { if now >= t { a.dry_due = .None; changed = true } }
     if a.drip.due is .Some(t) { if now >= t { a.drip.due = .None; changed = true } }
+    if a.gore.due is .Some(t) { if now >= t { a.gore.due = .None; changed = true } }
     changed
 }
 
@@ -936,7 +946,7 @@ priv fn sooner(x: Option<u64>, y: Option<u64>) -> Option<u64> {
 
 /// When the next tick has something to do. None if nothing is going to change by itself.
 pub fn App.due(a: App) -> Option<u64> {
-    let soon = sooner(sooner(a.panes[a.at].aim_due, a.dry_due), a.drip.due)
+    let soon = sooner(sooner(a.panes[a.at].aim_due, a.dry_due), sooner(a.drip.due, a.gore.due))
     if a.held.is_empty() || a.held[0] == ' ' { soon } else { sooner(soon, .Some(a.held_at + PATIENT)) }
 }
 
@@ -981,7 +991,7 @@ pub fn App.arrange(mut a: App) {
     let (w, h) = ((a.w - side).to_f64(), std.num.max(a.h - top - BAR_H, 0.0).to_f64())
     let head = if a.panes.len() > 1 { HEAD_H } else { 0.0 }
     let (cell_w, line_h) = (a.cell_w, a.line_h)
-    let (numbers, fresh) = (a.conf.numbers != .Off, a.conf.fresh)
+    let (numbers, fresh) = (a.conf.numbers != .Off, a.conf.shows_fresh())
     for p in mut a.panes {
         // Whole points, and a gap of one between neighbours for the line.
         let (x, x1) = (std.f64.floor(p.x0 * w), std.f64.floor(p.x1 * w))
@@ -1017,14 +1027,14 @@ pub fn App.is_empty(a: App) -> bool { a.docs.len() == 1 && a.panes.len() == 1 &&
 /// Somebody is there. True if the start screen was resting and moves again.
 fn App.wake(mut a: App) -> bool {
     a.drip.until = a.now + REST
-    a.is_empty() && a.conf.motion && a.drip.due is .None
+    a.is_empty() && a.conf.moves() && a.drip.due is .None
 }
 
 /// Moves the start screen on, and says when it wants its next frame.
 priv fn App.bleed(mut a: App) {
     if a.drip.until == 0 { a.drip.until = a.now + REST }
     a.drip.due = .None
-    if !a.is_empty() || !a.conf.motion || !a.focused || a.now >= a.drip.until { a.drip.last = 0; return }
+    if !a.is_empty() || !a.conf.moves() || !a.focused || a.now >= a.drip.until { a.drip.last = 0; return }
     // After a pause it goes on where it was, instead of jumping ahead.
     if a.drip.last > 0 && a.now > a.drip.last { a.drip.time += std.num.min(a.now - a.drip.last, 50_000_000).to_f64() / 1e9 }
     a.drip.last = a.now
@@ -1045,12 +1055,13 @@ pub fn App.prepare(mut a: App) {
         a.docs[d].vim.now = a.now
         a.panes[i].prepare(a.docs[d])
         // What isn't in view can dry without anybody watching.
-        if !a.conf.fresh { continue }
+        if !a.conf.shows_fresh() { continue }
         if a.docs[d].vim.wounds.next_change(a.now) is .Some(ns) {
             let t = a.now + ns
             if a.dry_due is .Some(u) { if t < u { a.dry_due = .Some(t) } } else { a.dry_due = .Some(t) }
         }
     }
+    a.gush()
     a.words()
 }
 

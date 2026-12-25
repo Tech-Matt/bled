@@ -107,7 +107,7 @@ test "your own keys" {
 
 test "an unfinished key lets go after a second" {
     provide { std.sys.Host, std.os.Libc } {
-        let a = sit("[keys]\n\"xy\" = \"dd\"\n")
+        let a = sit("cursor_seconds = 0\n[keys]\n\"xy\" = \"dd\"\n")
         keys(mut a, "iabc\u{1b}x", 50 * MS)
         assert text(a) == "abc"
         let .Some(t) = a.due() else { assert false; return }

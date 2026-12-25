@@ -123,7 +123,8 @@ test "the first option makes the settings file" {
         let a = sit(dir.path())
         assert a.chord(1, '=')
         a.options.on = true
-        keys(mut a, "jjjjl")
+        // The second page, where the start screen is the last but two.
+        keys(mut a, "\tkkkl")
         let c = bled.config.parse(std.sys.Fs.read_text("${dir.path()}/bled/config.toml") catch { _ => "" })
         assert c.trouble == "" && !c.motion
         std.test.TempDir.close_quiet(move dir)

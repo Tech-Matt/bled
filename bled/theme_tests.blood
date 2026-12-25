@@ -48,6 +48,9 @@ test "all text is readable on a selection and on search matches" {
     }
     assert contrast(t.under, t.cursor) >= 4.5
     assert contrast(t.aim_text, t.aim) >= 4.5
+    assert contrast(t.black, t.ink) >= 4.5
+    // The cursor on top of a block, and the letter in it.
+    assert contrast(t.paper, t.ink) >= 3.0 && contrast(t.under, t.paper) >= 4.5
 }
 
 test "fresh blood is readable at every step, and dries to the normal colour" {

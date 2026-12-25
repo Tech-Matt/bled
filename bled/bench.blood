@@ -98,6 +98,9 @@ pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str, later:
     // As if somebody stopped to think, so the hints are in the picture.
     let _ = a.tick(a.now + a.conf.aim_delay * 1_000_000)
     a.drip.time += later.to_f64() / 10.0
+    // One frame to see what the keys did, and the rest as if time had gone by since.
+    let _ = bled.frame(mut win, mut a, false)
+    a.now += later * 100_000_000 + 60_000_000
     for _i in 0..3u64 { let _ = bled.frame(mut win, mut a, false); drain(mut win, mut a, 10) }
     let size = win.sh.pixel_size()
     std.sys.Stdio.eprintln("window ${a.w} x ${a.h} pt, ${size.w} x ${size.h} px, cell ${a.cell_w}")
