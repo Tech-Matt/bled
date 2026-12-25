@@ -7,13 +7,31 @@
 **A Vim-style code editor that shows where your delete will land.**<br>
 Native, drawn by your graphics card, and written in [Blood](https://github.com/anomalyco/blood).
 
-[Aim](#aim) · [Hunt](#hunt) · [Vein](#vein) · [Fresh blood](#fresh-blood) · [Install](#install) · [How fast?](#how-fast)
+[What's new](#what-vim-doesnt-have) · [Aim](#aim) · [Hunt](#hunt) · [Vein](#vein) · [Fresh blood](#fresh-blood) · [Install](#install) · [How fast?](#how-fast)
 
 </div>
 
 > [!WARNING]
 > Bled is very young, and so is the language it's written in. It saves carefully and brings your text back after a
 > crash, but keep your work in git.
+
+## What Vim doesn't have
+
+Your fingers already know most of Bled: `ciw`, `.`, macros, registers and counts are all there. These are new, and
+they're built in, so there's nothing to set up.
+
+| | In Bled | In plain Vim |
+|---|---|---|
+| **[Aim](#aim)** | Stop after `d`, and every target shows its key | You count words, or try it and press `u` |
+| **[Hunt](#hunt)** | `Space h` picks matches one by one, then you edit them all together | `*`, `cgn`, and then `n` or `.` for each one |
+| **[Vein](#vein)** | `Space v`, then `h j k l` walk from block to block | `vi{`, for blocks with brackets around them |
+| **[Fresh blood](#fresh-blood)** | New text glows and dries. `]w` jumps to your last changes, and `d]w` works too | `g;` goes back through your changes, but you don't see them |
+| **Git marks** | What's new since the last commit, and `Space u` to put a piece back | A plugin |
+| **Many cursors** | Up to 2,000, and each one is a full Vim | One, or a block with Ctrl-V |
+| **Pulse** | The status bar shows how long your last key took | You have to trust it |
+
+They mix with what you know. After a Hunt, `ciw` or `A;` runs on every match, `.` repeats it, and one `u`
+takes it all back.
 
 ## Aim
 
@@ -46,7 +64,7 @@ what's new, changed or gone since the last commit. `Space g` shows what was ther
 
 ## And the things you'd expect
 
-- **Vim, for real.** Operators, text objects, registers, macros, marks, block selections. Bled and Neovim get the same
+- **The Vim you know.** Operators, text objects, registers, macros, marks, block selections. Bled and Neovim get the same
   [random keys](docs/VIM.md) and are compared; they agree on 98 to 99 of 100 sequences.
 - **Projects.** A file tree, tabs, splits, a fuzzy file finder and a search through all files.
 - **Code help.** Mistakes while you type, suggestions, go to definition, find uses and rename, through the

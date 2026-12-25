@@ -44,6 +44,10 @@ else
     unzip -q "$tmp/wgpu.zip" -d "$wgpu_dir"
 fi
 
+# Bled uses a few packages from Blood's own repo. The compiler refuses to build until they're here, and it checks
+# them against the sums in package.lock.
+(cd "$(dirname "$0")/.." && "$HOME/.blood/bin/blood" pkg fetch)
+
 cat <<EOF
 
 Now build Bled from the repo's folder with:

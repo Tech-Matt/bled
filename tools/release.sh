@@ -35,6 +35,9 @@ grep -q "\"$version\"" bled/brand.blood && grep -q 'RELEASED: bool = true' bled/
 cat vendor/LICENSE vendor/THIRD-PARTY-NOTICES.md > licences.txt
 cat assets/wgpu-native-licence.txt >> licences.txt
 
+# On a computer that has never built Bled, the packages it uses aren't there yet.
+blood pkg fetch
+
 for kind in "$@"; do
     p="$work/pack-$kind"; mkdir -p "$p"
     case "$kind" in

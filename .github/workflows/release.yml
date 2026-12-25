@@ -1,7 +1,7 @@
 # Builds Bled for all three systems, installs each one the way people will, and puts the files into a draft.
 # Nobody but the owner sees a draft, and publishing it takes a click on GitHub. So nothing here ever releases
-# anything, and it only runs when somebody starts it by hand: on a private repo, minutes on a Mac count ten
-# times and on Windows twice.
+# anything, and it only runs when somebody starts it by hand: on a private repo it costs money, and a minute on
+# a Mac costs ten times as much as one on Linux.
 name: release
 on:
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
 
   mac:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
