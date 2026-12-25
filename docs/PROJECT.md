@@ -107,6 +107,9 @@ toolbar = true     # F10 opens the menus even without it
 line_numbers = "on"  # or "relative", or "off"
 animation = true   # the start screen
 
+code_help = true   # see CODE.md
+suggestions = true # while you type
+
 [colors]
 keyword = "#ff4d4d"
 
@@ -125,7 +128,8 @@ keyword = "#ff4d4d"
 - Your keys only count when no other command is waiting for its next key.
 - `jk` shows the j at once and takes it back when the k comes within 0.3 s. That only works for letters.
 - Colours: `background text keyword type string function number comment punctuation cursor line selection
-  edge bar bar_insert bar_visual bar_text match match_now aim aim_text fresh line_number line_number_now`.
+  edge bar bar_insert bar_visual bar_text match match_now aim aim_text fresh line_number line_number_now
+  error error_text warning`.
 
 ## Not there yet
 

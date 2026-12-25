@@ -31,20 +31,34 @@ priv fn report(name: str, mut ns: Vec<u64>, allocs: u64) needs { std.sys.Stdio }
 /// Offscreen, nothing gets shown and there's no refresh to keep up with, so only the typing half
 /// means anything. It's for when the screen is locked, or there isn't one.
 ///
-/// `first` gets pressed before the typing starts, for example to have two thousand cursors.
-pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+/// `first` gets pressed before the typing starts, for example to have two thousand cursors. With "help" it
+/// types code instead, and the list of suggestions opens and closes all the time.
+pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let help = first == "help"
+    a.conf.help = help
+    let clerk = bled.clerk.Clerk.new()
+    let line: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move line)
     let seen: u64 = 0
     for _i in 0..30u64 { drain(mut win, mut a, 2); if bled.frame(mut win, mut a, false) { seen += 1 } }
     if seen < 20 {
         std.sys.Stdio.eprintln("bled: the window isn't being shown. Is the screen locked, or the window hidden?")
         return
     }
-    if first.is_empty() { keys(mut a, "${a.docs[a.doc()].vim.buf.rope.line_count() / 2}GzzA") } else { keys(mut a, first) }
+    if first.is_empty() || help { keys(mut a, "${a.docs[a.doc()].vim.buf.rope.line_count() / 2}GzzA") } else { keys(mut a, first) }
 
     let typed: Vec<u64> = Vec.with_capacity(400)
     let built: Vec<u64> = Vec.with_capacity(400)
     let allocs: u64 = 0
+    let lists: u64 = 0
+    let code = "let wide = view.paint match a.theme.string "
     for i in 0..340u64 {
+        // Outside of what's timed, as it is for real, where other threads do this.
+        if help {
+            a.tell()
+            for o in move std.mem.take(mut a.sense.orders) { if o.0 == bled.app.CLERK { if clerk.take(move o.1, line, []) is .Some(s) { let _ = a.hear_sight(move s) } } }
+            if a.sense.pop.on { lists += 1 }
+        }
         // The keys below skip the event queue, but ui only keeps the CPU awake for somebody who's typing.
         // This one means nothing to us, and to ui it's a key.
         let _ = win.sh.post_event(8, 0, 0, 0)
@@ -52,7 +66,7 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs
         let h0 = std.perf.heap_allocs()
         let t0 = std.sys.Clock.now()
         a.now = t0
-        a.typed(if i % 6 == 5 { ' ' } else { 'x' })
+        a.typed(if help { code.byte(i % code.len()).to_u32() } else if i % 6 == 5 { ' ' } else { 'x' })
         while a.next_key() is .Some(k) { a.key(k) }
         a.prepare()
         win.scene.invalidate()
@@ -65,6 +79,7 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs
     }
     report("typing: key to frame submitted", mut typed, allocs)
     report("  of which: building the frame", mut built, 0)
+    if help { std.sys.Stdio.eprintln("  a list was open for $lists of 340 keys") }
     if !live { return }
 
     let gaps: Vec<u64> = Vec.with_capacity(4000)

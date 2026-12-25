@@ -256,3 +256,30 @@ test "a server that runs the project's code waits until you trust it" {
         std.test.TempDir.close_quiet(move dir)
     }
 }
+
+test "the servers' copy of a text never drifts from the real one" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        assert r.a.open("${r.p}/yard.blood")
+        r.a.conf.suggest = false
+        talk(mut r)
+        // Everything that changes a text in a way of its own: many cursors, a whole-file replace, undo in
+        // branches, letters of several bytes, and the file coming back from the disk.
+        let some = ["ihéllo 𝄞\u{1b}", "dw", "u", "\u{12}", "ddp", "G", "gg", " ha", "cXY\u{1b}\u{1b}", ":%s/a/bb/g\r", "u", "yyP", "o\u{1b}", "3x", "J", "wwD", ":%d\r", "u", "\u{16}jjIz\u{1b}", ">>", "g-", "g+", ":e!\r"]
+        let n: u64 = 7
+        for i in 0..160u64 {
+            n = (n * 1_103_515_245 + 12345) % 2_147_483_648
+            for c in std.text.chars(some[(n >> 8) % some.len]) { let k: u32 = c; r.a.key(k) }
+            // Sometimes several commands go out together.
+            if n % 3 == 0 { continue }
+            talk(mut r)
+            let (x, y) = ("", "")
+            r.a.docs[0].vim.buf.rope.to_text(0, r.a.docs[0].vim.buf.rope.len(), mut x)
+            r.c.pages[0].rope.to_text(0, r.c.pages[0].rope.len(), mut y)
+            assert x == y
+            assert r.c.pages[0].revision == r.a.docs[0].vim.buf.revision
+        }
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

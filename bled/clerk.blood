@@ -150,7 +150,7 @@ priv fn Clerk.answer(mut c: Clerk, turn: u64, i: u64, at: u64, want: bled.seer.W
     let .Some(f) = c.names.file(path) else { return .Sorry { turn, why: "" } }
     if want is .Offers {
         let list: Vec<bled.seer.Offer> = []
-        for x in c.names.ideas(f, at) { list.push(bled.seer.Offer { name: x.word.clone(), text: x.word.clone(), match_on: x.word.clone(), order: "${x.rank}", detail: x.detail.clone(), about: x.about.clone(), kind: x.kind, from, to: at }) }
+        for x in c.names.ideas(f, at) { list.push(bled.seer.Offer { name: x.word.clone(), text: x.word.clone(), match_on: x.word.clone(), order: "${x.rank}", detail: if x.kind == 2 || x.kind == 3 { after_name(x.detail) } else { x.detail.clone() }, about: x.about.clone(), kind: x.kind, from, to: at }) }
         return .Offers { turn, list: move list, more: false }
     }
     let .Some(t) = c.names.word_at(f, at) else { return .Sorry { turn, why: "there's no name here" } }
@@ -196,6 +196,9 @@ priv fn Clerk.answer(mut c: Clerk, turn: u64, i: u64, at: u64, want: bled.seer.W
 }
 
 priv fn Clerk.hit(c: Clerk, f: u64, from: u64, to: u64) -> bled.scout.Hit { bled.seer.hit(c.names.files[f].path, bled.text.Rope.from_bytes(c.names.files[f].text), from, to) }
+
+/// `(times: u64) -> str` of `pub fn Dog.bark(times: u64) -> str`. The name is right next to it anyway.
+priv fn after_name(sig: str) -> str { let i = sig.find("(") catch { _ => { return sig.clone() } }; sig[i..sig.len()].clone() }
 
 pub fn is_name(s: str) -> bool {
     if s.is_empty() || (s.byte(0) >= '0' && s.byte(0) <= '9') { return false }

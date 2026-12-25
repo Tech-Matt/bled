@@ -3,6 +3,16 @@
 We look again after every milestone. Blood is only days old in public, so this changes daily.
 "No licence" means all rights reserved: read those projects, but don't copy from them.
 
+## 2026-12-25, after M5
+
+Still nobody else with a GPU-drawn, Vim-style editor on Linux. hema moves fastest: today it got terminal
+tabs, a preview for Markdown with pictures, and one bar for title, menu and tabs. It's still for Windows only. Fleam works
+on its debugger. typo now has settings that change while you type.
+
+There are several language servers and plugins for Blood in other editors by now. One of them,
+[shardmods/blood-editor-tools](https://github.com/shardmods/blood-editor-tools), is a server that runs
+next to `blood lsp`, which is the same answer we came to with our own index of names.
+
 ## 2026-12-25, before M5
 
 One we'd missed since the start, because its name and description say so little:

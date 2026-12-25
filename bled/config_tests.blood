@@ -179,3 +179,11 @@ test "agents and servers with tools" {
     assert bled.config.parse("[mcp.a]\nargs = []").trouble.contains("either a command or a url")
     assert bled.config.parse("[agents.a]\nargs = []").trouble.contains("given a command")
 }
+
+test "every language can have a server of your choice, or none" {
+    let c = bled.config.parse("code_help = true\nsuggestions = false\n[languages.python]\nserver = \"pylsp\"\nargs = [\"-v\"]\n[languages.rust]\nserver = \"off\"\n")
+    assert c.trouble == "" && c.help && !c.suggest && c.helpers.len() == 2
+    assert c.helpers[0].program == "pylsp" && c.helpers[0].args.len() == 1 && c.helpers[1].program == ""
+    assert bled.config.parse("[languages.cobol]\nserver = \"x\"\n").trouble.contains("languages.cobol")
+    assert bled.config.parse("[languages.go]\nargs = []\n").trouble.contains("given a server")
+}

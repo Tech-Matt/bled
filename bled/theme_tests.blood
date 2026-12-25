@@ -15,12 +15,14 @@ priv fn contrast(a: u32, b: u32) -> f64 {
 test "all text is readable on the background, the current line and the bar" {
     let t = bled.theme.Theme {}
     for back in [t.bg, t.line] {
-        for ink in [t.text, t.keyword, t.string, t.function, t.kind, t.number, t.comment, t.punct, t.gutter_now, t.added, t.removed] {
+        for ink in [t.text, t.keyword, t.string, t.function, t.kind, t.number, t.comment, t.punct, t.gutter_now, t.added, t.removed, t.bad_text, t.odd] {
             assert contrast(ink, back) >= 4.5
         }
     }
     assert contrast(t.bar_text, t.bar) >= 4.5
     assert contrast(t.wordmark, t.bar) >= 4.5
+    // What is wrong in the code has to be the easiest thing to read.
+    assert contrast(t.text, t.bad) >= 4.5
 }
 
 /// Line numbers are meant to fade away, so they only have to reach the 3.0 that WCAG asks of

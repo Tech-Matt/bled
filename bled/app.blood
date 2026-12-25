@@ -470,7 +470,7 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     if a.sense.card.on { a.sense.card.on = false; if k == 'K' || k == bled.vim.ESC { return } }
     if a.sense.pop.on { if a.pop_key(k) { return } }
     let (p, d) = (a.at, a.doc())
-    let (was, jump, stop) = (a.docs[d].vim.buf.revision, a.docs[d].vim.last_jump(), a.here())
+    let (was, jump, head) = (a.docs[d].vim.buf.revision, a.docs[d].vim.last_jump(), a.docs[d].vim.sels[a.docs[d].vim.main()].head)
     let top = a.panes[p].top_line()
     a.docs[d].vim.now = a.now
     a.docs[d].vim.top = top
@@ -482,7 +482,7 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     }
     a.settle(d)
     // `G`, a search and the like count as jumps as well, so Ctrl-O takes you back from those too.
-    if a.docs[d].vim.buf.revision == was && a.docs[d].vim.last_jump() != jump { a.remember(move stop) }
+    if a.docs[d].vim.buf.revision == was && a.docs[d].vim.last_jump() != jump { a.remember(a.stop_at(d, head)) }
     a.answer()
     a.after()
     a.suggest(k, was)

@@ -210,7 +210,7 @@ priv fn App.seat_for(mut a: App, lang: str, path: str) -> Option<u64> needs { st
 }
 
 /// These start the project's own build scripts and plugins as soon as they open it. The others only read.
-pub fn runs_code(lang: str) -> bool { lang != "blood" && lang != "c" && lang != "python" }
+pub fn runs_code(lang: str) -> bool { lang != "blood" && lang != "c" }
 
 fn App.trusts(a: App, root: str) -> bool { for t in a.sense.trusted { if t == root || root.starts_with("$t/") { return true } }; false }
 
@@ -336,7 +336,11 @@ priv fn App.ask_again(mut a: App) -> bool {
 priv fn App.nobody(a: App, why: str) -> str {
     if !why.is_empty() && why != "nobody here knows this language" { return "Can't tell: $why" }
     let lang = a.lang()
-    for s in a.sense.seats { if s.lang == lang && s.up && s.skills is .None { return "${s.program} is still starting" } }
+    for s in a.sense.seats {
+        if s.lang != lang { continue }
+        if !s.up { return "${s.program} has stopped. :restart starts it again" }
+        if s.skills is .None { return "${s.program} is still starting" }
+    }
     if !a.sense.waiting.is_empty() { return "That needs a language server, and it may run this project's code. :trust allows it" }
     if why.is_empty() { return "Nobody knows" }
     for k in bled.seer.KNOWN { if k.lang == lang { return "For that, Bled needs a program called ${k.program}" } }
@@ -513,10 +517,11 @@ fn App.show_places(mut a: App, kind: bled.finder.Kind, list: Vec<bled.scout.Hit>
 
 // Going places.
 
-fn App.here(a: App) -> Stop {
-    let d = a.doc()
+fn App.here(a: App) -> Stop { let d = a.doc(); a.stop_at(d, a.docs[d].vim.sels[a.docs[d].vim.main()].head) }
+
+fn App.stop_at(a: App, d: u64, at: u64) -> Stop {
     let r = a.docs[d].vim.buf.rope
-    let head = std.num.min(a.docs[d].vim.sels[a.docs[d].vim.main()].head, r.len())
+    let head = std.num.min(at, r.len())
     let line = r.line_of(head)
     Stop { path: a.docs[d].path.clone(), line, col: head - r.line_start(line) }
 }
