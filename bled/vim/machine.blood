@@ -302,6 +302,7 @@ fn Vim.go(mut v: Vim, m: Motion, count: u64) -> bool {
 
 fn Vim.run(mut v: Vim, c: Cmd) -> bool {
     if (c.pre == '[' || c.pre == ']') && c.key == 'd' && c.op == .None { return v.act(if c.pre == '[' { .PrevIssue } else { .NextIssue }) }
+    if (c.pre == '[' || c.pre == ']') && c.key == 'c' && c.op == .None { return v.act(if c.pre == '[' { .PrevScar } else { .NextScar }) }
     if c.pre == '[' || c.pre == ']' {
         v.wounds.follow(v.buf.log, v.now)
         if v.wounds.list.is_empty() { return v.sorry("Nothing has changed yet") }
@@ -375,6 +376,7 @@ fn Vim.special(mut v: Vim, k: u32) -> bool {
         'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree), 'x' => v.act(.CloseAsk)
         'p' => v.act(.Palette), ',' => v.act(.Options), '?' => v.act(.Tour), 'B' => v.act(.Blood), 'a' => v.act(.Agent)
         'r' => v.act(.Rename), 'd' => v.act(.Problems), 'R' => v.act(.Unsure)
+        'g' => v.act(.ShowScar), 'u' => v.act(.UndoScar)
         // What's selected, or the word here with `*`.
         '/' | '*' => {
             let text = ""

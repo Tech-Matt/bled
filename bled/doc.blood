@@ -41,11 +41,21 @@ pub struct Doc {
     passed: str = ""
     /// What's wrong with it, in the order of the text.
     issues: Vec<bled.seer.Issue>
+    /// What's different from the last commit, also in order, and whether there's a commit to compare with.
+    scars: Vec<bled.past.Scar>
+    in_git: bool = false
+    /// The path and the state of the text that the comparison last got, and since when the text is as it is now.
+    past_path: str = ""
+    past_asked: u64 = 0
+    past_seen: u64 = 0
+    past_since: u64 = 0
+    /// The answer isn't back yet.
+    past_waits: bool = false
 }
 
 pub fn Doc.new(id: u64, state: Option<str>, pid: u32) -> Doc {
     let buf = bled.text.Buffer.from_bytes("")
-    Doc { id, vim: bled.vim.Vim.new(move buf), state: state.clone(), pid, jobs: [], unsent: std.bytes.Bytes.with_capacity(4096), spare: [], news: bled.text.Log { on: false, edits: Vec.with_capacity(64), text: std.bytes.Bytes.with_capacity(1024) }, issues: [] }
+    Doc { id, vim: bled.vim.Vim.new(move buf), state: state.clone(), pid, jobs: [], unsent: std.bytes.Bytes.with_capacity(4096), spare: [], news: bled.text.Log { on: false, edits: Vec.with_capacity(64), text: std.bytes.Bytes.with_capacity(1024) }, issues: [], scars: [] }
 }
 
 /// Nothing opened and nothing typed, so another file can take its place.
@@ -66,6 +76,8 @@ pub fn Doc.take(mut d: Doc, name: str, move f: bled.disk.Loaded) needs { std.sys
     d.news.on = false
     d.news.clear()
     d.issues.clear()
+    d.scars.clear()
+    d.past_path.clear()
     d.top = 0.0
     d.left = 0
     d.track(true)
@@ -137,7 +149,25 @@ pub fn Doc.settle(mut d: Doc) {
             if x.to < x.from { x.to = x.from }
         }
     }
+    // The same goes for the marks. A big replace would take ages this way, and there'll be new ones in a moment.
+    if d.vim.buf.log.edits.len() * d.scars.len() > 1_000_000 { d.scars.clear() }
+    for e in d.vim.buf.log.edits {
+        for x in mut d.scars {
+            x.from = bled.vim.shifted(x.from, e.at, e.at + e.gone, e.added, false)
+            x.to = std.num.max(bled.vim.shifted(x.to, e.at, e.at + e.gone, e.added, x.kind != .Gone), x.from)
+        }
+    }
     d.vim.buf.log.clear()
+}
+
+/// The first difference on a line, from the last commit.
+pub fn Doc.scar_on(d: Doc, line: u64) -> Option<u64> {
+    if d.scars.is_empty() { return .None }
+    let r = d.vim.buf.rope
+    let (start, end) = (r.line_start(line), r.line_end(line))
+    let (lo, hi) = (0u64, d.scars.len())
+    while lo < hi { let mid = (lo + hi) / 2; if d.scars[mid].to < start { lo = mid + 1 } else { hi = mid } }
+    if lo < d.scars.len() && d.scars[lo].from <= end { .Some(lo) } else { .None }
 }
 
 /// Hands the changes so far to the keeper.

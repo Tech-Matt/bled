@@ -1,0 +1,137 @@
+/// What the editor does with the differences from the last commit.
+namespace bled.app
+
+/// So long after the last change a new comparison starts. While you're typing, the old marks move along.
+priv const PAUSE_NS: u64 = 200_000_000
+
+/// Sends off the files whose text has changed. This runs after the frame.
+pub fn App.look_back(mut a: App) {
+    if !a.conf.git { for d in mut a.docs { d.scars.clear(); d.past_path.clear(); d.past_waits = false }; return }
+    for i in 0..a.docs.len() {
+        if a.docs[i].path.is_empty() || a.docs[i].vim.buf.rope.len() > bled.past.BIG { a.docs[i].scars.clear(); a.docs[i].past_waits = false; continue }
+        // Only what somebody can see. The others get their turn when they're shown.
+        let seen = false
+        for p in a.panes { if p.doc == i { seen = true; break } }
+        if !seen { continue }
+        let revision = a.docs[i].vim.buf.revision
+        let same = a.docs[i].past_path == a.docs[i].path
+        if a.docs[i].past_seen != revision { a.docs[i].past_seen = revision; a.docs[i].past_since = a.now }
+        if same && (a.docs[i].past_asked == revision || a.now < a.docs[i].past_since + PAUSE_NS) { continue }
+        let text = std.bytes.Bytes.with_capacity(a.docs[i].vim.buf.rope.len())
+        a.docs[i].vim.buf.rope.read(0, a.docs[i].vim.buf.rope.len(), mut text)
+        a.pasts.push(.Look { id: a.docs[i].id, path: a.docs[i].path.clone(), revision, text: move text })
+        a.docs[i].past_path = a.docs[i].path.clone()
+        a.docs[i].past_asked = revision
+        a.docs[i].past_waits = true
+    }
+    // Commits happen somewhere else, so somebody has to look now and then. It's a handful of file dates.
+    if a.focused && a.now >= a.past_check {
+        a.past_check = a.now + 1_000_000_000
+        let ids: Vec<u64> = []
+        for d in a.docs { if !d.past_path.is_empty() { ids.push(d.id) } }
+        if !ids.is_empty() { a.pasts.push(.Check { ids: move ids }) }
+    }
+}
+
+/// When the next comparison is due.
+fn App.past_due(a: App) -> Option<u64> {
+    let due: Option<u64> = .None
+    if !a.conf.git { return due }
+    for p in a.panes {
+        let d = a.docs[p.doc]
+        if d.past_path.is_empty() || d.past_path != d.path || d.past_asked == d.vim.buf.revision { continue }
+        due = sooner(due, .Some(d.past_since + PAUSE_NS))
+    }
+    due
+}
+
+/// How many milliseconds the window may sleep while an answer is on its way.
+pub fn App.past_pace(a: App) -> u64 { for d in a.docs { if d.past_waits { return 8 } }; 1000 }
+
+/// True if there's something new to draw.
+pub fn App.hear_past(mut a: App, move n: bled.past.News) -> bool {
+    for i in 0..a.docs.len() {
+        if a.docs[i].id != n.id { continue }
+        // The text has changed again, so another answer is coming. Until then the old marks are better.
+        if a.docs[i].past_asked != n.revision || a.docs[i].vim.buf.revision != n.revision { return false }
+        a.docs[i].past_waits = false
+        a.docs[i].in_git = n.known
+        let before = a.docs[i].scars.len()
+        a.docs[i].scars = move n.scars
+        return before + a.docs[i].scars.len() > 0
+    }
+    false
+}
+
+/// The difference where the cursor is. Lines that are gone count for the line above them and the one below.
+fn App.scar_here(a: App) -> Option<u64> {
+    let d = a.doc()
+    let r = a.docs[d].vim.buf.rope
+    let line = r.line_of(std.num.min(a.docs[d].vim.sels[a.docs[d].vim.main()].head, r.len()))
+    if a.docs[d].scar_on(line) is .Some(n) { return .Some(n) }
+    if line + 1 < r.line_count() { if a.docs[d].scar_on(line + 1) is .Some(n) { if a.docs[d].scars[n].kind == .Gone { return .Some(n) } } }
+    .None
+}
+
+/// Why there's nothing to show.
+priv fn App.no_scars(a: App) -> str {
+    if !a.conf.git { return "Git marks are off. The options have a switch for them" }
+    if a.docs[a.doc()].in_git { "Everything is as it was in the last commit" } else { "There's no commit with this file to compare it with" }
+}
+
+fn App.next_scar(mut a: App, back: bool) {
+    let d = a.doc()
+    let n = a.docs[d].scars.len()
+    if n == 0 { a.note = a.no_scars(); return }
+    let r = a.docs[d].vim.buf.rope
+    let line = r.line_of(std.num.min(a.docs[d].vim.sels[a.docs[d].vim.main()].head, r.len()))
+    // After the last one it goes on with the first.
+    let i = if back { n - 1 } else { 0 }
+    for k in 0..n {
+        let at = if back { n - 1 - k } else { k }
+        let there = a.docs[d].vim.buf.rope.line_of(a.docs[d].scars[at].from)
+        if (if back { there < line } else { there > line }) { i = at; break }
+    }
+    a.mark_place()
+    let to = a.docs[d].scars[i].from
+    a.docs[d].vim.jump(to)
+    a.panes[a.at].reveal(a.docs[d])
+    a.note = "Change ${i + 1} of $n. ${told(a.docs[d], i)}"
+}
+
+priv fn told(d: bled.doc.Doc, i: u64) -> str {
+    let r = d.vim.buf.rope
+    let s = d.scars[i]
+    let now = many(r.line_of(s.to) + 1 - r.line_of(s.from), "line")
+    let then = many(s.old.split("\n").len(), "line")
+    match s.kind { .New => "$now new", .Gone => "$then gone", .Changed => if now == then { "$now changed" } else { "$then became $now" } }
+}
+
+/// Shows what was here in the last commit, or puts it back. That's one step to undo, like anything you do yourself.
+fn App.at_scar(mut a: App, undo: bool) {
+    let d = a.doc()
+    let .Some(i) = a.scar_here() else {
+        a.note = if a.docs[d].scars.is_empty() { a.no_scars() } else { "Nothing has changed in this line" }
+        return
+    }
+    if !undo {
+        let lines: Vec<(str, u8)> = []
+        if a.docs[d].scars[i].kind != .New { wrap(mut lines, a.docs[d].scars[i].old, 5) }
+        if lines.len() > CARD_H { lines.truncate(CARD_H - 1); lines.push(("…", 3)) }
+        a.sense.card = Card { on: !lines.is_empty(), at: a.docs[d].vim.sels[a.docs[d].vim.main()].head, lines: move lines }
+        a.note = "${told(a.docs[d], i)}. Space u puts it back as it was"
+        return
+    }
+    // Since the last key the marks have only moved along, so they can be a little off, and then a line would go
+    // to the wrong place. The new ones are there in a fraction of a second.
+    if a.docs[d].past_asked != a.docs[d].vim.buf.revision || a.docs[d].past_waits { a.note = "Still comparing. Try again in a moment"; return }
+    let what = told(a.docs[d], i)
+    let cut = a.docs[d].scars[i].undo(a.docs[d].vim.buf.rope)
+    a.docs[d].vim.now = a.now
+    let at = cut.0
+    a.docs[d].vim.put_in([move cut])
+    a.docs[d].vim.jump(std.num.min(at, a.docs[d].vim.buf.rope.len()))
+    a.settle(d)
+    a.panes[a.at].reveal(a.docs[d])
+    a.note = "Put back: $what. u takes that back"
+}

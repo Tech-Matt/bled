@@ -28,6 +28,15 @@ pub fn changes(a: Rope, b: Rope) -> Vec<Cut> {
         if i < p.len || i < q.len { out.push(Cut { from, to, new_from, new_to }) }
         return out
     }
+    for h in between(x, y) { out.push(lines_cut(a, b, h)) }
+    out
+}
+
+/// The same in lines, for those who care about whole ones. Not for huge texts.
+pub fn hunks(a: Rope, b: Rope) -> Vec<Lined> { between(Hashed.of(a), Hashed.of(b)) }
+
+priv fn between(x: Hashed, y: Hashed) -> Vec<Lined> {
+    let out: Vec<Lined> = []
     let (n, m) = (x.lines.len(), y.lines.len())
     let head: u64 = 0
     while head < n && head < m && x.lines[head] == y.lines[head] { head += 1 }
@@ -39,7 +48,7 @@ pub fn changes(a: Rope, b: Rope) -> Vec<Cut> {
     let (i, j) = (head, head)
     for k in 0..(keep.len() + 1) {
         let (to_i, to_j) = if k < keep.len() { (head + keep[k].0, head + keep[k].1) } else { (n - tail, m - tail) }
-        if to_i > i || to_j > j { out.push(lines_cut(a, b, Lined { i, to_i, n, j, to_j, m })) }
+        if to_i > i || to_j > j { out.push(Lined { i, to_i, n, j, to_j, m }) }
         i = to_i + 1
         j = to_j + 1
     }
@@ -63,8 +72,9 @@ priv fn Hashed.of(r: Rope) -> Hashed {
     Hashed { all: move all, lines: move lines }
 }
 
+/// Lines `i..to_i` of `n` became lines `j..to_j` of `m`.
 @derive(Copy)
-priv struct Lined { i: u64, to_i: u64, n: u64, j: u64, to_j: u64, m: u64 }
+pub struct Lined { i: u64, to_i: u64, n: u64, j: u64, to_j: u64, m: u64 }
 
 /// Lines `i..to_i` become lines `j..to_j`. A newline has to come along on both sides, and which one
 /// depends on whether there's a line after them.

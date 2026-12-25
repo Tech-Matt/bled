@@ -37,6 +37,7 @@ pub struct Theme {
     black: u32 = 0x050304
     paper: u32 = 0xf7f2e8
     added: u32 = 0x7fd6c2
+    changed: u32 = 0xc08a4a
     removed: u32 = 0xff6b6b
     wordmark: u32 = 0xffffff
     /// Mistakes. Everything here is red, so those are light letters on a dark block. Warnings are amber.

@@ -47,6 +47,8 @@ pub struct Config {
     /// Language servers, and the list that opens while you type.
     help: bool = true
     suggest: bool = true
+    /// Marks next to the lines that aren't as they were in the last commit.
+    git: bool = true
     /// Servers of your own choice. One without a program is off.
     helpers: Vec<Language>
     /// The agent in the panel. Nothing means you haven't picked one.
@@ -119,6 +121,7 @@ pub fn parse(text: str) -> Config {
             "mcp" => { if e.value is .Table { entries: list } { for x in list { c.server(x) } } else { c.wrong("mcp", "a table") } }
             "code_help" => { if e.value is .Bool { v } { c.help = v } else { c.wrong("code_help", "true or false") } }
             "suggestions" => { if e.value is .Bool { v } { c.suggest = v } else { c.wrong("suggestions", "true or false") } }
+            "git_marks" => { if e.value is .Bool { v } { c.git = v } else { c.wrong("git_marks", "true or false") } }
             "languages" => { if e.value is .Table { entries: list } { for x in list { c.language(x) } } else { c.wrong("languages", "a table") } }
             "colors" => { if e.value is .Table { entries: list } { for x in list { c.color(x) } } else { c.wrong("colors", "a table") } }
             "keys" => {
@@ -236,6 +239,7 @@ priv fn Config.color(mut c: Config, e: toml.Entry) {
         "type" => { c.theme.kind = x }, "number" => { c.theme.number = x }, "comment" => { c.theme.comment = x }, "punctuation" => { c.theme.punct = x }
         "cursor" => { c.theme.cursor = x }, "ink" => { c.theme.ink = x }
         "error" => { c.theme.bad = x }, "error_text" => { c.theme.bad_text = x }, "warning" => { c.theme.odd = x }
+        "added" => { c.theme.added = x }, "changed" => { c.theme.changed = x }, "removed" => { c.theme.removed = x }
         _ => { if c.trouble.is_empty() { c.trouble = "config.toml: there's no colour called ${e.key}" } }
     }
 }
@@ -349,6 +353,9 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # Mistakes, explanations and suggestions while you type.
 # code_help = true
 # suggestions = true
+
+# Marks next to the lines that are different from the last commit.
+# git_marks = true
 
 # Who answers in the panel behind Space a: \"claude\", \"codex\", \"gemini\", \"opencode\", \"copilot\" or one of
 # your own from [agents] below.

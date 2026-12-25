@@ -89,6 +89,9 @@ pub struct App {
     warned: bool = false
     /// Something to say that isn't about the last key.
     note: str = ""
+    /// Questions for whoever compares files with the last commit, and when to ask for new commits again.
+    pasts: Vec<bled.past.Order>
+    past_check: u64 = 0
 
     /// How long the last event took to become a frame. Each frame shows the time of the one before,
     /// since its own isn't known until it's finished.
@@ -140,7 +143,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), sense: Sense.new(), chat_saves: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), sense: Sense.new(), chat_saves: [], pasts: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -706,6 +709,8 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
     a.focus(p)
     if y < a.panes[p].y { return false }
     a.point(x, y, false)
+    // The marks are thin, so a little beside them is fine too.
+    if x - a.panes[p].x < 10.0 && a.scar_here() is .Some(_) { a.at_scar(false); return false }
     true
 }
 
@@ -810,6 +815,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .Explain => a.question(.Hover), .Define => a.question(.Define), .Uses => a.question(.Uses), .Rename => a.start_rename()
         .Problems => a.show_issues(), .NextIssue => a.next_issue(false), .PrevIssue => a.next_issue(true)
         .Unsure => { if a.sense.unsure.is_empty() { a.note = "The last rename got everything" } else { a.show_places(.Places, a.sense.unsure.clone()) } }
+        .NextScar => a.next_scar(false), .PrevScar => a.next_scar(true), .ShowScar => a.at_scar(false), .UndoScar => a.at_scar(true)
         .Back => a.go_back(true), .Ahead => a.go_back(false), .Trust => a.trust(), .Restart => a.restart_help()
         .Grep => a.open_finder(.Grep, ""), .Palette => a.open_finder(.Commands, "")
         .Options => { a.options.on = true }
@@ -1002,7 +1008,7 @@ priv fn sooner(x: Option<u64>, y: Option<u64>) -> Option<u64> {
 
 /// When the next tick has something to do. None if nothing is going to change by itself.
 pub fn App.due(a: App) -> Option<u64> {
-    let soon = sooner(sooner(a.panes[a.at].aim_due, a.dry_due), sooner(a.drip.due, a.gore.due))
+    let soon = sooner(sooner(sooner(a.panes[a.at].aim_due, a.dry_due), sooner(a.drip.due, a.gore.due)), a.past_due())
     if a.held.is_empty() || a.held[0] == ' ' { soon } else { sooner(soon, .Some(a.held_at + PATIENT)) }
 }
 

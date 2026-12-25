@@ -1,0 +1,130 @@
+namespace bled.app
+
+/// The editor with the one who asks git right next to it.
+priv struct Bench { a: App, p: bled.past.Past, k: bled.keeper.Keepers, f: str, d: str }
+
+priv fn set(d: str, text: str) -> Bench needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } {
+    let f = "$d/a.txt"
+    bled.past_tests.put(f, text)
+    bled.past_tests.git(d, ["init", "-q", "-b", "main"])
+    bled.past_tests.git(d, ["add", "."])
+    bled.past_tests.git(d, ["commit", "-q", "-m", "x"])
+    let vars: Vec<str> = []
+    for v in std.sys.Env.vars() { vars.push("${v.0}=${v.1}") }
+    let a = App.new(.None, 1)
+    a.conf.help = false
+    a.w = 900.0
+    a.h = 626.0
+    a.focused = true
+    a.set_root(d)
+    a.arrange()
+    let _ = a.open(f)
+    Bench { a: move a, p: bled.past.Past.new(vars), k: bled.keeper.Keepers.new(1), f: move f, d: d.clone() }
+}
+
+/// A second goes by.
+priv fn wait(mut b: Bench) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    b.a.look_back()
+    b.a.now += 1_500_000_000
+    b.a.look_back()
+    for o in move std.mem.take(mut b.a.pasts) { for n in move b.p.take(move o) { let _ = b.a.hear_past(move n) } }
+    b.a.prepare()
+}
+priv fn type_in(mut b: Bench, s: str) needs { std.sys.Fs, std.os.Libc } {
+    for c in std.text.chars(s) { let k: u32 = c; b.a.key(k); b.a.prepare() }
+    for o in move b.a.orders() { if b.k.run(move o) is .Some(r) { b.a.done(move r) } }
+}
+priv fn marks(b: Bench) -> str {
+    let out = ""
+    let d = b.a.docs[0]
+    for i in 0..d.vim.buf.rope.line_count() { out.push(if d.scar_on(i) is .Some(n) { match d.scars[n].kind { .New => "+", .Changed => "~", .Gone => "-" } } else { "." }) }
+    out
+}
+priv fn body(b: Bench) -> str { let out = ""; let r = b.a.docs[0].vim.buf.rope; r.to_text(0, r.len(), mut out); out }
+
+test "marks follow what you do, and a commit takes them away" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let b = set(bled.home.real(tmp.path()) catch { _ => "" }, "one\ntwo\nthree\nfour\nfive\n")
+        wait(mut b)
+        assert marks(b) == "....." && b.a.past_due() is .None
+        type_in(mut b, "jx3Gonew\u{1b}")
+        assert b.a.past_due() is .Some(_)
+        wait(mut b)
+        assert marks(b) == ".~.+.."
+        // They move along at once, before anybody has compared anything.
+        type_in(mut b, "ggO\u{1b}")
+        assert marks(b) == "..~.+.."
+        wait(mut b)
+        assert marks(b) == "+.~.+.."
+        type_in(mut b, "Gdd")
+        wait(mut b)
+        assert marks(b) == "+.~.+-"
+        type_in(mut b, ":w\r")
+        bled.past_tests.git(b.d, ["commit", "-q", "-a", "-m", "y"])
+        wait(mut b)
+        assert marks(b) == "......"
+        type_in(mut b, "]c")
+        assert b.a.note == "Everything is as it was in the last commit"
+        // Without the option there's nothing, and nobody gets asked.
+        type_in(mut b, "x")
+        b.a.conf.git = false
+        wait(mut b)
+        assert marks(b) == "......" && b.a.pasts.is_empty() && b.a.past_due() is .None
+        std.test.TempDir.close_quiet(move tmp)
+    }
+}
+
+test "going from change to change, looking at the old lines and putting them back" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let was = "one\ntwo\nthree\nfour\nfive\nsix"
+        let b = set(bled.home.real(tmp.path()) catch { _ => "" }, "$was\n")
+        wait(mut b)
+        type_in(mut b, "ccONE\u{1b}jjddGonew\u{1b}")
+        wait(mut b)
+        assert body(b) == "ONE\ntwo\nfour\nfive\nsix\nnew" && marks(b) == "~.-..+"
+        type_in(mut b, "gg]c")
+        assert b.a.note == "Change 2 of 3. 1 line gone"
+        type_in(mut b, " g")
+        assert b.a.sense.card.on && b.a.sense.card.lines[0] == ("three", 5)
+        // The line above the gap is as good as the one below.
+        type_in(mut b, "k u")
+        assert body(b) == "ONE\ntwo\nthree\nfour\nfive\nsix\nnew" && b.a.note == "Put back: 1 line gone. u takes that back"
+        // Right after that the marks are old news, so it doesn't risk another one.
+        type_in(mut b, " u")
+        assert b.a.note.starts_with("Still comparing")
+        wait(mut b)
+        type_in(mut b, "]c")
+        assert b.a.note == "Change 2 of 2. 1 line new"
+        type_in(mut b, " u")
+        wait(mut b)
+        type_in(mut b, "]c")
+        assert b.a.note == "Change 1 of 1. 1 line changed"
+        type_in(mut b, " u")
+        assert body(b) == was
+        wait(mut b)
+        assert marks(b) == "......"
+        type_in(mut b, " u")
+        assert b.a.note == "Everything is as it was in the last commit"
+        type_in(mut b, "uuu")
+        assert body(b) == "ONE\ntwo\nfour\nfive\nsix\nnew"
+        std.test.TempDir.close_quiet(move tmp)
+    }
+}
+
+test "a click on a mark shows what was there" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let b = set(bled.home.real(tmp.path()) catch { _ => "" }, "one\ntwo\n")
+        type_in(mut b, "jcctoo\u{1b}gg")
+        wait(mut b)
+        let y = b.a.panes[0].y + b.a.line_h * 1.5
+        let _ = b.a.press(b.a.panes[0].x + 2.0, y)
+        assert b.a.sense.card.on && b.a.sense.card.lines[0].0 == "two"
+        // On a line without a mark it's an ordinary click.
+        let _ = b.a.press(b.a.panes[0].x + 2.0, b.a.panes[0].y + 3.0)
+        assert !b.a.sense.card.on
+        std.test.TempDir.close_quiet(move tmp)
+    }
+}

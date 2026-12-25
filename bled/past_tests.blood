@@ -1,0 +1,110 @@
+/// The marks for what's different from the last commit.
+namespace bled.past_tests
+
+priv fn rope(s: str) -> bled.text.Rope { bled.text.Rope.from_bytes(std.bytes.of_str(s).view_of()) }
+priv fn all(r: bled.text.Rope) -> str { let out = ""; r.to_text(0, r.len(), mut out); out }
+
+priv fn told(then: str, now: str) -> str {
+    let r = rope(now)
+    let out = ""
+    for s in bled.past.scars(rope(then), r) {
+        out.push("${match s.kind { .New => "+", .Changed => "~", .Gone => "-" }}${r.line_of(s.from) + 1}")
+        if r.line_of(s.to) != r.line_of(s.from) { out.push("..${r.line_of(s.to) + 1}") }
+        out.push("(${s.old.replace("\n", "|")}) ")
+    }
+    out
+}
+
+test "every kind of difference has its own mark" {
+    assert told("a\nb\nc", "a\nb\nc") == ""
+    assert told("a\nb\nc", "a\nX\nc") == "~2(b) "
+    assert told("a\nb\nc", "a\nX\nY\nb\nc") == "+2..3() "
+    assert told("a\nb\nc\nd", "a\nd") == "-2(b|c) "
+    assert told("a\nb\nc", "a") == "-1(b|c) "
+    assert told("a\nb", "a\nb\nc") == "+3() "
+    assert told("a\nb", "z\na\nQ\nR") == "+1() ~3..4(b) "
+}
+
+test "taking back one change after the other ends at the commit" {
+    let n: u64 = 11
+    let next = 0u64
+    for _round in 0..400u64 {
+        // Few different lines, many of them empty, so that all the odd cases at the ends come up.
+        let make: [str; 2] = ["", ""]
+        for k in 0..2u64 {
+            n = (n * 1_103_515_245 + 12345) % 2_147_483_648
+            let lines = (n >> 8) % 7
+            for i in 0..lines { n = (n * 1_103_515_245 + 12345) % 2_147_483_648; if i > 0 { make[k].push("\n") }; make[k].push(["", "a", "b", "", "c"][(n >> 9) % 5]) }
+        }
+        let (then, now) = (rope(make[0]), rope(make[1]))
+        for _step in 0..20u64 {
+            let s = bled.past.scars(then, now)
+            if s.is_empty() { break }
+            next = (next + 1) % 7
+            let u = s[next % s.len()].undo(now)
+            now.delete(u.0, u.1)
+            now.insert(u.0, std.bytes.of_str(u.2).view_of())
+            // One less each time, and never a new one.
+            assert bled.past.scars(then, now).len() < s.len()
+        }
+        assert all(now) == all(then)
+    }
+}
+
+fn git(dir: str, args: [str]) needs { std.sys.Process, std.test.Asserts } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-c", "user.name=x", "-c", "user.email=x@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.cwd = dir.clone()
+    let child = std.sys.spawn_io(cmd, bled.agent.options()) catch { _ => { assert false; return } }
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    loop { let n = child.read_stdout_within(mut out, 5_000_000_000) catch { _ => 0 }; if n == 0 { break } }
+    let _ = child.wait_within(5_000_000_000) catch { _ => .None }
+    child.abort()
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch { _ => () } }
+priv fn look(mut p: bled.past.Past, path: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.bytes.of_str(text).view_of())
+    let out = p.take(.Look { id: 1, path: path.clone(), revision: 5, text: move b })
+    if out.len() != 1 || out[0].revision != 5 { return "?" }
+    if out[0].known { "${out[0].scars.len()}" } else { "unknown" }
+}
+
+test "it knows about commits, and who has none" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let d = bled.home.real(tmp.path()) catch { _ => "" }
+        let vars: Vec<str> = []
+        for v in std.sys.Env.vars() { vars.push("${v.0}=${v.1}") }
+        // Left behind by some hook. It mustn't send us to the wrong repository.
+        vars.push("GIT_DIR=/nowhere")
+        let p = bled.past.Past.new(vars)
+        std.sys.Fs.make_dir_all("$d/sub dir") catch { _ => () }
+        let f = "$d/sub dir/a $$x;'é.txt"
+        put(f, "one\r\ntwo\r\n")
+        assert look(mut p, f, "one\ntwo") == "unknown"
+        git(d, ["init", "-q", "-b", "main"])
+        assert look(mut p, f, "one\ntwo") == "unknown"
+        git(d, ["add", "."])
+        git(d, ["commit", "-q", "-m", "x"])
+        // The line endings on the disk aren't a difference.
+        assert look(mut p, f, "one\ntwo") == "0"
+        assert look(mut p, f, "one\n2") == "1"
+        assert p.take(.Check { ids: [1] }).is_empty()
+        put(f, "one\n2\n")
+        git(d, ["commit", "-q", "-a", "-m", "y"])
+        let after = p.take(.Check { ids: [1] })
+        assert after.len() == 1 && after[0].known && after[0].scars.is_empty()
+        // Another branch in a folder of its own.
+        git(d, ["worktree", "add", "-q", "$d/other", "HEAD~1"])
+        assert look(mut p, "$d/other/sub dir/a $$x;'é.txt", "one\n2") == "1"
+        put("$d/new.txt", "x")
+        assert look(mut p, "$d/new.txt", "x") == "unknown"
+        // Closed, so it's forgotten.
+        assert p.take(.Check { ids: [] }).is_empty() && p.pages.is_empty()
+        std.test.TempDir.close_quiet(move tmp)
+    }
+}

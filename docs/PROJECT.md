@@ -83,6 +83,21 @@ reads the folder again, and `q` or Escape goes back to the text.
 One tab is one file here, not a layout of windows like in Vim. All panes share the same tabs. Two panes can
 show the same file: they share the text and undo, and each has its own cursor and place.
 
+## What's different from the last commit
+
+Next to the line numbers there's a strip of colour for every line that isn't as it was in the last git commit:
+teal for new lines, gold for changed ones, and a short red dash where lines are gone. What you're typing is still
+red there, and dries into the colour of its mark.
+
+| Key | |
+|---|---|
+| `]c` `[c` | next and previous change |
+| `Space g` | shows what was there before. So does a click on the mark |
+| `Space u` | puts that back. `u` takes it back again |
+
+After a commit the marks go away by themselves. Bled needs the `git` program for this, and files over 2 MB don't
+get marks. A file that was never committed doesn't have any either.
+
 ## When something else changes a file
 
 Bled looks at the open files once a second. A file without unsaved changes is loaded again, the parts that
@@ -109,6 +124,7 @@ animation = true   # the start screen
 
 code_help = true   # see CODE.md
 suggestions = true # while you type
+git_marks = true
 
 [colors]
 keyword = "#ff4d4d"
@@ -129,7 +145,8 @@ keyword = "#ff4d4d"
 - `jk` shows the j at once and takes it back when the k comes within 0.3 s. That only works for letters.
 - Colours: `background text keyword type string function number comment punctuation cursor line selection
   edge bar bar_insert bar_visual bar_text match match_now aim aim_text fresh line_number line_number_now
-  error error_text warning`.
+  error error_text warning
+  added changed removed`.
 
 ## Not there yet
 

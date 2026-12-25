@@ -48,6 +48,7 @@ pub fn all() -> Vec<Command> {
     keys(mut out, g, "Find in this file", "/", "/"); line(mut out)
     keys(mut out, g, "Replace in this file", ":%s/", ":%s/")
     act(mut out, g, "Rename everywhere", "Space r", .Rename); line(mut out)
+    act(mut out, g, "Put back what was committed here", "Space u", .UndoScar)
     either(mut out, g, "Indent", ">>", ">", ">>"); line(mut out)
     either(mut out, g, "Outdent", "<<", "<", "<<")
     g = .Select
@@ -87,8 +88,11 @@ pub fn all() -> Vec<Command> {
     keys(mut out, g, "Top of the file", "gg", "gg")
     keys(mut out, g, "End of the file", "G", "G")
     keys(mut out, g, "Matching bracket", "%", "%")
-    keys(mut out, g, "Next change", "]w", "]w"); line(mut out)
-    keys(mut out, g, "Previous change", "[w", "[w")
+    act(mut out, g, "Next change since the commit", "]c", .NextScar); line(mut out)
+    act(mut out, g, "Previous change", "[c", .PrevScar)
+    act(mut out, g, "What it was before", "Space g", .ShowScar)
+    keys(mut out, g, "Next fresh blood", "]w", "]w"); line(mut out)
+    keys(mut out, g, "Previous fresh blood", "[w", "[w")
     g = .Modes
     keys(mut out, g, "Hunt: edit every match at once", "Space h", " h")
     keys(mut out, g, "Vein: move by blocks of code", "Space v", " v")

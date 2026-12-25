@@ -26,6 +26,7 @@ pub enum Act {
     NewFile, Save, SplitRight, SplitDown, Grep, Palette, Options, Tour
     Bigger, Smaller, NormalSize, Toolbar, Blood, Agent
     Explain, Define, Uses, Rename, Problems, NextIssue, PrevIssue, Unsure, Back, Ahead, Trust, Restart
+    NextScar, PrevScar, ShowScar, UndoScar
 }
 
 priv struct Lines { from: u64, to: u64, given: bool }

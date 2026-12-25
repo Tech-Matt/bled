@@ -366,7 +366,7 @@ priv fn explain(mut v: ui.View<u8>, a: bled.app.App) {
     let t = a.theme
     for i in 0..a.sense.card.lines.len() {
         let l = a.sense.card.lines[i]
-        put(mut v, a, a.cell_w * 1.5, 4.0 + i.to_f32() * a.line_h, l.0, match l.1 { 1 => t.bad_text, 2 => t.odd, 3 => t.comment, 4 => t.function, _ => t.text })
+        put(mut v, a, a.cell_w * 1.5, 4.0 + i.to_f32() * a.line_h, l.0, match l.1 { 1 => t.bad_text, 2 => t.odd, 3 => t.comment, 4 => t.function, 5 => t.removed, _ => t.text })
     }
 }
 
@@ -420,7 +420,16 @@ priv fn gutter(mut v: ui.View<u8>, a: bled.app.App, at: u64) {
         let y = y_of(p, i)
         if i == now { rect(mut v, 0.0, y, wide, a.line_h, a.theme.line) }
         let fresh = p.freshness(d, i)
-        if fresh < bled.wound.DRY.len { rect(mut v, 0.0, y, 3.0, a.line_h, a.theme.wetted(a.theme.bg, fresh)) }
+        let wet = fresh < bled.wound.DRY.len
+        if a.conf.git && d.scar_on(i) is .Some(n) {
+            // Fresh blood dries into the colour of the mark, so one strip is enough for both.
+            let kind = d.scars[n].kind
+            let hex = match kind { .New => a.theme.added, .Changed => a.theme.changed, .Gone => a.theme.removed }
+            if kind == .Gone {
+                if wet { rect(mut v, 0.0, y, 3.0, a.line_h, a.theme.wetted(a.theme.bg, fresh)) }
+                rect(mut v, 0.0, if d.scars[n].below { y + a.line_h - 2.0 } else { y - 1.0 }, a.cell_w * 1.2, 3.0, hex)
+            } else { rect(mut v, 0.0, y, 3.0, a.line_h, if wet { a.theme.wetted(hex, fresh) } else { hex }) }
+        } else if wet { rect(mut v, 0.0, y, 3.0, a.line_h, a.theme.wetted(a.theme.bg, fresh)) }
         number.clear()
         if a.conf.numbers == .Off {
             let wrong = p.rows[i - p.first].issue

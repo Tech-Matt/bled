@@ -235,7 +235,7 @@ priv const HOLD_NS: u64 = 200_000_000
 /// In a test script, this one isn't typed. It waits for a second, so a server has time to answer.
 priv const PAUSE: u32 = '¤'
 
-priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, wishes: std.sync.Channel<bled.agent.Order>, words: std.sync.Channel<bled.agent.News>, l0: std.sync.Channel<bled.seer.Order>, l1: std.sync.Channel<bled.seer.Order>, l2: std.sync.Channel<bled.seer.Order>, l3: std.sync.Channel<bled.seer.Order>, sights: std.sync.Channel<bled.seer.Sight>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, wishes: std.sync.Channel<bled.agent.Order>, words: std.sync.Channel<bled.agent.News>, l0: std.sync.Channel<bled.seer.Order>, l1: std.sync.Channel<bled.seer.Order>, l2: std.sync.Channel<bled.seer.Order>, l3: std.sync.Channel<bled.seer.Order>, sights: std.sync.Channel<bled.seer.Sight>, looks: std.sync.Channel<bled.past.Order>, scars: std.sync.Channel<bled.past.News>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let evs: [ui.engine.HostEvent; 64] = [none; 64]
     let dirty = true
@@ -265,7 +265,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
             let now = std.sys.Clock.now()
             wait = std.num.min(wait, if t > now { (t - now + 999_999) / 1_000_000 } else { 0 })
         }
-        wait = std.num.min(wait, a.sense.pace(a.now))
+        wait = std.num.min(wait, std.num.min(a.sense.pace(a.now), a.past_pace()))
         let n = win.sh.poll(if next < typed.len() { 10 } else { wait }, mut evs)
         a.now = std.sys.Clock.now()
         let since: u64 = 0
@@ -282,6 +282,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if a.held.len() > 0 { let n = a.held.len(); pump(mut win, mut a); if a.held.len() != n { dirty = true } }
         while news.try_recv() is .Ok(n) { if a.hear(move n) { dirty = true } }
         while sights.try_recv() is .Ok(s) { if a.hear_sight(move s) { dirty = true } }
+        while scars.try_recv() is .Ok(s) { if a.hear_past(move s) { dirty = true } }
         while words.try_recv() is .Ok(w) { if a.hear_agent(move w) { dirty = true } }
         if !a.clip.is_empty() { a.note = if win.sh.clipboard_write(std.mem.replace(mut a.clip, "")) { "Copied" } else { "The clipboard didn't take that" }; dirty = true }
         while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
@@ -303,6 +304,8 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if a.focused { a.look_around() }
         for o in move std.mem.take(mut a.chat.orders) { let _ = wishes.send(move o) }
         for q in move std.mem.take(mut a.asks) { let _ = asks.send(move q) }
+        a.look_back()
+        for o in move std.mem.take(mut a.pasts) { let _ = looks.send(move o) }
         a.tell()
         for o in move std.mem.take(mut a.sense.orders) {
             match o.0 { 0 => { let _ = l0.send(move o.1) }, 1 => { let _ = l1.send(move o.1) }, 2 => { let _ = l2.send(move o.1) }, _ => { let _ = l3.send(move o.1) } }
@@ -408,6 +411,8 @@ pub fn main() -> u8 {
             let words: std.sync.Channel<bled.agent.News> = std.sync.Channel.unbounded()
             let vars = std.sys.Env.vars()
             let sights: std.sync.Channel<bled.seer.Sight> = std.sync.Channel.unbounded()
+            let looks: std.sync.Channel<bled.past.Order> = std.sync.Channel.unbounded()
+            let scars: std.sync.Channel<bled.past.News> = std.sync.Channel.unbounded()
             let l0: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
             let l1: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
             let l2: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
@@ -426,7 +431,8 @@ pub fn main() -> u8 {
                 let s1 = fork { bled.seer.work(l1, sights, env) }
                 let s2 = fork { bled.seer.work(l2, sights, env) }
                 let clerk = fork { bled.clerk.work(l3, sights, env) }
-                run(mut win, mut a, jobs, done, asks, news, wishes, words, l0, l1, l2, l3, sights, if drive { args[1].clone() } else { "" })
+                let past = fork { bled.past.work(looks, scars, env) }
+                run(mut win, mut a, jobs, done, asks, news, wishes, words, l0, l1, l2, l3, sights, looks, scars, if drive { args[1].clone() } else { "" })
                 // Closing lets the keeper finish what's still in line, and then it stops.
                 std.sync.Channel.close(jobs)
                 std.tasks.Task.join_ok(move keeper)
@@ -436,10 +442,12 @@ pub fn main() -> u8 {
                 std.sync.Channel.close(l1)
                 std.sync.Channel.close(l2)
                 std.sync.Channel.close(l3)
+                std.sync.Channel.close(looks)
                 std.tasks.Task.join_ok(move s0)
                 std.tasks.Task.join_ok(move s1)
                 std.tasks.Task.join_ok(move s2)
                 std.tasks.Task.join_ok(move clerk)
+                std.tasks.Task.join_ok(move past)
                 std.tasks.Task.join_ok(move agent)
                 std.tasks.Task.join_ok(move scout)
             }
@@ -451,6 +459,8 @@ pub fn main() -> u8 {
             std.sync.Channel.release(move wishes)
             std.sync.Channel.release(move words)
             std.sync.Channel.release(move sights)
+            std.sync.Channel.release(move looks)
+            std.sync.Channel.release(move scars)
             std.sync.Channel.release(move l0)
             std.sync.Channel.release(move l1)
             std.sync.Channel.release(move l2)
