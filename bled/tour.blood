@@ -1,0 +1,222 @@
+/// The tour: a card in the corner that asks for one thing at a time and notices when you've done it. It
+/// runs in a practice file of its own, so nothing you try can break anything.
+namespace bled.app
+
+pub struct Tour {
+    on: bool = false
+    /// Only asking whether you want it, which it does the first time Bled starts.
+    offer: bool = false
+    step: u64 = 0
+    /// The practice file. Other files start counting at 0, so there has to be a way to have none.
+    doc: Option<u64> = .None
+    /// What things were like when this step began, to see that something happened.
+    rev: u64 = 0
+    panes: u64 = 0
+    tree: bool = false
+    anchor: u64 = 0
+    head: u64 = 0
+    /// The box this step is about was open.
+    seen: bool = false
+}
+
+pub struct Step { title: str, text: [str; 3], goal: str }
+
+priv const PRACTICE: str = "// Practice here. Nothing in this file is kept.
+
+fn main() {
+    let heart = Heart::new();
+    // This is line 5.
+    while heart.beats() {
+        let drop = heart.pump();
+        if drop.is_red() {
+            println!(\"still {}\", heart);
+        }
+    }
+}
+"
+
+pub const STEPS: [Step; 19] = [
+    Step { title: "Moving", text: ["h j k l go left, down, up and right, as in Vim.", "The arrows and the mouse work too.", ""], goal: "Go to line 5" }
+    Step { title: "Writing", text: ["You're in normal mode, where keys are commands.", "i starts writing.", ""], goal: "Press i and write a word" }
+    Step { title: "Fresh blood", text: ["What you just wrote is red until it dries.", "The bar below is brighter while you write.", "Escape goes back to normal mode."], goal: "Press Escape" }
+    Step { title: "Undo", text: ["u takes back the last change, Ctrl-R brings it", "back again.", ""], goal: "Press u" }
+    Step { title: "Aim", text: ["d deletes, but first it wants to know how far.", "Stop for a moment, and it shows you where it", "can go."], goal: "Press d and wait" }
+    Step { title: "Aim", text: ["Every letter is the key that goes there.", "c (change) and y (copy) work the same way.", ""], goal: "Press one of them, or Escape" }
+    Step { title: "Hunt", text: ["The cursor is on heart, and that word is in here", "several times. A hunt edits them together.", ""], goal: "Press Space, then h" }
+    Step { title: "Hunt", text: ["n takes a match and x skips it.", "a takes all that are left.", ""], goal: "Press a" }
+    Step { title: "Hunt", text: ["The next command ends the hunt and runs on every", "match, and so does everything after it.", ""], goal: "Press c i w, write a word, then Escape" }
+    Step { title: "Vein", text: ["This one moves through blocks of code instead of", "letters.", ""], goal: "Press Space, then v" }
+    Step { title: "Vein", text: ["k goes out to the block around it, j back in,", "h and l to the ones beside it. Then d, y, c or >", "work on the whole block."], goal: "Press k" }
+    Step { title: "Finding a file", text: ["A few letters of its name are enough.", "", ""], goal: "Press Space, then f" }
+    Step { title: "Finding a file", text: ["Type something and the list gets shorter.", "Enter opens a file, Ctrl-V opens it beside", "this one."], goal: "Press Escape to close it" }
+    Step { title: "Finding text", text: ["This looks through every file of the project", "while you type.", ""], goal: "Press Space, then /, then Escape" }
+    Step { title: "The folder", text: ["The tree shows the project on the left. j, k and", "Enter work in there, and so does the mouse.", ""], goal: "Press Space, then e" }
+    Step { title: "Panes", text: ["Look at two places at once.", "", ""], goal: "Press Ctrl-W, then v" }
+    Step { title: "Panes", text: ["Ctrl-W and then h or l goes to the one on that", "side.", ""], goal: "Press Ctrl-W, then c to close one" }
+    Step { title: "Everything else", text: ["The menus and this list have every command, with", "its key next to it.", ""], goal: "Press Ctrl-Shift-P, then Escape" }
+    Step { title: "That's it", text: ["Space , has the options, and Space ? brings this", "tour back. docs/MODES.md has the details.", ""], goal: "Press Enter to start" }
+]
+
+/// The steps that Back goes to. The others only make sense right after the one before.
+priv const STARTS: [u64; 11] = [0, 1, 3, 4, 6, 9, 11, 13, 14, 15, 17]
+
+/// Asks whether you'd like the tour. Only the first time, which a small file remembers.
+pub fn App.greet(mut a: App) needs { std.sys.Fs } {
+    let .Some(dir) = a.state.clone() else { return }
+    let mark = "$dir/greeted"
+    if std.sys.Fs.exists(mark) catch { _ => true } { return }
+    // If this can't be written it asks again next time, which is no disaster.
+    std.sys.Fs.make_dir_all(dir) catch { _ => { return } }
+    std.sys.Fs.write_atomic(mark, std.bytes.of_str("").view_of()) catch { _ => { return } }
+    a.tour = Tour { on: true, offer: true }
+}
+
+fn App.start_tour(mut a: App) {
+    if a.tour.on && !a.tour.offer { a.end_tour() }
+    let blank = a.docs[a.doc()].is_blank()
+    let i = if blank { a.doc() } else { a.add_doc() }
+    let r = bled.text.Rope.from_bytes(PRACTICE)
+    let cuts = bled.text.changes(a.docs[i].vim.buf.rope, r)
+    a.docs[i].vim.absorb(r, cuts.view_of())
+    a.docs[i].vim.wounds.clear()
+    a.docs[i].file = "practice.rs"
+    a.put(a.at, i)
+    a.settle(i)
+    for p in mut a.panes { if p.doc == i { p.syn = bled.syn.Highlighter.new("practice.rs"); p.top = 0.0; p.left = 0 } }
+    a.docs[i].vim.spaces = true
+    a.docs[i].vim.shift = 4
+    a.tour = Tour { on: true, doc: .Some(a.docs[i].id) }
+    a.enter_step(0)
+}
+
+/// Puts the practice file away again. Everything else stays how you left it.
+fn App.end_tour(mut a: App) {
+    let .Some(id) = a.tour.doc else { a.tour = Tour {}; return }
+    a.tour = Tour {}
+    for i in 0..a.docs.len() {
+        if a.docs[i].id != id { continue }
+        // Without it there may be nothing left, and closing the last file would close Bled.
+        if a.docs.len() == 1 { let n = a.add_doc(); for p in 0..a.panes.len() { a.put(p, n) } }
+        a.close_doc(i, true)
+        break
+    }
+    a.note = "Space ? brings the tour back"
+}
+
+fn App.practice(a: App) -> Option<u64> {
+    let .Some(id) = a.tour.doc else { return .None }
+    for i in 0..a.docs.len() { if a.docs[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn App.enter_step(mut a: App, n: u64) {
+    if n >= STEPS.len { a.end_tour(); return }
+    a.tour.step = n
+    a.tour.seen = false
+    if n <= 10 {
+        // These are about the practice file, so without it there's nothing to show.
+        let .Some(i) = a.practice() else { a.end_tour(); return }
+        a.tree.has_keys = false
+        if a.doc() != i { a.put(a.at, i) }
+        let d = a.doc()
+        // These need the cursor in the right place, wherever you've been in between.
+        let word = match n { 0 => "// Practice", 6 => "heart", 9 => "println", _ => "" }
+        if word != "" {
+            let text = ""
+            a.docs[d].vim.buf.rope.to_text(0, a.docs[d].vim.buf.rope.len(), mut text)
+            a.docs[d].vim.rest()
+            a.docs[d].vim.jump(text.find(word) ?? 0)
+            a.settle(d)
+            a.panes[a.at].reveal(a.docs[d])
+        }
+    }
+    let d = a.doc()
+    a.tour.rev = a.docs[d].vim.buf.revision
+    a.tour.panes = a.panes.len()
+    a.tour.tree = a.tree.on
+    a.tour.anchor = a.docs[d].vim.sels[0].anchor
+    a.tour.head = a.docs[d].vim.sels[0].head
+}
+
+/// Looks whether this step is done. It runs before every frame, so it also notices what the mouse did.
+fn App.follow_tour(mut a: App) {
+    // Nothing in the practice file is worth a warning when you leave.
+    if a.practice() is .Some(i) {
+        // Saved under a name it's a real file, and from then on its changes matter like any other's.
+        if a.docs[i].path.is_empty() { a.docs[i].vim.buf.saved = a.docs[i].vim.buf.now } else { a.tour.doc = .None }
+    }
+    if !a.tour.on || a.tour.offer { return }
+    let d = a.doc()
+    let calm = a.docs[d].vim.mode == .Normal && a.docs[d].vim.keys.is_empty()
+    let changed = a.docs[d].vim.buf.revision != a.tour.rev
+    let s = a.docs[d].vim.sels[0]
+    let box: Option<bled.finder.Kind> = if a.finder.on { .Some(a.finder.kind) } else { .None }
+    let hunting = a.docs[d].vim.hunt.on
+    // Left in the middle, so it starts again from the key that begins it.
+    if a.tour.step == 7 && !hunting && a.docs[d].vim.sels.len() == 1 { a.enter_step(6); return }
+    if a.tour.step == 10 && !a.docs[d].vim.vein { a.enter_step(9); return }
+    let done = match a.tour.step {
+        0 => a.docs[d].vim.buf.rope.line_of(s.head) == 4
+        1 => changed
+        2 => calm, 3 => changed && calm
+        4 => !a.panes[a.at].aims.is_empty(), 5 => calm
+        6 => hunting, 7 => if hunting { a.docs[d].vim.hunt.count(.Taken) > 1 && a.docs[d].vim.hunt.count(.Free) == 0 } else { a.docs[d].vim.sels.len() > 1 }
+        8 => changed && calm
+        9 => a.docs[d].vim.vein, 10 => a.docs[d].vim.vein && (s.anchor != a.tour.anchor || s.head != a.tour.head)
+        11 => box == .Some(bled.finder.Kind.Files), 12 => box is .None
+        13 => a.was_open(box, .Grep), 14 => a.tree.on != a.tour.tree
+        15 => a.panes.len() > a.tour.panes, 16 => a.panes.len() < a.tour.panes
+        17 => a.was_open(box, .Commands), _ => false
+    }
+    if done { a.enter_step(a.tour.step + 1) }
+}
+
+/// This box was open, and now it's closed again.
+priv fn App.was_open(mut a: App, box: Option<bled.finder.Kind>, want: bled.finder.Kind) -> bool {
+    if box == .Some(want) { a.tour.seen = true }
+    a.tour.seen && box is .None
+}
+
+/// The keys the card takes for itself. False if this one is meant for the editor.
+fn App.tour_key(mut a: App, k: u32) -> bool {
+    if a.tour.offer {
+        // Somebody who starts typing right away has other plans.
+        if k == bled.vim.ENTER { a.start_tour(); return true }
+        a.end_tour()
+        return k == bled.vim.ESC
+    }
+    if a.tour.step + 1 == STEPS.len && k == bled.vim.ENTER && !a.is_covered() { a.end_tour(); return true }
+    false
+}
+
+/// Alt with a letter: next, back, or enough of it.
+pub fn App.alt(mut a: App, c: u32) -> bool {
+    if !a.tour.on || a.tour.offer { return false }
+    match c { 'n' => a.card(2), 'b' => a.card(1), 'x' => a.card(0), _ => { return false } }
+    true
+}
+
+/// The buttons on the card, from left to right.
+fn App.card(mut a: App, n: u64) {
+    if a.tour.offer { if n == 2 { a.start_tour() } else { a.end_tour() }; return }
+    match n {
+        0 => a.end_tour(), 2 => a.enter_step(a.tour.step + 1)
+        _ => { let to: u64 = 0; for s in STARTS { if s < a.tour.step { to = s } }; a.enter_step(to) }
+    }
+}
+
+pub fn App.card_box(a: App) -> Area {
+    let (w, h) = (52.0 * a.cell_w, a.line_h * 6.0 + 48.0)
+    // The question goes where the start screen has its list, which makes way for it.
+    if a.tour.offer && a.is_empty() {
+        let s = a.stage()
+        return Area { x: s.x + std.num.max((s.w - w) / 2.0, 0.0), y: s.y + s.h * 0.56, w, h }
+    }
+    Area { x: std.num.max(a.w - w - 18.0, 0.0), y: std.num.max(a.h - BAR_H - h - 18.0, 0.0), w, h }
+}
+
+pub fn App.card_button(a: App, n: u64) -> Area {
+    let b = a.card_box()
+    let w = 15.0 * a.cell_w
+    Area { x: b.x + b.w - (3 - n).to_f32() * (w + 6.0) - 6.0, y: b.y + b.h - a.line_h - 14.0, w, h: a.line_h + 6.0 }
+}

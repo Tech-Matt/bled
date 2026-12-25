@@ -1,10 +1,10 @@
 namespace bled.paint
 
-priv fn rect(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hex: u32) {
+fn rect(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hex: u32) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: bled.theme.ink(hex) })
 }
 
-priv fn put(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, hex: u32) {
+fn put(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, hex: u32) {
     // Twice the room it needs: ui shortens text that doesn't fit, and a fallback glyph can be wide.
     let w = (s.len().to_f32() + 1.0) * a.cell_w * 2.0
     let font = ui.Font { face: a.face, size_pt: a.size_pt, explicit_face: true }
@@ -26,7 +26,7 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
     // node of its own, and the code has to be clipped where the bar begins. The line numbers get one
     // too, or a line that's scrolled sideways would run through them.
     v.zstack_box(ui.Box { h: .Fill, style: line }) { mut v =>
-        if a.is_empty() { place(mut v, 0, Spot { x: 0.0, y: 0.0, w: a.w, h: a.h - bled.app.BAR_H }, ground, { mut v => welcome(mut v, a) }) }
+        if a.is_empty() { let s = a.stage(); place(mut v, 0, Spot { x: s.x, y: s.y, w: s.w, h: s.h }, ground, { mut v => welcome(mut v, a, s) }) }
         else {
             for i in 0..a.panes.len() {
                 let p = a.panes[i]
@@ -35,22 +35,156 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
                 let g = p.gutter_w(a.docs[p.doc])
                 place(mut v, 300 + i, Spot { x: p.x + g, y: p.y, w: std.num.max(p.w - g, 0.0), h: p.h }, ground, { mut v => for k in p.first..p.last { row(mut v, a, p, a.docs[p.doc], k) } })
             }
-            if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: 0.0, w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
+            if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: a.menu_h(), w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
         }
-        if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.tabs_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.tabs_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
+        if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.top_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
+        if a.menu_h() > 0.0 { place(mut v, 6, Spot { x: 0.0, y: 0.0, w: a.w, h: a.menu_h() - 1.0 }, ground, { mut v => menus(mut v, a) }) }
+        if a.options.on {
+            let b = a.options_box()
+            place(mut v, 7, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+            place(mut v, 8, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => options(mut v, a, b.w) })
+        }
+        if a.menu is .Some(g) {
+            let b = a.menu_box(g)
+            place(mut v, 9, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+            place(mut v, 10, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => menu(mut v, a, g, b.w) })
+        }
         if a.finder.on {
             let b = a.finder_box()
             place(mut v, 4, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
             place(mut v, 5, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => finder(mut v, a, b.w) })
         }
+        if a.tour.on {
+            let b = a.card_box()
+            place(mut v, 11, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+            place(mut v, 12, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => card(mut v, a, b) })
+        }
+    }
+}
+
+/// The names of the menus, what's open, and the buttons.
+priv fn menus(mut v: ui.View<u8>, a: bled.app.App) {
+    let t = a.theme
+    let y = (bled.app.MENU_H - a.line_h) / 2.0
+    let end: f32 = 0.0
+    for n in 0..bled.command.GROUPS.len {
+        let (x, w) = (a.menu_x(n), a.menu_w(n))
+        let on = a.menu == .Some(n)
+        if on || (a.hover == .Menu { n }) { round(mut v, x + 1.0, 4.0, w - 2.0, bled.app.MENU_H - 9.0, if on { t.select } else { t.line }) }
+        put(mut v, a, x + a.cell_w, y, bled.command.title(bled.command.GROUPS[n]), if on { t.text } else { t.function })
+        end = x + w
+    }
+    let first = a.tool_x(0)
+    for n in 0..bled.app.TOOLS.len {
+        let x = a.tool_x(n)
+        if (a.hover == .Tool { n }) { round(mut v, x + 2.0, 3.0, bled.app.TOOL_W - 4.0, bled.app.MENU_H - 7.0, t.select) }
+        let on = (n == 0 && a.tree.on) || (n == 1 && a.finder.on && a.finder.kind == .Grep) || (n == 3 && a.finder.on && a.finder.kind == .Commands) || (n == 4 && a.options.on)
+        icon(mut v, n, x + bled.app.TOOL_W / 2.0 - 8.0, (bled.app.MENU_H - 17.0) / 2.0, if on { t.cursor } else { t.gutter_now })
+    }
+    // The project and the file, in the middle if they fit there.
+    let project = bled.brand.leaf(a.root)
+    let file = a.docs[a.doc()].file
+    let long = cells(project) + (if file.is_empty() { 0 } else { cells(file) + 3 })
+    let w = long.to_f32() * a.cell_w
+    let x = std.num.max((a.w - w) / 2.0, end + a.cell_w * 2.0)
+    if x + w > first - a.cell_w * 2.0 { return }
+    put(mut v, a, x, y, project, t.comment)
+    if !file.is_empty() {
+        put(mut v, a, x + (cells(project) + 1).to_f32() * a.cell_w, y, "›", t.gutter)
+        put(mut v, a, x + (cells(project) + 3).to_f32() * a.cell_w, y, file, t.text)
+    }
+}
+
+fn round(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hex: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: bled.theme.ink(hex), radius: 4.0 })
+}
+
+priv fn outline(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, r: f32, hex: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), radius: r, border_w: 1.5, border_color: bled.theme.ink(hex) })
+}
+
+/// The pictures on the buttons, 16 by 16. They're made of rectangles, because a font with icons isn't
+/// something everybody has.
+priv fn icon(mut v: ui.View<u8>, n: u64, x: f32, y: f32, hex: u32) {
+    match n {
+        0 => { outline(mut v, x, y + 1.0, 16.0, 14.0, 3.0, hex); rect(mut v, x + 2.5, y + 3.5, 3.5, 9.0, hex) }
+        1 => { outline(mut v, x + 1.0, y + 1.0, 11.0, 11.0, 5.5, hex); for k in 0..4u64 { let d = 10.0 + k.to_f32() * 1.3; rect(mut v, x + d, y + d, 2.0, 2.0, hex) } }
+        2 => { outline(mut v, x, y + 1.0, 16.0, 14.0, 3.0, hex); rect(mut v, x + 7.25, y + 2.0, 1.5, 12.0, hex) }
+        3 => { for k in 0..3u64 { let yy = y + 3.0 + k.to_f32() * 4.5; rect(mut v, x + 1.0, yy, 2.0, 2.0, hex); rect(mut v, x + 5.0, yy, 10.0, 2.0, hex) } }
+        _ => { for k in 0..3u64 { let yy = y + 3.0 + k.to_f32() * 4.5; rect(mut v, x + 1.0, yy, 14.0, 1.5, hex); round(mut v, x + (if k == 1 { 9.0 } else { 3.0 }), yy - 1.75, 4.0, 5.0, hex) } }
+    }
+}
+
+priv fn menu(mut v: ui.View<u8>, a: bled.app.App, g: u64, w: f32) {
+    let t = a.theme
+    let n: u64 = 0
+    for c in a.commands {
+        if c.group != bled.command.GROUPS[g] { continue }
+        let y = 4.0 + n.to_f32() * a.item_h()
+        if n == a.menu_at { rect(mut v, 0.0, y, w, a.item_h(), t.select) }
+        if c.line { rect(mut v, 0.0, y, w, 1.0, t.edge) }
+        put(mut v, a, a.cell_w * 1.5, y + 3.0, c.name, t.text)
+        put(mut v, a, w - (c.keys.len().to_f32() + 1.5) * a.cell_w, y + 3.0, c.keys, if n == a.menu_at { t.raised(t.comment) } else { t.comment })
+        n += 1
+    }
+}
+
+priv fn options(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
+    let t = a.theme
+    let pad = bled.pane.PAD
+    put(mut v, a, pad, 9.0, "Options", t.gutter_now)
+    rect(mut v, 0.0, a.box_head() - 5.0, w, 1.0, t.edge)
+    let (left, right) = a.arrows(w)
+    for i in 0..bled.options.ITEMS.len {
+        let item = bled.options.ITEMS[i]
+        let y = a.box_head() + i.to_f32() * a.item_h()
+        let here = i == a.options.at
+        if here { rect(mut v, 0.0, y, w, a.item_h(), t.select) }
+        put(mut v, a, pad, y + 3.0, bled.options.name(item), t.text)
+        let s = bled.options.value(a.conf, item)
+        put(mut v, a, (left + right + a.cell_w - cells(s).to_f32() * a.cell_w) / 2.0, y + 3.0, s, if s == "off" { if here { t.raised(t.comment) } else { t.comment } } else { t.number })
+        if here { put(mut v, a, left, y + 3.0, "‹", t.text); put(mut v, a, right, y + 3.0, "›", t.text) }
+    }
+    let y = a.box_head() + bled.options.ITEMS.len.to_f32() * a.item_h() + 10.0
+    put(mut v, a, pad, y, bled.options.help(bled.options.ITEMS[a.options.at]), t.text)
+    put(mut v, a, pad, y + a.line_h, "Left and right change it, Escape closes. Kept in config.toml", t.comment)
+}
+
+/// The card of the tour.
+priv fn card(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
+    let t = a.theme
+    let pad = bled.pane.PAD + 4.0
+    let all = bled.app.STEPS.len
+    let offer = a.tour.offer
+    let s = bled.app.STEPS[a.tour.step]
+    if !offer { rect(mut v, 0.0, 0.0, b.w * (a.tour.step + 1).to_f32() / all.to_f32(), 3.0, t.cursor) }
+    put(mut v, a, pad, 12.0, if offer { "New here?" } else { s.title }, t.gutter_now)
+    if !offer { let n = "${a.tour.step + 1} of $all"; put(mut v, a, b.w - pad - n.len().to_f32() * a.cell_w, 12.0, n, t.comment) }
+    let y = 18.0 + a.line_h
+    if offer {
+        put(mut v, a, pad, y, "Bled has the keys of Vim, and a few things Vim", t.text)
+        put(mut v, a, pad, y + a.line_h, "doesn't. There's a tour of three minutes where", t.text)
+        put(mut v, a, pad, y + a.line_h * 2.0, "you try them.", t.text)
+        put(mut v, a, pad, y + a.line_h * 3.0, "Space ? starts it at any other time.", t.comment)
+    } else {
+        for i in 0..3u64 { put(mut v, a, pad, y + i.to_f32() * a.line_h, s.text[i], t.text) }
+        put(mut v, a, pad, y + a.line_h * 3.0, "›", t.cursor)
+        put(mut v, a, pad + a.cell_w * 2.0, y + a.line_h * 3.0, s.goal, t.number)
+    }
+    let names = if offer { ["", "Not now  Esc", "Start  Enter"] } else { ["Skip    Alt-X", "Back    Alt-B", "Next    Alt-N"] }
+    for n in 0..3u64 {
+        if names[n].is_empty() { continue }
+        let r = a.card_button(n)
+        round(mut v, r.x - b.x, r.y - b.y, r.w, r.h, if (a.hover == .Card { n }) || (offer && n == 2) { t.select } else { t.line })
+        put(mut v, a, r.x - b.x + (r.w - names[n].len().to_f32() * a.cell_w) / 2.0, r.y - b.y + 3.0, names[n], t.text)
     }
 }
 
 priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
     let t = a.theme
     let f = a.finder
-    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text" }
+    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text", .Commands => "do" }
     put(mut v, a, bled.pane.PAD, 9.0, sign, t.gutter_now)
     let x = bled.pane.PAD + 6.0 * a.cell_w
     put(mut v, a, x, 9.0, f.text, t.text)
@@ -66,6 +200,7 @@ priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
         if here { rect(mut v, 0.0, y, w, a.line_h, t.select) }
         let r = f.rows[i]
         let room = if r.lit_right { std.num.min(fit * 2 / 5, widest) } else { fit }
+        if !r.lit_right && !r.right.is_empty() { put(mut v, a, w - bled.pane.PAD - cells(r.right).to_f32() * a.cell_w, y, r.right, if here { t.raised(t.comment) } else { t.comment }) }
         letters(mut v, a, bled.pane.PAD, y, r.left, r.lit.view_of(), !r.lit_right, room, true, if r.lit_right { t.raised(t.comment) } else { t.text })
         if r.lit_right { letters(mut v, a, bled.pane.PAD + (room + 2).to_f32() * a.cell_w, y, r.right, r.lit.view_of(), true, if fit > room + 2 { fit - room - 2 } else { 0 }, false, t.text) }
     }
@@ -165,7 +300,8 @@ priv fn gutter(mut v: ui.View<u8>, a: bled.app.App, at: u64) {
         let fresh = p.freshness(d, i)
         if fresh < bled.wound.DRY.len { rect(mut v, 0.0, y, 3.0, a.line_h, a.theme.wetted(a.theme.bg, fresh)) }
         number.clear()
-        std.text.push_u64(mut number, i + 1)
+        if a.conf.numbers == .Off { continue }
+        std.text.push_u64(mut number, if a.conf.numbers == .On || i == now { i + 1 } else if i > now { i - now } else { now - i })
         put(mut v, a, wide - (number.len() + 1).to_f32() * a.cell_w, y, number, if i == now { a.theme.gutter_now } else { a.theme.gutter })
     }
 }
@@ -337,31 +473,4 @@ priv fn bar(mut v: ui.View<u8>, a: bled.app.App) {
     if x + (status + 2).to_f32() * a.cell_w < place_x { put(mut v, a, place_x, ty, a.place, t.bar_text) }
 }
 
-priv fn cells(s: str) -> u64 {
-    let n: u64 = 0
-    for c in std.text.chars(s) { n += bled.vim.width_of(c, n, 1) }
-    n
-}
-
-/// What you see before there's a file: the name, bleeding a little.
-priv fn welcome(mut v: ui.View<u8>, a: bled.app.App) {
-    let size: f32 = 96.0
-    let big = size / a.size_pt * a.cell_w
-    let x = (a.w - big * 4.0) / 2.0
-    let y = (a.h - bled.app.BAR_H) / 2.0 - size
-    let red = a.theme.cursor
-    let font = ui.Font { face: a.face, size_pt: size, explicit_face: true }
-    let _ = v.paint_text("bled", ui.PaintText { at: ui.Rect.new(x, y, big * 8.0, size * 1.4), color: bled.theme.ink(red), font, rgb: .Some(bled.theme.bytes(red)) })
-    // Each drop hangs from the foot of a letter.
-    let foot = y + size * 1.02
-    let drops: [[f32; 3]; 5] = [[0.22, 26.0, 5.0], [0.55, 12.0, 4.0], [1.60, 44.0, 6.0], [2.42, 18.0, 4.0], [3.72, 34.0, 5.0]]
-    for d in drops {
-        let dx = x + big * d[0]
-        let (l, w) = (d[1], d[2])
-        // It starts inside the letter, or there'd be a gap where the letter's foot curves up.
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx, foot - 5.0, w, l + 5.0), fill: bled.theme.ink(red), radius: w / 2.0 })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx - 1.0, foot + l - w, w + 2.0, w + 3.0), fill: bled.theme.ink(red), radius: w / 2.0 + 1.0 })
-    }
-    let hints = ["Space f   finds a file", "Space /   finds text in all files", "Space e   shows the folder", "i         starts typing", ":q        leaves"]
-    for i in 0..5u64 { put(mut v, a, (a.w - 34.0 * a.cell_w) / 2.0, foot + 80.0 + i.to_f32() * a.line_h, hints[i], a.theme.comment) }
-}
+fn cells(s: str) -> u64 { bled.vim.cells(s) }

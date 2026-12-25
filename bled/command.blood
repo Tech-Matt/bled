@@ -1,0 +1,100 @@
+/// Everything Bled can do that has a name. The menus, the list of all commands and the toolbar read
+/// from here, so they can't tell different stories about the same key.
+namespace bled.command
+
+@derive(Copy, Eq)
+pub enum Group { File, Edit, Select, View, Go, Modes, Help }
+
+pub const GROUPS: [Group; 7] = [.File, .Edit, .Select, .View, .Go, .Modes, .Help]
+
+pub fn title(g: Group) -> str {
+    match g { .File => "File", .Edit => "Edit", .Select => "Select", .View => "View", .Go => "Go", .Modes => "Modes", .Help => "Help" }
+}
+
+pub enum What {
+    Do { act: bled.vim.Act }
+    /// Typed for you, from normal mode.
+    Keys { s: str }
+    /// The first with something selected, and the second without.
+    Either { sel: str, line: str }
+}
+
+pub struct Command {
+    group: Group
+    name: str
+    /// The quickest way to do it yourself.
+    keys: str
+    what: What
+    /// A line above it in the menu.
+    line: bool
+}
+
+pub fn all() -> Vec<Command> {
+    let out: Vec<Command> = Vec.with_capacity(64)
+    let g: Group = .File
+    act(mut out, g, "New file", ":new", .NewFile)
+    act(mut out, g, "Find a file", "Space f", .Files)
+    act(mut out, g, "Save", "Ctrl-S", .Save); line(mut out)
+    act(mut out, g, "Save all", ":wa", .SaveAll)
+    keys(mut out, g, "Load again from disk", ":e", ":e\r")
+    act(mut out, g, "Close file", ":bd", .CloseTab { force: false }); line(mut out)
+    act(mut out, g, "Quit", "Ctrl-Q", .QuitAll { force: false })
+    g = .Edit
+    keys(mut out, g, "Undo", "u", "u")
+    keys(mut out, g, "Redo", "Ctrl-R", "\u{12}")
+    either(mut out, g, "Cut", "\"+d", "\"+d", "\"+dd"); line(mut out)
+    either(mut out, g, "Copy", "Ctrl-Shift-C", "\"+y", "\"+yy")
+    either(mut out, g, "Paste", "Ctrl-Shift-V", "\"+p", "\"+p")
+    keys(mut out, g, "Find in this file", "/", "/"); line(mut out)
+    keys(mut out, g, "Replace in this file", ":%s/", ":%s/")
+    either(mut out, g, "Indent", ">>", ">", ">>"); line(mut out)
+    either(mut out, g, "Outdent", "<<", "<", "<<")
+    g = .Select
+    keys(mut out, g, "Everything", "ggVG", "ggVG")
+    keys(mut out, g, "Word", "viw", "viw")
+    keys(mut out, g, "Line", "V", "V")
+    keys(mut out, g, "A column", "Ctrl-V", "\u{16}")
+    keys(mut out, g, "Every place this word is used", "Space h", " h"); line(mut out)
+    keys(mut out, g, "The block of code around here", "Space v", " v")
+    keys(mut out, g, "Back to one cursor", "Escape", "")
+    g = .View
+    act(mut out, g, "Folder tree", "Space e", .Tree)
+    act(mut out, g, "Split beside", "Ctrl-W v", .SplitRight); line(mut out)
+    act(mut out, g, "Split below", "Ctrl-W s", .SplitDown)
+    act(mut out, g, "Close this pane", "Ctrl-W c", .ClosePane)
+    act(mut out, g, "Only this pane", "Ctrl-W o", .OnlyPane)
+    act(mut out, g, "Bigger text", "Ctrl +", .Bigger); line(mut out)
+    act(mut out, g, "Smaller text", "Ctrl -", .Smaller)
+    act(mut out, g, "Normal text size", "Ctrl 0", .NormalSize)
+    act(mut out, g, "Show or hide this bar", "F10 opens it", .Toolbar); line(mut out)
+    g = .Go
+    act(mut out, g, "Find text in all files", "Space /", .Grep)
+    act(mut out, g, "Open files", "Space b", .Tabs)
+    act(mut out, g, "Next file", "gt", .NextTab)
+    act(mut out, g, "Previous file", "gT", .PrevTab)
+    keys(mut out, g, "To a line", ":12", ":"); line(mut out)
+    keys(mut out, g, "Top of the file", "gg", "gg")
+    keys(mut out, g, "End of the file", "G", "G")
+    keys(mut out, g, "Matching bracket", "%", "%")
+    keys(mut out, g, "Next change", "]w", "]w"); line(mut out)
+    keys(mut out, g, "Previous change", "[w", "[w")
+    g = .Modes
+    keys(mut out, g, "Hunt: edit every match at once", "Space h", " h")
+    keys(mut out, g, "Vein: move by blocks of code", "Space v", " v")
+    keys(mut out, g, "Aim: see where a delete can go", "d, and wait", "d")
+    keys(mut out, g, "Record a macro in q", "qq", "qq"); line(mut out)
+    keys(mut out, g, "Stop recording", "q", "q")
+    keys(mut out, g, "Play it", "@q", "@q")
+    g = .Help
+    act(mut out, g, "Take the tour", "Space ?", .Tour)
+    act(mut out, g, "All commands", "Ctrl-Shift-P", .Palette)
+    act(mut out, g, "Options", "Space ,", .Options); line(mut out)
+    act(mut out, g, "Settings file", ":config", .Config)
+    out
+}
+
+priv fn act(mut out: Vec<Command>, group: Group, name: str, keys: str, a: bled.vim.Act) { out.push(Command { group, name: name.clone(), keys: keys.clone(), what: .Do { act: a }, line: false }) }
+priv fn keys(mut out: Vec<Command>, group: Group, name: str, keys: str, s: str) { out.push(Command { group, name: name.clone(), keys: keys.clone(), what: .Keys { s: s.clone() }, line: false }) }
+priv fn either(mut out: Vec<Command>, group: Group, name: str, keys: str, sel: str, line: str) { out.push(Command { group, name: name.clone(), keys: keys.clone(), what: .Either { sel: sel.clone(), line: line.clone() }, line: false }) }
+/// Draws a line above the last one.
+priv fn line(mut out: Vec<Command>) { let n = out.len() - 1; out[n].line = true }

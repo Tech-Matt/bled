@@ -21,6 +21,8 @@ pub enum Act {
     NextTab, PrevTab, ToTab { n: u64 }, CloseTab { force: bool }
     Tree, Files, Tabs, Config
     SaveAll, SaveQuitAll, QuitAll { force: bool }
+    NewFile, Save, SplitRight, SplitDown, Grep, Palette, Options, Tour
+    Bigger, Smaller, NormalSize, Toolbar
 }
 
 priv struct Lines { from: u64, to: u64, given: bool }
@@ -111,6 +113,7 @@ fn Vim.command(mut v: Vim, text: str) -> bool {
         "bn" | "bnext" | "tabn" | "tabnext" => v.act(.NextTab), "bp" | "bprevious" | "bN" | "tabp" | "tabprevious" => v.act(.PrevTab)
         "clo" | "close" => v.act(.ClosePane), "on" | "only" => v.act(.OnlyPane)
         "ls" | "buffers" | "files" => v.act(.Tabs), "config" => v.act(.Config)
+        "options" | "set" => v.act(.Options), "tour" | "help" | "h" => v.act(.Tour), "commands" => v.act(.Palette)
         "sp" | "split" | "new" => { v.ask = .Split { down: true, path: move rest }; true }
         "vs" | "vsplit" | "vsp" => { v.ask = .Split { down: false, path: move rest }; true }
         "gr" | "grep" => { v.ask = .Grep { text: move rest }; true }

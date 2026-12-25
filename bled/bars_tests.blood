@@ -1,0 +1,284 @@
+/// The menus, the toolbar, the options, the start screen and the tour.
+namespace bled.bars_tests
+
+priv fn sit(dir: str) -> bled.app.App {
+    let a = bled.app.App.new(.None, 1)
+    a.w = 1000.0
+    a.h = 700.0
+    a.conf_path = .Some("$dir/bled/config.toml")
+    a.arrange()
+    a
+}
+
+/// Keys as they come in from the window, together with the ones a menu types for you.
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
+    for c in std.text.chars(s) { let x: u32 = c; a.key(x); settle(mut a) }
+}
+
+priv fn settle(mut a: bled.app.App) needs { std.sys.Fs } {
+    while !a.quit { let .Some(k) = a.next_key() else { break }; a.key(k) }
+    if !a.quit { a.prepare() }
+}
+
+priv fn click(mut a: bled.app.App, x: f32, y: f32) needs { std.sys.Fs } { let _ = a.point_at(x, y); let _ = a.press(x, y); settle(mut a) }
+
+priv fn middle(b: bled.app.Area) -> (f32, f32) { (b.x + b.w / 2.0, b.y + b.h / 2.0) }
+
+priv fn text(a: bled.app.App) -> str {
+    let out = ""
+    a.docs[a.doc()].vim.buf.rope.to_text(0, a.docs[a.doc()].vim.buf.rope.len(), mut out)
+    out
+}
+
+test "menus work with the keyboard and with the mouse" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        keys(mut a, "ione two\u{1b}")
+        assert a.chord(0, 0xF70D) && a.menu == .Some(0)
+        // Right goes to Edit, where Undo comes first.
+        keys(mut a, "l")
+        assert a.menu == .Some(1)
+        keys(mut a, "\r")
+        assert a.menu is .None && text(a) == ""
+        // Redo is the second line, this time with the mouse.
+        click(mut a, a.menu_x(1) + 4.0, 10.0)
+        assert a.menu == .Some(1)
+        // Going along the bar opens the others.
+        assert a.point_at(a.menu_x(2) + 4.0, 10.0) && a.menu == .Some(2)
+        assert a.point_at(a.menu_x(1) + 4.0, 10.0) && a.menu == .Some(1)
+        let b = a.menu_box(1)
+        click(mut a, b.x + 20.0, b.y + 4.0 + a.item_h() * 1.5)
+        assert a.menu is .None && text(a) == "one two"
+        // A click beside it only closes it.
+        keys(mut a, "0")
+        let at = a.docs[a.doc()].vim.sels[0].head
+        click(mut a, a.menu_x(0) + 4.0, 10.0)
+        click(mut a, 700.0, 300.0)
+        assert a.menu is .None && a.docs[a.doc()].vim.sels[0].head == at
+        // The toolbar: the third button splits.
+        click(mut a, a.tool_x(2) + 5.0, 10.0)
+        assert a.panes.len() == 2
+    }
+}
+
+test "every command in the menus has a name, a key and does no harm" {
+    provide { std.sys.Host, std.os.Libc } {
+        let n = bled.command.all().len()
+        assert n > 40
+        for i in 0..n {
+            let a = sit("/nowhere")
+            keys(mut a, "ione (two)\rthree\u{1b}")
+            assert a.commands[i].name != "" && a.commands[i].keys != ""
+            a.run(i)
+            settle(mut a)
+            // Nobody saved this, so nothing may close.
+            assert !a.quit
+        }
+    }
+}
+
+test "the list of commands finds one by its name and runs it" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        keys(mut a, "ix\u{1b}")
+        assert a.chord(3, 'p') && a.finder.on && a.finder.kind == .Commands
+        keys(mut a, "split bes\r")
+        assert !a.finder.on && a.panes.len() == 2
+        // Ctrl-P alone isn't ours.
+        assert !a.chord(1, 'p')
+    }
+}
+
+test "options count at once and leave the rest of the file alone" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let f = "${dir.path()}/bled/config.toml"
+        std.sys.Fs.make_dir_all("${dir.path()}/bled") catch { _ => { assert false } }
+        std.sys.Fs.write_atomic(f, std.bytes.of_str("# mine\ntab = 3 # three!\n\n[keys.insert]\njk = \"<Esc>\"\n").view_of()) catch { _ => { assert false } }
+        let a = sit(dir.path())
+        assert a.chord(1, ',') && a.options.on
+        let size = a.conf.font_size
+        keys(mut a, "l")
+        assert a.conf.font_size == size + 1.0 && a.size_pt == size + 1.0
+        // Two down are the line numbers.
+        keys(mut a, "jjl")
+        assert a.conf.numbers == .Relative
+        // The mouse: a click on the line of the toolbar switches it off.
+        let b = a.options_box()
+        click(mut a, b.x + 20.0, b.y + a.box_head() + a.item_h() * 3.5)
+        assert !a.conf.toolbar && a.menu_h() == 0.0
+        keys(mut a, "\u{1b}")
+        assert !a.options.on
+        let now = std.sys.Fs.read_text(f) catch { _ => "" }
+        assert now.contains("# mine") && now.contains("tab = 3 # three!") && now.contains("jk = \"<Esc>\"")
+        let c = bled.config.parse(now)
+        assert c.trouble == "" && c.numbers == .Relative && !c.toolbar && c.font_size == size + 1.0 && c.tab == 3 && c.insert.len() == 1
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "the first option makes the settings file" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let a = sit(dir.path())
+        assert a.chord(1, '=')
+        a.options.on = true
+        keys(mut a, "jjjjl")
+        let c = bled.config.parse(std.sys.Fs.read_text("${dir.path()}/bled/config.toml") catch { _ => "" })
+        assert c.trouble == "" && !c.motion
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "the start screen moves, rests, wakes up, and stops when it's told to" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        a.now = 1_000_000_000
+        a.prepare()
+        assert a.drip.due is .Some(_)
+        let t = a.drip.time
+        a.now += 17_500_000
+        assert a.tick(a.now)
+        a.prepare()
+        assert a.drip.time > t
+        // Half a minute without anybody there.
+        a.now += 31_000_000_000
+        let _ = a.tick(a.now)
+        a.prepare()
+        assert a.drip.due is .None
+        let still = a.drip.time
+        // It goes on from where it was.
+        assert a.point_at(300.0, 600.0)
+        a.prepare()
+        assert a.drip.due is .Some(_) && a.drip.time - still < 0.1
+        // In another window's shadow, and behind a file, it stands still.
+        a.focused = false
+        a.prepare()
+        assert a.drip.due is .None
+        a.focused = true
+        keys(mut a, "ix\u{1b}")
+        assert a.drip.due is .None
+        let b = sit("/nowhere")
+        b.now = 1_000_000_000
+        b.conf.motion = false
+        b.prepare()
+        assert b.drip.due is .None
+        // The lines on it can be clicked: the last one is the options.
+        let (x, y) = middle(b.hint_area(4))
+        click(mut b, x, y)
+        assert b.options.on
+    }
+}
+
+test "the tour, from the first step to the last, by doing what it says" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        assert a.chord(0, 0xF704) && a.tour.on && a.tour.step == 0
+        keys(mut a, "jjj")
+        assert a.tour.step == 0
+        keys(mut a, "j")
+        assert a.tour.step == 1
+        keys(mut a, "iword")
+        assert a.tour.step == 2
+        keys(mut a, "\u{1b}")
+        assert a.tour.step == 3
+        keys(mut a, "u")
+        assert a.tour.step == 4
+        keys(mut a, "d")
+        assert a.tour.step == 4
+        a.now += 1_000_000_000
+        let _ = a.tick(a.now)
+        a.prepare()
+        assert a.tour.step == 5
+        keys(mut a, "\u{1b}")
+        assert a.tour.step == 6
+        keys(mut a, " h")
+        assert a.tour.step == 7
+        // Leaving in the middle asks for it again.
+        keys(mut a, "\u{1b}")
+        assert a.tour.step == 6
+        keys(mut a, " h")
+        assert a.tour.step == 7
+        keys(mut a, "a")
+        assert a.tour.step == 8 && a.docs[a.doc()].vim.hunt.count(.Taken) == 4
+        keys(mut a, "ciwlife\u{1b}")
+        assert a.tour.step == 9 && text(a).contains("let life = Heart::new();") && text(a).contains("while life.beats()")
+        keys(mut a, " v")
+        assert a.tour.step == 10
+        keys(mut a, "k")
+        assert a.tour.step == 11
+        keys(mut a, " f")
+        assert a.tour.step == 12
+        keys(mut a, "x\u{1b}")
+        assert a.tour.step == 13
+        keys(mut a, " /\u{1b}")
+        assert a.tour.step == 14
+        keys(mut a, " e")
+        assert a.tour.step == 15
+        keys(mut a, "\u{17}v")
+        assert a.tour.step == 16 && a.panes.len() == 2
+        keys(mut a, "\u{17}c")
+        assert a.tour.step == 17
+        assert a.chord(3, 'p')
+        a.prepare()
+        keys(mut a, "\u{1b}")
+        assert a.tour.step == 18
+        keys(mut a, "\r")
+        // The practice file is gone, and Bled is still there.
+        assert !a.tour.on && !a.quit && a.docs.len() == 1 && a.is_empty()
+    }
+}
+
+test "the tour can be left, turned back, and never touches your own files" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let a = sit(dir.path())
+        keys(mut a, "imine\u{1b}")
+        a.act(.Tour)
+        a.prepare()
+        assert a.docs.len() == 2 && a.doc() == 1
+        // Next, next, back. Alt with anything else is still a key for the editor.
+        assert !a.alt('z')
+        assert a.alt('n') && a.alt('n') && a.tour.step == 2
+        assert a.alt('b') && a.tour.step == 1
+        keys(mut a, "ixyz\u{1b}")
+        // Changes in the practice file don't count, but yours still do.
+        assert !a.docs[1].vim.buf.is_dirty() && a.docs[0].vim.buf.is_dirty()
+        let (x, y) = middle(a.card_button(0))
+        click(mut a, x, y)
+        assert !a.tour.on && a.docs.len() == 1 && text(a) == "mine" && a.docs[0].vim.buf.is_dirty()
+        assert !a.alt('n')
+        // Saved under a name, it's yours too.
+        a.act(.Tour)
+        a.prepare()
+        keys(mut a, ":w ${dir.path()}/kept.rs\r")
+        let k = bled.keeper.Keepers.new(1)
+        for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } }
+        a.prepare()
+        keys(mut a, "ix\u{1b}")
+        assert a.docs[1].vim.buf.is_dirty()
+        a.card(0)
+        assert !a.tour.on && a.docs.len() == 2
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "it only asks about the tour once, and typing means no" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        for round in 0..2u64 {
+            let a = sit(dir.path())
+            a.state = .Some("${dir.path()}/state")
+            a.greet()
+            assert a.tour.offer == (round == 0)
+            keys(mut a, "ihi\u{1b}")
+            assert !a.tour.on && text(a) == "hi"
+        }
+        let b = sit(dir.path())
+        b.state = .Some("${dir.path()}/other")
+        b.greet()
+        keys(mut b, "\r")
+        assert b.tour.on && !b.tour.offer && b.tour.step == 0
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

@@ -1,6 +1,9 @@
-/// The settings in `~/.config/bled/config.toml`. Without that file everything keeps its default, and a
-/// mistake in it only costs you the line it's in.
+/// The settings in `~/.config/bled/config.toml`. `Space ,` changes the common ones for you. Without that
+/// file everything keeps its default, and a mistake in it only costs you the line it's in.
 namespace bled.config
+
+@derive(Copy, Eq)
+pub enum Numbers { On, Relative, Off }
 
 pub struct Config {
     /// Empty means the first one we know that's installed.
@@ -11,6 +14,12 @@ pub struct Config {
     spaces: bool = true
     /// How long to stop after `d` before the hints appear, in milliseconds.
     aim_delay: u64 = 200
+    aim: bool = true
+    fresh: bool = true
+    numbers: Numbers = .On
+    toolbar: bool = true
+    /// The start screen moves.
+    motion: bool = true
     theme: bled.theme.Theme = bled.theme.Theme {}
     normal: Vec<Map>
     visual: Vec<Map>
@@ -49,6 +58,14 @@ pub fn parse(text: str) -> Config {
             "font_size" => { if number(e.value) is .Some(n) { if n >= 6.0 && n <= 72.0 { c.font_size = n.to_f32() } else { c.wrong("font_size", "between 6 and 72") } } else { c.wrong("font_size", "a number") } }
             "tab" => { if whole(e.value, 1, 16) is .Some(n) { c.tab = n } else { c.wrong("tab", "between 1 and 16") } }
             "aim_delay" => { if whole(e.value, 0, 60_000) is .Some(n) { c.aim_delay = n } else { c.wrong("aim_delay", "a number of milliseconds") } }
+            "aim" => { if e.value is .Bool { v } { c.aim = v } else { c.wrong("aim", "true or false") } }
+            "fresh_blood" => { if e.value is .Bool { v } { c.fresh = v } else { c.wrong("fresh_blood", "true or false") } }
+            "toolbar" => { if e.value is .Bool { v } { c.toolbar = v } else { c.wrong("toolbar", "true or false") } }
+            "animation" => { if e.value is .Bool { v } { c.motion = v } else { c.wrong("animation", "true or false") } }
+            "line_numbers" => {
+                let word = if e.value is .Str { v } { v.clone() } else { "" }
+                match word { "on" => { c.numbers = .On }, "relative" => { c.numbers = .Relative }, "off" => { c.numbers = .Off }, _ => c.wrong("line_numbers", "\"on\", \"relative\" or \"off\"") }
+            }
             "spaces" => { if e.value is .Bool { v } { c.spaces = v } else { c.wrong("spaces", "true or false") } }
             "colors" => { if e.value is .Table { entries: list } { for x in list { c.color(x) } } else { c.wrong("colors", "a table") } }
             "keys" => {
@@ -177,6 +194,16 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # tab = 4
 # spaces = true
 
+# line_numbers = \"on\"
+# toolbar = true
+
+# The start screen moves.
+# animation = true
+
+# Shows what just changed in red.
+# fresh_blood = true
+
+# aim = true
 # How many milliseconds after d, c or y the hints appear.
 # aim_delay = 200
 

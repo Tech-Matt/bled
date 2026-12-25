@@ -1,4 +1,28 @@
-# Files, panes and settings
+# Menus, files, panes and settings
+
+## Finding your way around
+
+The first time Bled starts, it offers a tour: 19 small steps in a practice file, each done by doing it. Alt-N
+goes on, Alt-B goes back and Alt-X leaves, and nothing in the practice file is kept. `Space ?`, F1 or `:tour`
+starts it again.
+
+| Key | |
+|---|---|
+| F10 | opens the menus. Arrows or `h j k l` move, Enter picks, Escape closes |
+| `Space p` or Ctrl-Shift-P | every command, found by a few letters of its name |
+| `Space ,` or Ctrl-, | the options |
+| Ctrl-S | saves |
+| Ctrl-Shift-F, Ctrl-Shift-E | text search, folder tree |
+| Ctrl +, Ctrl -, Ctrl 0 | bigger, smaller, normal text |
+
+The menus show the key for everything, so you can start with the mouse and stop needing it. The buttons on
+the right are the tree, text search, split, commands and options. In the bottom bar, the indentation, the
+language and the position can be clicked. The options change `config.toml` for you and leave the rest of that
+file alone, comments included.
+
+The start screen moves at a third of a 165 Hz screen's rate. It rests half a minute after the last key or
+mouse move and while another window has the keyboard, and then it draws nothing at all. `animation = false`
+keeps it still.
 
 ## Opening a project
 
@@ -57,7 +81,12 @@ font = "JetBrains Mono"
 font_size = 14
 tab = 4            # for files that don't show how they're indented
 spaces = true
-aim_delay = 200    # milliseconds until the hints appear
+aim = true         # the hints after d, c or y
+aim_delay = 200    # milliseconds until they appear
+fresh_blood = true
+toolbar = true     # F10 opens the menus even without it
+line_numbers = "on"  # or "relative", or "off"
+animation = true   # the start screen
 
 [colors]
 keyword = "#ff4d4d"

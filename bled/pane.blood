@@ -17,7 +17,7 @@ pub struct Mark {
 
 /// One line on screen.
 pub struct Row {
-    /// Its marks are `from..to` of the app's list.
+    /// Its marks are `from..to` of the pane's list.
     from: u64
     to: u64
     /// Only for lines too long to keep whole: the part of the text that's in view, and the column it
@@ -50,6 +50,9 @@ pub struct Pane {
     head: f32 = 0.0
     cell_w: f32 = 8.0
     line_h: f32 = 20.0
+    /// Line numbers, and red for what's new.
+    numbers: bool = true
+    fresh: bool = true
 
     syn: bled.syn.Highlighter
     /// How far the top of the pane is from the top of the file, in points. It's an f64 because an
@@ -90,7 +93,7 @@ pub fn Pane.new(doc: u64, move syn: bled.syn.Highlighter) -> Pane {
 /// How many lines fit, not counting one that's cut off.
 pub fn Pane.fits(p: Pane) -> u64 { std.num.max((p.h / p.line_h).to_u64(), 1) }
 
-pub fn Pane.gutter_w(p: Pane, d: bled.doc.Doc) -> f32 { (std.num.max(digits(d.vim.buf.rope.line_count()), 3) + 2).to_f32() * p.cell_w }
+pub fn Pane.gutter_w(p: Pane, d: bled.doc.Doc) -> f32 { if !p.numbers { p.cell_w * 2.0 } else { (std.num.max(digits(d.vim.buf.rope.line_count()), 3) + 2).to_f32() * p.cell_w } }
 
 pub fn Pane.cols(p: Pane, d: bled.doc.Doc) -> u64 { std.num.max(((p.w - p.gutter_w(d) - PAD) / p.cell_w).to_u64(), 1) }
 
@@ -214,6 +217,7 @@ pub fn Pane.prepare(mut p: Pane, d: bled.doc.Doc) {
 
 /// Marks fresh blood, prey and hints on a line that goes from `start` to `end`.
 priv fn Pane.hurt(mut p: Pane, d: bled.doc.Doc, i: u64, start: u64, end: u64) {
+    if !p.fresh { return }
     let r = d.vim.buf.rope
     let tab = d.vim.tab
     let k = i - p.first
@@ -261,6 +265,7 @@ priv fn Pane.hurt(mut p: Pane, d: bled.doc.Doc, i: u64, start: u64, end: u64) {
 
 /// How fresh the newest wound on line `i` is, deletions included.
 pub fn Pane.freshness(p: Pane, d: bled.doc.Doc, i: u64) -> u64 {
+    if !p.fresh { return bled.wound.DRY.len }
     let r = d.vim.buf.rope
     let (start, end) = (r.line_start(i), r.line_end(i))
     let best = bled.wound.DRY.len

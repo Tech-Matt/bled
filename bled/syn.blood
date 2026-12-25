@@ -10,6 +10,7 @@ namespace bled.syn
 /// would start from the same state again, its colours can't have changed, so typing one letter
 /// lexes one line. Type `/*` and the states stop matching, so everything below gets redone.
 pub struct Highlighter {
+    lang: str
     first: syntax.Lexer
     /// `marks[k]` is the lexer just before line `k * STRIDE`.
     marks: Vec<syntax.Lexer>
@@ -43,6 +44,17 @@ pub const SLOTS: u64 = 512
 pub const LONG: u64 = 10_000
 priv const NOBODY: u64 = std.u64.MAX
 
+pub fn Highlighter.name(h: Highlighter) -> str { h.lang.clone() }
+
+/// What people call the language of a file with this ending.
+priv fn language(ext: str) -> str {
+    match ext {
+        "blood" => "Blood", "rs" => "Rust", "c" | "h" => "C", "cpp" | "cc" | "hpp" => "C++", "py" => "Python", "js" | "mjs" | "jsx" => "JavaScript"
+        "ts" | "tsx" => "TypeScript", "go" => "Go", "json" => "JSON", "toml" => "TOML", "md" => "Markdown", "sh" | "bash" | "zsh" => "Shell"
+        "html" => "HTML", "css" => "CSS", "yml" | "yaml" => "YAML", "java" => "Java", "rb" => "Ruby", "lua" => "Lua", "zig" => "Zig", _ => ""
+    }
+}
+
 pub fn Highlighter.new(path: str) -> Highlighter {
     let name = path
     let dot = path.len()
@@ -51,7 +63,7 @@ pub fn Highlighter.new(path: str) -> Highlighter {
     let first = syntax.start(ext)
     let rows: Vec<Row> = Vec.with_capacity(SLOTS)
     for _i in 0..SLOTS { rows.push(Row { line: NOBODY, before: first, after: first, spans: Vec.with_capacity(64), text: "" }) }
-    Highlighter { first, marks: [first], rows: move rows, lo: 0, hi: 0, top: first, scratch: Vec.with_capacity(256), line: "", lexed: 0 }
+    Highlighter { lang: language(ext), first, marks: [first], rows: move rows, lo: 0, hi: 0, top: first, scratch: Vec.with_capacity(256), line: "", lexed: 0 }
 }
 
 /// Forgets what an edit in line `at` could have changed. With `below`, lines were added or taken

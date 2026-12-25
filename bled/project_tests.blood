@@ -178,7 +178,7 @@ test "the tree opens folders, files and itself" {
         assert d.a.panes.len() == 3 && d.a.panes[1].y > d.a.panes[0].y && d.a.panes[1].x == d.a.panes[0].x
         keys(mut d, "\u{17}o\u{17}h")
         // With the mouse: the first line is docs.
-        assert !d.a.press(30.0, 5.0)
+        assert !d.a.press(30.0, bled.app.MENU_H + 5.0)
         assert d.a.tree.list[1].name == "Heart.md" && d.a.tree.has_keys
         std.test.TempDir.close_quiet(move dir)
     }

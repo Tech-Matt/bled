@@ -1,0 +1,80 @@
+/// The panel with the settings you can change without writing anything. What it changes goes into
+/// `config.toml`, and everything else in that file stays the way it was, comments included.
+namespace bled.options
+
+@derive(Copy, Eq)
+pub enum Item { FontSize, Font, Numbers, Toolbar, Motion, Aim, AimDelay, Fresh, Tab, Spaces }
+
+pub const ITEMS: [Item; 10] = [.FontSize, .Font, .Numbers, .Toolbar, .Motion, .Aim, .AimDelay, .Fresh, .Tab, .Spaces]
+
+pub struct Options { on: bool = false, at: u64 = 0 }
+
+pub fn name(i: Item) -> str {
+    match i {
+        .FontSize => "Text size", .Font => "Font", .Numbers => "Line numbers", .Toolbar => "Menus and toolbar", .Motion => "Moving start screen"
+        .Aim => "Aim hints", .AimDelay => "Pause before the hints", .Fresh => "Fresh blood", .Tab => "Indent new files by", .Spaces => "Indent with"
+    }
+}
+
+pub fn help(i: Item) -> str {
+    match i {
+        .FontSize => "Ctrl + and Ctrl - do the same anywhere."
+        .Font => "Any other font can go in the settings file."
+        .Numbers => "Relative numbers show how far away a line is, which is what 5j needs."
+        .Toolbar => "F10 opens the menus even when they're hidden."
+        .Motion => "It only moves on the start screen, and rests after half a minute."
+        .Aim => "The letters that show where d, c or y can go."
+        .AimDelay => "How long to stop after d, c or y before they appear."
+        .Fresh => "Shows what you just changed in red until it dries."
+        .Tab => "Files that are indented already keep what they have."
+        .Spaces => "Files that are indented already keep what they have."
+    }
+}
+
+priv const FONTS: [str; 4] = ["", "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono"]
+
+pub fn value(c: bled.config.Config, i: Item) -> str {
+    match i {
+        .FontSize => { let n = (c.font_size * 2.0 + 0.5).to_u64(); if n % 2 == 0 { "${n / 2}" } else { "${n / 2}.5" } }
+        .Font => if c.font.is_empty() { "automatic" } else { c.font.clone() }
+        .Numbers => match c.numbers { .On => "on", .Relative => "relative", .Off => "off" }
+        .Toolbar => on(c.toolbar), .Motion => on(c.motion), .Aim => on(c.aim), .Fresh => on(c.fresh)
+        .AimDelay => "${c.aim_delay} ms", .Tab => "${c.tab}", .Spaces => if c.spaces { "spaces" } else { "tabs" }
+    }
+}
+
+priv fn on(b: bool) -> str { if b { "on" } else { "off" } }
+
+/// Goes one step up or down, and says what to write in the file.
+pub fn change(mut c: bled.config.Config, i: Item, up: bool) -> toml.EditOp {
+    match i {
+        .FontSize => { c.font_size = std.num.clamp(c.font_size + (if up { 1.0 } else { -1.0 }), 6.0, 72.0) }
+        .Font => {
+            let at: u64 = 0
+            for k in 0..FONTS.len { if FONTS[k] == c.font { at = k } }
+            c.font = FONTS[(at + (if up { 1 } else { FONTS.len - 1 })) % FONTS.len].clone()
+        }
+        .Numbers => {
+            c.numbers = if up { match c.numbers { .On => .Relative, .Relative => .Off, .Off => .On } }
+                else { match c.numbers { .On => .Off, .Relative => .On, .Off => .Relative } }
+        }
+        .Toolbar => { c.toolbar = !c.toolbar }, .Motion => { c.motion = !c.motion }, .Aim => { c.aim = !c.aim }, .Fresh => { c.fresh = !c.fresh }
+        .AimDelay => { c.aim_delay = if up { std.num.min(c.aim_delay + 50, 2000) } else if c.aim_delay > 50 { c.aim_delay - 50 } else { 0 } }
+        .Tab => { c.tab = std.num.clamp(if up { c.tab + 1 } else { c.tab - 1 }, 1, 16) }
+        .Spaces => { c.spaces = !c.spaces }
+    }
+    write(c, i)
+}
+
+/// One setting as it goes in the file.
+pub fn write(c: bled.config.Config, i: Item) -> toml.EditOp {
+    match i {
+        .FontSize => set("font_size", value(c, i), false), .Font => set("font", c.font, true), .Numbers => set("line_numbers", value(c, i), true)
+        .Toolbar => set("toolbar", yes(c.toolbar), false), .Motion => set("animation", yes(c.motion), false)
+        .Aim => set("aim", yes(c.aim), false), .AimDelay => set("aim_delay", "${c.aim_delay}", false), .Fresh => set("fresh_blood", yes(c.fresh), false)
+        .Tab => set("tab", "${c.tab}", false), .Spaces => set("spaces", yes(c.spaces), false)
+    }
+}
+
+priv fn yes(b: bool) -> str { if b { "true" } else { "false" } }
+priv fn set(path: str, v: str, text: bool) -> toml.EditOp { .Set { path: path.clone(), raw_value: v.clone(), as_string: text } }

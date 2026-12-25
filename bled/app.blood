@@ -36,6 +36,17 @@ pub struct App {
     looked: u64 = 0
     looking: bool = false
     conf: bled.config.Config
+    commands: Vec<bled.command.Command>
+    /// The menu that's open, and which of its lines is chosen.
+    menu: Option<u64> = .None
+    menu_at: u64 = 0
+    /// What the mouse is over, if it does something.
+    hover: Spot = .None
+    drip: Drip = Drip {}
+    tour: Tour = Tour {}
+    options: bled.options.Options = bled.options.Options {}
+    /// In which cell of `place` the parts begin that can be clicked.
+    chips: [u64; 3] = [0; 3]
     conf_path: Option<str> = .None
     /// The window has to measure the font again.
     new_font: bool = false
@@ -67,8 +78,33 @@ pub struct App {
     place: str = ""
 }
 
+/// The clock of the start screen. It only runs while somebody's there to see it.
+pub struct Drip {
+    /// In seconds. It starts with drops on their way already.
+    time: f64 = 3.0
+    /// When it was last moved on, or 0 if it stood still.
+    last: u64 = 0
+    /// When it goes to rest, and when the next frame is due.
+    until: u64 = 0
+    due: Option<u64> = .None
+    /// Where and when the mouse last went over the pool.
+    x: f32 = 0.0
+    stirred: f64 = -100.0
+}
+
+/// The start screen rests this long after the last key or mouse move, so a window you forgot about
+/// doesn't use any power.
+priv const REST: u64 = 30_000_000_000
+/// Every third frame of a 165 Hz screen. Blood is slow, so more than that only costs power.
+priv const FRAME: u64 = 17_500_000
+
+/// The things a mouse can press, besides the text itself.
+@derive(Copy, Eq)
+pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Hint { n: u64 }, Card { n: u64 } }
+
 pub const BAR_H: f32 = 26.0
 pub const TABS_H: f32 = 28.0
+pub const MENU_H: f32 = 30.0
 /// The title over a pane, when there's more than one.
 pub const HEAD_H: f32 = 22.0
 /// Narrower or lower than this, a pane isn't worth having.
@@ -82,7 +118,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), asks: [], files: [], conf: bled.config.Config.new(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -141,7 +177,7 @@ pub fn App.show_file(mut a: App, name: str, move f: bled.disk.Loaded) needs { st
     a.put(a.at, i)
 }
 
-priv fn App.add_doc(mut a: App) -> u64 {
+fn App.add_doc(mut a: App) -> u64 {
     a.docs.push(bled.doc.Doc.new(a.next_id, a.state, a.pid))
     a.next_id += 1
     a.indent(a.docs.len() - 1)
@@ -345,7 +381,7 @@ pub fn App.next_key(mut a: App) -> Option<u32> {
         if a.ready.len() > 0 { return .Some(first(mut a.ready)) }
         if a.held.is_empty() { return .None }
         let d = a.doc()
-        let free = !a.finder.on && !a.tree.has_keys && a.docs[d].vim.keys.is_empty()
+        let free = !a.is_covered() && !a.tree.has_keys && a.docs[d].vim.keys.is_empty()
         let mode = a.docs[d].vim.mode
         if mode == .Insert || mode == .Replace {
             let k = first(mut a.held)
@@ -400,6 +436,10 @@ priv fn App.shortcut(mut a: App, k: u32) -> bool {
 pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     a.note.clear()
     a.warned = false
+    a.wake()
+    if a.tour.on { if a.tour_key(k) { return } }
+    if a.menu is .Some(g) { a.menu_key(g, k); return }
+    if a.options.on { a.options_key(k); return }
     if a.finder.on { a.finder_key(k); return }
     if a.tree.has_keys { a.tree_key(k); return }
     let (p, d) = (a.at, a.doc())
@@ -422,6 +462,11 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
 pub fn App.open_finder(mut a: App, kind: bled.finder.Kind, text: str) {
     a.finder.open(kind, text)
     match kind {
+        .Commands => {
+            a.finder.names.clear()
+            for c in a.commands { a.finder.names.push("${bled.command.title(c.group)}: ${c.name}"); a.finder.notes.push(c.keys.clone()) }
+            a.finder.rank()
+        }
         .Tabs => {
             a.finder.names.clear()
             for i in 0..a.docs.len() { a.finder.names.push(if a.docs[i].path.is_empty() { "no name" } else { a.short(a.docs[i].path) }) }
@@ -468,6 +513,7 @@ priv fn App.take_pick(mut a: App, how: bled.finder.How) needs { std.sys.Fs } {
     let path = ""
     let tab: u64 = 0
     match kind {
+        .Commands => { let n = a.finder.best[i]; a.finder.close(); a.run(n); return }
         .Tabs => { tab = a.finder.best[i] }
         .Files => { path = "${a.root}/${a.finder.names[a.finder.best[i]]}" }
         .Grep => { let h = a.finder.hits[i]; path = "${a.root}/${h.path}"; line = h.line; col = h.col }
@@ -532,8 +578,13 @@ pub fn App.tree_w(a: App) -> f32 { if a.tree.on { std.num.min((bled.tree.COLS.to
 /// Brings the view up to date with the document it shows.
 priv fn App.after(mut a: App) {
     let (p, d) = (a.at, a.doc())
-    a.panes[p].take_aim(mut a.docs[d], a.conf.aim_delay * 1_000_000)
+    a.aim()
     if !a.panes[p].look_ahead(mut a.docs[d]) { a.panes[p].reveal(a.docs[d]) }
+}
+
+priv fn App.aim(mut a: App) {
+    let (p, d) = (a.at, a.doc())
+    if a.conf.aim { a.panes[p].take_aim(mut a.docs[d], a.conf.aim_delay * 1_000_000) }
 }
 
 /// Everything that has to follow a changed text: the panes that show it, colours and the journal.
@@ -555,6 +606,28 @@ pub fn App.pane_at(a: App, x: f32, y: f32) -> Option<u64> {
 /// The left button went down. True if a drag from here selects text.
 pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
     a.note.clear()
+    let spot = a.spot(x, y)
+    if spot is .Card { n } { a.card(n); return false }
+    if a.menu is .Some(g) {
+        a.menu = .None
+        match spot { .Item { n } => a.run(a.nth(g, n)), .Menu { n } => { if n != g { a.open_menu(n) } }, _ => () }
+        return false
+    }
+    if a.options.on {
+        if spot is .Option { n, up } { a.options.at = n; a.change_option(bled.options.ITEMS[n], up) }
+        else { let b = a.options_box(); if x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h { a.options.on = false } }
+        return false
+    }
+    if !a.finder.on {
+        match spot {
+            .Menu { n } => { a.open_menu(n); return false }
+            .Tool { n } => { a.act(TOOLS[n]); return false }
+            .Chip { n } => { if n == 0 { a.act(.Options) } else if n == 1 { a.act(.Palette) } else { a.play(":") }; return false }
+            .Hint { n } => { a.act(HINTS[n]); return false }
+            _ => ()
+        }
+        if y < a.menu_h() || y >= a.h - BAR_H { return false }
+    }
     if a.finder.on {
         let b = a.finder_box()
         if x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h { a.finder.close(); return false }
@@ -562,8 +635,8 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         if row >= 0 && a.finder.first + row.to_u64() < a.finder.count() { a.finder.at = a.finder.first + row.to_u64(); a.take_pick(.Here) }
         return false
     }
-    if y >= a.tabs_h() && x < a.tree_w() {
-        let i = a.tree.first + ((y - a.tabs_h()) / a.line_h).to_u64()
+    if y >= a.top_h() && x < a.tree_w() {
+        let i = a.tree.first + ((y - a.top_h()) / a.line_h).to_u64()
         a.tree.has_keys = true
         if i >= a.tree.list.len() { return false }
         a.tree.at = i
@@ -571,7 +644,8 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         return false
     }
     a.tree.has_keys = false
-    if y < a.tabs_h() {
+    if y < a.top_h() {
+        if y < a.menu_h() { return false }
         if a.tab_at(x) is .Some(i) { a.put(a.at, i) }
         return false
     }
@@ -588,7 +662,7 @@ pub fn App.point(mut a: App, x: f32, y: f32, drag: bool) {
     let (line, col) = a.panes[p].spot(a.docs[d], x - a.panes[p].x, y - a.panes[p].y)
     a.docs[d].vim.now = a.now
     a.docs[d].vim.click(line, col, drag)
-    a.panes[p].take_aim(mut a.docs[d], a.conf.aim_delay * 1_000_000)
+    a.aim()
     a.panes[p].forget_search()
     a.settle(d)
     if drag { a.panes[p].reveal(a.docs[d]) }
@@ -597,8 +671,9 @@ pub fn App.point(mut a: App, x: f32, y: f32, drag: bool) {
 /// The wheel scrolls what's under the mouse, whoever has the keys.
 pub fn App.wheel(mut a: App, x: f32, y: f32, dy: f64) {
     let lines = std.f64.round(dy / a.line_h.to_f64() + (if dy > 0.0 { 0.49 } else { -0.49 })).to_i64()
+    if a.menu is .Some(_) || a.options.on { return }
     if a.finder.on { a.finder.wheel(lines); return }
-    if x < a.tree_w() && y >= a.tabs_h() { a.tree.wheel(lines); return }
+    if x < a.tree_w() && y >= a.top_h() { a.tree.wheel(lines); return }
     let p = a.pane_at(x, y) ?? a.at
     a.panes[p].scroll(a.docs[a.panes[p].doc], dy)
 }
@@ -647,7 +722,7 @@ pub fn App.reload(mut a: App, d: u64) needs { std.sys.Fs } {
     a.take_note(d)
 }
 
-priv fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
+fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
     let (d, n) = (a.doc(), a.docs.len())
     let from_tree = std.mem.replace(mut a.from_tree, false)
     if from_tree && (act == .GoRight || act == .NextPane) { return }
@@ -670,7 +745,24 @@ priv fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         }
         .Tree => a.toggle_tree(), .Files => a.open_finder(.Files, ""), .Tabs => a.open_finder(.Tabs, "")
         .Config => a.open_config()
+        .NewFile => { let i = a.add_doc(); a.put(a.at, i) }
+        .Save => a.save()
+        .SplitRight => { let _ = a.split(false) }, .SplitDown => { let _ = a.split(true) }
+        .Grep => a.open_finder(.Grep, ""), .Palette => a.open_finder(.Commands, "")
+        .Options => { a.options.on = true }
+        .Tour => a.start_tour()
+        .Bigger => a.change_option(.FontSize, true), .Smaller => a.change_option(.FontSize, false)
+        .NormalSize => { a.conf.font_size = bled.config.Config.new().font_size; a.use_config(a.conf.clone()); a.keep(bled.options.write(a.conf, .FontSize)) }
+        .Toolbar => a.change_option(.Toolbar, true)
     }
+}
+
+/// Saves this file, or asks for a name if it doesn't have one.
+priv fn App.save(mut a: App) needs { std.sys.Fs } {
+    let d = a.doc()
+    if a.docs[d].path.is_empty() { a.play(":w "); return }
+    let _ = a.docs[d].write("", false)
+    a.take_note(d)
 }
 
 /// Saves everything that changed. False if one of them couldn't be, and then that one is shown.
@@ -778,7 +870,7 @@ pub fn App.hear(mut a: App, move news: bled.scout.News) -> bool needs { std.sys.
             let same = files.len() == a.files.len()
             if same { for i in 0..files.len() { if files[i] != a.files[i] { same = false; break } } }
             a.files = move files
-            if !a.finder.on || a.finder.kind == .Tabs { return false }
+            if !a.finder.on || a.finder.kind == .Tabs || a.finder.kind == .Commands { return false }
             if turn == a.finder.turn { a.finder.busy = false }
             // Without a new file there's nothing to sort again, and the choice stays where it is.
             if same { return true }
@@ -825,6 +917,7 @@ pub fn App.tick(mut a: App, now: u64) -> bool {
         if now >= t { a.panes[p].aim_due = .None; a.docs[d].vim.aims(mut a.panes[p].aims); changed = !a.panes[p].aims.is_empty() }
     }
     if a.dry_due is .Some(t) { if now >= t { a.dry_due = .None; changed = true } }
+    if a.drip.due is .Some(t) { if now >= t { a.drip.due = .None; changed = true } }
     changed
 }
 
@@ -836,11 +929,17 @@ priv fn sooner(x: Option<u64>, y: Option<u64>) -> Option<u64> {
 
 /// When the next tick has something to do. None if nothing is going to change by itself.
 pub fn App.due(a: App) -> Option<u64> {
-    let soon = sooner(a.panes[a.at].aim_due, a.dry_due)
+    let soon = sooner(sooner(a.panes[a.at].aim_due, a.dry_due), a.drip.due)
     if a.held.is_empty() || a.held[0] == ' ' { soon } else { sooner(soon, .Some(a.held_at + PATIENT)) }
 }
 
 // Where things are.
+
+/// The menus and the toolbar.
+pub fn App.menu_h(a: App) -> f32 { if a.conf.toolbar || a.menu is .Some(_) { MENU_H } else { 0.0 } }
+
+/// Everything above the panes and the tree.
+pub fn App.top_h(a: App) -> f32 { a.menu_h() + a.tabs_h() }
 
 pub fn App.tabs_h(a: App) -> f32 { if a.docs.len() > 1 { TABS_H } else { 0.0 } }
 
@@ -870,11 +969,12 @@ pub fn App.tab_at(a: App, x: f32) -> Option<u64> {
 
 /// Turns the fractions of the panes into points.
 pub fn App.arrange(mut a: App) {
-    let top = a.tabs_h()
+    let top = a.top_h()
     let side = a.tree_w()
     let (w, h) = ((a.w - side).to_f64(), std.num.max(a.h - top - BAR_H, 0.0).to_f64())
     let head = if a.panes.len() > 1 { HEAD_H } else { 0.0 }
     let (cell_w, line_h) = (a.cell_w, a.line_h)
+    let (numbers, fresh) = (a.conf.numbers != .Off, a.conf.fresh)
     for p in mut a.panes {
         // Whole points, and a gap of one between neighbours for the line.
         let (x, x1) = (std.f64.floor(p.x0 * w), std.f64.floor(p.x1 * w))
@@ -886,6 +986,8 @@ pub fn App.arrange(mut a: App) {
         p.head = head
         p.cell_w = cell_w
         p.line_h = line_h
+        p.numbers = numbers
+        p.fresh = fresh
     }
 }
 
@@ -897,26 +999,46 @@ pub fn App.box_head(a: App) -> f32 { a.line_h + 18.0 }
 
 pub fn App.finder_box(a: App) -> Area {
     let w = std.num.min(a.w - 40.0, if a.finder.kind == .Grep { 980.0 } else { 720.0 })
-    let y = std.num.min(60.0, a.h / 10.0)
-    let room = std.num.min(((a.h - BAR_H - y * 2.0 - a.box_head()) / a.line_h).to_u64(), 20)
+    let y = std.num.min(60.0, a.h / 10.0) + a.menu_h()
+    let room = std.num.min(((a.h - BAR_H - y - 60.0 - a.box_head()) / a.line_h).to_u64(), 20)
     Area { x: (a.w - w) / 2.0, y, w, h: a.box_head() + room.to_f32() * a.line_h + 8.0 }
 }
 
 /// Nothing opened and nothing typed.
 pub fn App.is_empty(a: App) -> bool { a.docs.len() == 1 && a.panes.len() == 1 && a.docs[0].is_blank() }
 
+/// Somebody is there. True if the start screen was resting and moves again.
+fn App.wake(mut a: App) -> bool {
+    a.drip.until = a.now + REST
+    a.is_empty() && a.conf.motion && a.drip.due is .None
+}
+
+/// Moves the start screen on, and says when it wants its next frame.
+priv fn App.bleed(mut a: App) {
+    if a.drip.until == 0 { a.drip.until = a.now + REST }
+    a.drip.due = .None
+    if !a.is_empty() || !a.conf.motion || !a.focused || a.now >= a.drip.until { a.drip.last = 0; return }
+    // After a pause it goes on where it was, instead of jumping ahead.
+    if a.drip.last > 0 && a.now > a.drip.last { a.drip.time += std.num.min(a.now - a.drip.last, 50_000_000).to_f64() / 1e9 }
+    a.drip.last = a.now
+    a.drip.due = .Some(a.now + FRAME)
+}
+
 /// Works out everything that's going to be on screen. `draw` can only read the state, so whatever
 /// needs computing has to happen here first.
 pub fn App.prepare(mut a: App) {
+    a.follow_tour()
     a.arrange()
+    a.bleed()
     a.dry_due = .None
-    if a.tree.on { a.tree.prepare((std.num.max(a.h - a.tabs_h() - BAR_H, 0.0) / a.line_h).to_u64()) }
+    if a.tree.on { a.tree.prepare((std.num.max(a.h - a.top_h() - BAR_H, 0.0) / a.line_h).to_u64()) }
     if a.finder.on { let b = a.finder_box(); a.finder.prepare(((b.h - a.box_head() - 8.0) / a.line_h + 0.01).to_u64()) }
     for i in 0..a.panes.len() {
         let d = a.panes[i].doc
         a.docs[d].vim.now = a.now
         a.panes[i].prepare(a.docs[d])
         // What isn't in view can dry without anybody watching.
+        if !a.conf.fresh { continue }
         if a.docs[d].vim.wounds.next_change(a.now) is .Some(ns) {
             let t = a.now + ns
             if a.dry_due is .Some(u) { if t < u { a.dry_due = .Some(t) } } else { a.dry_due = .Some(t) }
@@ -934,12 +1056,13 @@ priv fn App.words(mut a: App) {
         let n = a.finder.count()
         if a.finder.kind == .Grep && n >= bled.scout.MOST_HITS { a.status.push("the first ") }
         std.text.push_u64(mut a.status, n)
-        a.status.push(if a.finder.kind == .Grep { if n == 1 { " line" } else { " lines" } } else if n == 1 { " file" } else { " files" })
+        a.status.push(if a.finder.kind == .Grep { if n == 1 { " line" } else { " lines" } } else if n == 1 { (if a.finder.kind == .Commands { " command" } else { " file" }) } else if a.finder.kind == .Commands { " commands" } else { " files" })
         if a.finder.busy { a.status.push(", still looking") }
-        a.status.push("   Enter opens  Ctrl-V beside  Ctrl-S below  Escape closes")
+        a.status.push(if a.finder.kind == .Commands { "   Enter does it  Escape closes" } else { "   Enter opens  Ctrl-V beside  Ctrl-S below  Escape closes" })
     }
     let hunting = a.docs[d].vim.hunt.on
     if a.finder.on { () }
+    else if a.tip() is .Some(s) { a.status.push(s) }
     else if a.docs[d].vim.prompt() is .Some(q) {
         a.status.push_scalar(q.sign)
         a.status.push(q.text)
@@ -953,7 +1076,7 @@ priv fn App.words(mut a: App) {
         if a.docs[d].vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
         a.status.push("   n takes  x skips  a takes all  u goes back")
     }
-    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein") }
+    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein  p commands  , options  ? tour") }
     else if a.docs[d].path.is_empty() { a.status.push(if a.docs[d].vim.buf.is_dirty() { "no name yet" } else { "" }) }
     else { a.status.push(a.docs[d].file) }
 
@@ -966,6 +1089,13 @@ priv fn App.words(mut a: App) {
     }
     let head = a.panes[p].focus(a.docs[d])
     let col = a.panes[p].col(a.docs[d], head)
+    // These three can be clicked, so where they start has to be remembered.
+    a.chips[0] = bled.vim.cells(a.place)
+    if a.docs[d].vim.spaces { std.text.push_u64(mut a.place, a.docs[d].vim.shift); a.place.push(" spaces   ") } else { a.place.push("tabs   ") }
+    a.chips[1] = bled.vim.cells(a.place)
+    let lang = a.panes[p].syn.name()
+    if !lang.is_empty() { a.place.push(lang); a.place.push("   ") }
+    a.chips[2] = bled.vim.cells(a.place)
     std.text.push_u64(mut a.place, a.docs[d].vim.buf.rope.line_of(head) + 1)
     a.place.push(":")
     std.text.push_u64(mut a.place, col + 1)

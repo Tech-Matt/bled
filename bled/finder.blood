@@ -2,7 +2,7 @@
 namespace bled.finder
 
 @derive(Copy, Eq)
-pub enum Kind { Files, Tabs, Grep }
+pub enum Kind { Files, Tabs, Grep, Commands }
 
 pub struct Finder {
     on: bool = false
@@ -11,6 +11,8 @@ pub struct Finder {
     text: str = ""
     /// Every file of the project, or the names of the tabs.
     names: Vec<str>
+    /// What goes at the right end of each, if there's anything.
+    notes: Vec<str>
     hits: Vec<bled.scout.Hit>
     /// Which names are shown, the best first.
     best: Vec<u64>
@@ -53,13 +55,14 @@ pub enum How { Here, Right, Below }
 
 priv const KEPT: u64 = 1000
 
-pub fn Finder.new() -> Finder { Finder { names: [], hits: [], best: [], rows: [], m: fuzzy.Matcher.new(.Smart) } }
+pub fn Finder.new() -> Finder { Finder { names: [], notes: [], hits: [], best: [], rows: [], m: fuzzy.Matcher.new(.Smart) } }
 
 pub fn Finder.open(mut f: Finder, kind: Kind, text: str) {
     f.on = true
     f.kind = kind
     f.text = text.clone()
     f.hits.clear()
+    f.notes.clear()
     f.at = 0
     f.first = 0
     f.stale = false
@@ -151,7 +154,7 @@ pub fn Finder.prepare(mut f: Finder, room: u64) {
         let name = f.names[f.best[i]].clone()
         let lit: Vec<u64> = []
         if !f.text.is_empty() { if f.m.match_indices(f.text, name) is .Some(x) { lit = x.positions.clone() } }
-        f.rows.push(Row { left: move name, right: "", lit: move lit, lit_right: false })
+        f.rows.push(Row { left: move name, right: if f.best[i] < f.notes.len() { f.notes[f.best[i]].clone() } else { "" }, lit: move lit, lit_right: false })
     }
 }
 

@@ -68,14 +68,16 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
         }
         3 => {
             win.mouse = [x, y]
-            if !win.held || y < 0.0 { return false }
+            if !win.held { return a.point_at(x, y) }
+            if y < 0.0 { return false }
             a.point(x, y, true)
             true
         }
         4 => {
             // Bits 16 and up say which button. 0 is the left one.
-            if (ev.mods >> 16) & 0xff != 0 || y >= a.h - bled.app.BAR_H { return false }
+            if (ev.mods >> 16) & 0xff != 0 { return false }
             win.held = a.press(x, y)
+            pump(mut win, mut a)
             true
         }
         5 => { win.held = false; false }
@@ -93,6 +95,9 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
                 else { presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" }) }
                 return true
             }
+            if ev.kind == 7 && a.chord(ev.mods, code) { pump(mut win, mut a); return true }
+            // Alt with a letter. AltGr, which types things like @ on many keyboards, is another key.
+            if ev.kind == 8 && (ev.mods & 4) != 0 { if a.alt(code.to_u32()) { return true } }
             let .Some(k) = vim_key(ev.kind, ev.mods, code) else { return false }
             a.typed(k)
             pump(mut win, mut a)
@@ -116,7 +121,7 @@ priv fn pump(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost, std.sys.F
 
 /// One key for Vim, with the clipboard filled before and passed on after, if the key uses it.
 priv fn press(mut win: Win, mut a: bled.app.App, k: u32) needs { ui.WindowHost, std.sys.Fs } {
-    if a.finder.on || a.tree.has_keys { a.key(k); return }
+    if a.is_covered() || a.tree.has_keys { a.key(k); return }
     let d = a.doc()
     if a.docs[d].vim.wants_clip(k) { if win.sh.clipboard_read() is .Some(t) { a.docs[d].vim.set_clip(t) } }
     a.key(k)
@@ -187,7 +192,8 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
             if a.quit { break }
             if handle(mut win, mut a, evs[i]) {
                 dirty = true
-                if since == 0 { since = evs[i].t_ns }
+                // Only keys count for the pulse. Opening the window takes far longer and says nothing about typing.
+                if since == 0 && (evs[i].kind == 7 || evs[i].kind == 8) { since = evs[i].t_ns }
             }
         }
         if a.tick(a.now) { dirty = true }
@@ -283,8 +289,10 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("bled: couldn't open a window")
             return 1
         }
-        if bench { bled.bench.run(mut win, mut a, !offscreen, if args.len() > 2 { args[2].clone() } else { "" }) }
-        else if shot { bled.bench.shot(mut win, mut a, args[1], if args.len() > 3 { args[3].clone() } else { "" }) }
+        if !bench && !shot && !drive { a.greet() }
+        if bench && args[1] == "" { bled.bench.drip(mut win, mut a) }
+        else if bench { bled.bench.run(mut win, mut a, !offscreen, if args.len() > 2 { args[2].clone() } else { "" }) }
+        else if shot { bled.bench.shot(mut win, mut a, args[1], if args.len() > 3 { args[3].clone() } else { "" }, if args.len() > 4 { std.num.parse_u64(args[4]) ?? 0 } else { 0 }) }
         else {
             let jobs: std.sync.Channel<bled.keeper.Order> = std.sync.Channel.unbounded()
             let done: std.sync.Channel<bled.keeper.Answer> = std.sync.Channel.unbounded()
