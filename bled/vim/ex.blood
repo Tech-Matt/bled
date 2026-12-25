@@ -7,6 +7,20 @@ pub enum Ask {
     /// `path` is empty for the file we're in.
     Write { path: str, force: bool, quit: bool }
     Open { path: str, force: bool }
+    /// A new pane next to this one or under it. Without a path it shows the same file.
+    Split { down: bool, path: str }
+    /// Look for something in all files. Empty to only open the search.
+    Grep { text: str }
+    Do { act: Act }
+}
+
+/// The commands that need nothing more than their name.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    GoLeft, GoDown, GoUp, GoRight, NextPane, ClosePane, OnlyPane
+    NextTab, PrevTab, ToTab { n: u64 }, CloseTab { force: bool }
+    Tree, Files, Tabs, Config
+    SaveAll, SaveQuitAll, QuitAll { force: bool }
 }
 
 priv struct Lines { from: u64, to: u64, given: bool }
@@ -91,7 +105,16 @@ fn Vim.command(mut v: Vim, text: str) -> bool {
         "w" | "write" => { v.ask = .Write { path: move rest, force, quit: false }; true }
         "x" | "xit" if !v.buf.is_dirty() && rest == "" => { v.ask = .Quit { force: false }; true }
         "wq" | "x" | "xit" => { v.ask = .Write { path: move rest, force, quit: true }; true }
-        "q" | "quit" | "qa" | "qall" => { v.ask = .Quit { force }; true }
+        "wa" | "wall" => v.act(.SaveAll), "wqa" | "wqall" | "xa" | "xall" => v.act(.SaveQuitAll)
+        "qa" | "qall" | "quita" | "quitall" => v.act(.QuitAll { force })
+        "bd" | "bdelete" | "tabc" | "tabclose" => v.act(.CloseTab { force })
+        "bn" | "bnext" | "tabn" | "tabnext" => v.act(.NextTab), "bp" | "bprevious" | "bN" | "tabp" | "tabprevious" => v.act(.PrevTab)
+        "clo" | "close" => v.act(.ClosePane), "on" | "only" => v.act(.OnlyPane)
+        "ls" | "buffers" | "files" => v.act(.Tabs), "config" => v.act(.Config)
+        "sp" | "split" | "new" => { v.ask = .Split { down: true, path: move rest }; true }
+        "vs" | "vsplit" | "vsp" => { v.ask = .Split { down: false, path: move rest }; true }
+        "gr" | "grep" => { v.ask = .Grep { text: move rest }; true }
+        "q" | "quit" => { v.ask = .Quit { force }; true }
         "e" | "edit" => { v.ask = .Open { path: move rest, force }; true }
         "noh" | "nohlsearch" => { v.search.lit = false; true }
         "u" | "undo" => v.undo(1), "red" | "redo" => v.redo(1)
@@ -99,6 +122,8 @@ fn Vim.command(mut v: Vim, text: str) -> bool {
         _ => v.sorry("Bled doesn't know :$name")
     }
 }
+
+fn Vim.act(mut v: Vim, act: Act) -> bool { v.ask = .Do { act }; true }
 
 /// Says why something didn't work, and counts as a failure so macros stop.
 fn Vim.sorry(mut v: Vim, why: str) -> bool { v.message = why.clone(); false }

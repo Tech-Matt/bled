@@ -5,6 +5,8 @@ pub struct Theme {
     bg: u32 = 0x140306
     line: u32 = 0x26070c
     select: u32 = 0x5a0d17
+    /// Lines between panes.
+    edge: u32 = 0x4a0c15
     bar: u32 = 0x6e0a16
     /// The bar while typing, and while something is selected.
     bar_insert: u32 = 0xa80f20

@@ -1,0 +1,200 @@
+/// One open file: its text, where it lives on disk, and what the journal knows about it. Several
+/// panes can show the same one.
+namespace bled.doc
+
+pub struct Doc {
+    /// Never used twice, so answers from the background find the right file after others were closed.
+    id: u64
+    vim: bled.vim.Vim
+    /// What to call it, and where it really is. Both empty for a text without a file.
+    file: str = ""
+    path: str = ""
+    ends: bled.disk.Ends = bled.disk.Ends {}
+    stamp: bled.disk.Stamp = bled.disk.Stamp {}
+    /// Where journals go, if there's a home folder to put them in.
+    state: Option<str>
+    pid: u32
+    /// Work for the keeper, in order.
+    jobs: Vec<bled.keeper.Job>
+    /// Changes the journal doesn't have yet.
+    unsent: std.bytes.Bytes
+    /// Saves on their way, and the step of history the last one wrote.
+    saving: u64 = 0
+    saved_step: u64 = 0
+    /// Close it as soon as it's saved.
+    leaving: bool = false
+    /// What the file looked like when we last said that something else had changed it.
+    told: bled.disk.Stamp = bled.disk.Stamp {}
+    note: str = ""
+    /// Where a pane had scrolled to when it last showed this, and the colours it had worked out.
+    /// Without those, coming back to the end of a big file means colouring everything above it again.
+    top: f64 = 0.0
+    left: u64 = 0
+    spare: Vec<bled.syn.Highlighter>
+}
+
+pub fn Doc.new(id: u64, state: Option<str>, pid: u32) -> Doc {
+    let buf = bled.text.Buffer.from_bytes("")
+    Doc { id, vim: bled.vim.Vim.new(move buf), state: state.clone(), pid, jobs: [], unsent: std.bytes.Bytes.with_capacity(4096), spare: [] }
+}
+
+/// Nothing opened and nothing typed, so another file can take its place.
+pub fn Doc.is_blank(d: Doc) -> bool { d.path.is_empty() && d.vim.buf.rope.len() == 0 && !d.vim.buf.is_dirty() && d.vim.mode == .Normal }
+
+/// Takes in a file that's been read, and brings back what a crash left unsaved.
+pub fn Doc.take(mut d: Doc, name: str, move f: bled.disk.Loaded) needs { std.sys.Fs } {
+    d.file = name.clone()
+    d.path = f.path.clone()
+    d.ends = f.ends
+    d.stamp = f.stamp
+    d.told = f.stamp
+    d.note = if f.exists { "" } else { "New file" }
+    d.vim.swap(move f.buf)
+    d.vim.buf.log.on = true
+    d.unsent.clear()
+    d.spare.clear()
+    d.top = 0.0
+    d.left = 0
+    d.track(true)
+}
+
+/// Tells the keeper which file our changes belong to from now on.
+fn Doc.track(mut d: Doc, look: bool) needs { std.sys.Fs } {
+    let .Some(state) = d.state else { return }
+    let journal = bled.journal.place(state, d.path)
+    let len = d.vim.buf.rope.len()
+    let on = !look || d.recover(journal, len)
+    d.jobs.push(.Base {
+        journal: if on { move journal } else { "" }
+        base: bled.journal.Base { path: d.path.clone(), stamp: d.stamp, text_len: len }
+    })
+    d.settle()
+}
+
+/// Plays back a journal that a crash left behind. False means it isn't ours to touch, because
+/// another Bled is using it right now.
+priv fn Doc.recover(mut d: Doc, journal: str, len: u64) -> bool needs { std.sys.Fs } {
+    let j = std.sys.Fs.read(journal) catch { e => {
+        if e.kind == .NotFound { return true }
+        // There may be work in there, and starting a new journal would replace it.
+        d.note = "Can't read $journal, so a crash would lose your changes"
+        return false
+    } }
+    if bled.journal.read_base(j) is .Some(f) {
+        if f.pid != d.pid && bled.keeper.is_running(f.pid) {
+            d.note = "Another Bled has unsaved changes in this file"
+            return false
+        }
+        let file = std.sys.Fs.read(d.path) catch { _ => [] }
+        let at: Option<u64> = if f.base.path == d.path { bled.journal.start(j, f, d.stamp, file) } else { .None }
+        if at is .Some(from) {
+            if from != f.at || f.base.text_len == len {
+                let n = bled.journal.replay(j, from, mut d.vim.buf)
+                if n > 0 { d.note = "Brought back your unsaved changes. u shows the file as it was saved" }
+                return true
+            }
+        }
+    }
+    // It doesn't fit the file any more, but it's still somebody's work, so it isn't ours to delete.
+    let kept = "$journal.${d.stamp.modified}.kept"
+    std.sys.Fs.rename(journal, kept) catch { _ => {
+        d.note = "Unsaved changes from a crash are in $journal, so a crash now would lose your new ones"
+        return false
+    } }
+    d.note = "The file changed after a crash, so I kept your unsaved changes in $kept"
+    true
+}
+
+/// Everything here that has to follow the text. Panes have to look at the log before this empties it.
+pub fn Doc.settle(mut d: Doc) {
+    if d.vim.buf.log.edits.is_empty() { return }
+    for s in mut d.spare { s.follow(d.vim.buf.log) }
+    d.vim.wounds.follow(d.vim.buf.log, d.vim.now)
+    d.vim.wounds.seen = 0
+    if !d.path.is_empty() { bled.journal.put_edits(mut d.unsent, d.vim.buf.log) }
+    d.vim.buf.log.clear()
+}
+
+/// Hands the changes so far to the keeper.
+pub fn Doc.flush(mut d: Doc) {
+    if d.unsent.is_empty() { return }
+    // A copy, so `unsent` keeps its room and the next key doesn't have to ask for memory.
+    d.jobs.push(.Log { bytes: d.unsent.clone().into_vec() })
+    d.unsent.clear()
+}
+
+/// The changes are saved or not wanted, so the journal goes.
+pub fn Doc.forget(mut d: Doc) { d.unsent.clear(); d.jobs.push(.Forget) }
+
+/// Starts saving. True if there's something on its way.
+pub fn Doc.write(mut d: Doc, name: str, force: bool) -> bool needs { std.sys.Fs } {
+    let path = d.path.clone()
+    if !name.is_empty() {
+        path = std.sys.Fs.resolve(name) catch { e => { d.note = "Can't save $name: ${bled.disk.why(e)}"; return false } }
+    }
+    if path.is_empty() { d.note = "This text has no name yet. Use :w name"; return false }
+    let own = path == d.path || d.path.is_empty()
+    let now = bled.disk.stamp_of(path)
+    let gone = now == (bled.disk.Stamp {})
+    if !force && path == d.path && now != d.stamp {
+        d.note = if gone { "The file was deleted or moved. :w! writes it again" }
+            else { "Something else changed this file. :w! replaces it, :e! loads it" }
+        return false
+    }
+    if !force && path != d.path && !gone { d.note = "$name is there already. :w! replaces it"; return false }
+    if d.path.is_empty() {
+        d.file = name.clone()
+        d.path = path.clone()
+        d.spare.clear()
+        d.vim.buf.log.on = true
+        d.track(false)
+    }
+    d.flush()
+    let bytes = bled.disk.to_disk(d.vim.buf.rope, d.ends)
+    d.jobs.push(.Save { path: move path, bytes: bytes.into_vec(), own, text_len: d.vim.buf.rope.len() })
+    d.saving += 1
+    if own { d.saved_step = d.vim.buf.now }
+    true
+}
+
+/// What came back from the keeper.
+pub fn Doc.done(mut d: Doc, move back: bled.keeper.Done) {
+    match move back {
+        .Saved { path, stamp, own, bytes } => {
+            d.saving -= 1
+            if own {
+                d.stamp = stamp
+                d.told = stamp
+                d.vim.buf.saved = d.saved_step
+                d.ends.blank = bytes == 0
+            }
+            d.note = "Saved ${if own { d.file.clone() } else { move path }}, ${size(bytes)}"
+        }
+        .Failed { path, why } => {
+            d.saving -= 1
+            d.leaving = false
+            d.note = "Couldn't save $path: $why"
+        }
+        .Exposed { why } => { d.note = "A crash would lose your changes: $why" }
+    }
+}
+
+pub fn size(n: u64) -> str {
+    if n < 1000 { return "$n bytes" }
+    if n < 1_000_000 { return "${n / 1000}.${n % 1000 / 100} kB" }
+    "${n / 1_000_000}.${n % 1_000_000 / 100_000} MB"
+}
+
+/// Takes the file from disk again, as one step that `u` can take back. Only what's different gets
+/// changed, so the cursor stays where it was and Fresh blood shows what the other program did.
+pub fn Doc.reload(mut d: Doc) -> bool needs { std.sys.Fs } {
+    let f = bled.disk.load(d.path) catch { e => { d.note = "Can't open ${d.file}: ${e.why}"; return false } }
+    d.settle()
+    let cuts = bled.text.changes(d.vim.buf.rope, f.buf.rope)
+    d.vim.absorb(f.buf.rope, cuts.view_of())
+    d.vim.buf.saved = d.vim.buf.now
+    d.ends = f.ends
+    d.stamp = f.stamp
+    d.told = f.stamp
+    true
+}

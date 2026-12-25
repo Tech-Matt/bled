@@ -306,6 +306,10 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
         if v.wounds.list.is_empty() { return v.sorry("Nothing has changed yet") }
     }
     if (c.key == '*' || c.key == '#') && (c.pre == 0 || c.pre == 'g') && !v.look_for_word(c.key == '#', c.pre == 'g') { return false }
+    if c.pre == ctrl('w') { return v.pane_key(c.key) }
+    if c.pre == 'g' && (c.key == 't' || c.key == 'T') && c.op == .None {
+        return v.act(if c.key == 'T' { .PrevTab } else if c.count > 0 { .ToTab { n: c.count - 1 } } else { .NextTab })
+    }
     if v.is_visual() { return v.run_visual(c) }
     if c.op != .None { return v.operate(c) }
     if v.motion(c) is .Some(m) { return v.go(m, c.count) }
@@ -362,7 +366,32 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
 
 /// The keys behind Space, which are Bled's own.
 fn Vim.special(mut v: Vim, k: u32) -> bool {
-    match k { 'h' => v.start_hunt(), 'v' => v.start_vein(), _ => false }
+    match k {
+        'h' => v.start_hunt(), 'v' => v.start_vein()
+        'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree)
+        // What's selected, or the word here with `*`.
+        '/' | '*' => {
+            let text = ""
+            let r = v.buf.rope
+            let head = v.sels[v.main()].head
+            if v.mode == .Visual { let g = v.selected(.Visual)[v.main()]; if r.line_of(g.from) == r.line_of(g.to) { r.to_text(g.from, g.to, mut text) } }
+            else if k == '*' { if near_word(r, head) is .Some(w) { r.to_text(w.lo, w.hi, mut text) } }
+            v.ask = .Grep { text: quote(text) }
+            true
+        }
+        _ => false
+    }
+}
+
+/// The keys after Ctrl-W. They work with and without Ctrl still held, like in Vim.
+fn Vim.pane_key(mut v: Vim, k: u32) -> bool {
+    match if k < 27 { k + 96 } else { k } {
+        'h' | K_LEFT => v.act(.GoLeft), 'j' | K_DOWN => v.act(.GoDown), 'k' | K_UP => v.act(.GoUp), 'l' | K_RIGHT => v.act(.GoRight)
+        'w' => v.act(.NextPane), 'c' | 'q' => v.act(.ClosePane), 'o' => v.act(.OnlyPane)
+        's' => { v.ask = .Split { down: true, path: "" }; true }
+        'v' => { v.ask = .Split { down: false, path: "" }; true }
+        _ => false
+    }
 }
 
 fn short(c: Cmd, op: Op, key: u32) -> Cmd { Cmd { count: c.count, reg: c.reg, op, key } }

@@ -1,0 +1,212 @@
+/// Several files and several panes at once.
+namespace bled.desk_tests
+
+priv fn sit(dir: str) -> bled.app.App {
+    let a = bled.app.App.new(.Some("$dir/state"), 1)
+    a.w = 900.0
+    a.h = 626.0
+    a.arrange()
+    a
+}
+
+priv fn keys(mut a: bled.app.App, mut k: bled.keeper.Keepers, s: str) needs { std.sys.Fs, std.os.Libc } {
+    for c in std.text.chars(s) { let x: u32 = c; a.key(x); if !a.quit { a.prepare() } }
+    work(mut a, mut k)
+}
+
+priv fn work(mut a: bled.app.App, mut k: bled.keeper.Keepers) needs { std.sys.Fs, std.os.Libc } {
+    a.flush()
+    // Closing a file after its save makes new orders.
+    for _i in 0..3u64 { for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } } }
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs, std.test.Asserts } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch { _ => { assert false } }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "(nothing)" } }
+
+priv fn text(a: bled.app.App, i: u64) -> str {
+    let out = ""
+    a.docs[i].vim.buf.rope.to_text(0, a.docs[i].vim.buf.rope.len(), mut out)
+    out
+}
+
+test "tabs: open, switch, close, and one journal each" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = dir.path()
+        for n in ["a", "b", "c"] { put("$p/$n.txt", "$n\n") }
+        let a = sit(p)
+        let k = bled.keeper.Keepers.new(1)
+        for n in ["a", "b", "c"] { assert a.open("$p/$n.txt") }
+        assert a.docs.len() == 3 && a.doc() == 2
+        // Opening one again goes to it instead.
+        assert a.open("$p/a.txt")
+        assert a.docs.len() == 3 && a.doc() == 0
+        keys(mut a, mut k, "AX\u{1b}gtAY\u{1b}")
+        assert text(a, 0) == "aX" && text(a, 1) == "bY"
+        assert bled.keeper.owner(bled.journal.place("$p/state", a.docs[0].path)) is .Some(1)
+        assert bled.keeper.owner(bled.journal.place("$p/state", a.docs[1].path)) is .Some(1)
+        // Undo belongs to the file, not to the editor.
+        keys(mut a, mut k, "gTu3gt")
+        assert text(a, 0) == "a" && text(a, 1) == "bY" && a.doc() == 2
+        keys(mut a, mut k, "2gt:q\r")
+        assert a.docs.len() == 3 && a.note.contains("unsaved")
+        keys(mut a, mut k, ":wq\r")
+        assert read("$p/b.txt") == "bY\n" && a.docs.len() == 2
+        keys(mut a, mut k, ":q\r")
+        assert a.docs.len() == 1 && !a.quit
+        keys(mut a, mut k, ":q\r")
+        assert a.quit
+        let left = std.sys.Fs.list("$p/state") catch { _ => [] }
+        assert left.len() == 0
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "save all and leave, and refuse to leave when something would be lost" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = dir.path()
+        for n in ["a", "b"] { put("$p/$n.txt", "$n\n") }
+        let a = sit(p)
+        let k = bled.keeper.Keepers.new(1)
+        for n in ["a", "b"] { assert a.open("$p/$n.txt"); keys(mut a, mut k, "x") }
+        keys(mut a, mut k, ":qa\r")
+        assert !a.quit
+        keys(mut a, mut k, ":wqa\r")
+        assert a.quit && read("$p/a.txt") == "\n" && read("$p/b.txt") == "\n"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "one file in two panes: the other one follows and keeps its place" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let f = "${dir.path()}/a.txt"
+        let long = ""
+        for i in 0..200u64 { long.push("line $i\n") }
+        put(f, long)
+        let a = sit(dir.path())
+        let k = bled.keeper.Keepers.new(1)
+        assert a.open(f)
+        keys(mut a, mut k, "100G\u{17}v")
+        assert a.panes.len() == 2 && a.at == 1
+        assert a.panes[0].x1 == 0.5 && a.panes[1].x0 == 0.5
+        let (top, first) = (a.panes[0].top, a.panes[0].first)
+        // Three new lines at the top push the other view down, so it still shows the same text.
+        keys(mut a, mut k, "ggO1\r2\r3\u{1b}")
+        assert a.panes[0].first == first + 3 && a.panes[0].top == top + 60.0
+        let r = a.docs[0].vim.buf.rope
+        assert r.line_of(a.panes[0].sels[0].head) == 102
+        // Going there gives that cursor back, and undo is shared.
+        keys(mut a, mut k, "\u{17}h")
+        assert a.at == 0 && a.docs[0].vim.buf.rope.line_of(a.docs[0].vim.sels[0].head) == 102
+        keys(mut a, mut k, "u")
+        assert text(a, 0) == long[0..long.len() - 1].clone()
+        // Closing gives the room back.
+        keys(mut a, mut k, ":q\r")
+        assert a.panes.len() == 1 && a.panes[0].x0 == 0.0 && a.panes[0].x1 == 1.0 && a.panes[0].active
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "panes: find the way around" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        let k = bled.keeper.Keepers.new(1)
+        // Left, and on the right one over the other.
+        keys(mut a, mut k, "\u{17}v\u{17}s")
+        assert a.panes.len() == 3 && a.at == 2
+        let way: Vec<u64> = []
+        for s in ["k", "h", "l", "j", "h", "w", "w", "w"] { keys(mut a, mut k, "\u{17}$s"); way.push(a.at) }
+        assert way.view_of() == [1, 0, 1, 2, 0, 1, 2, 0]
+        assert a.pane_at(700.0, 400.0) is .Some(2) && a.pane_at(700.0, 100.0) is .Some(1) && a.pane_at(10.0, 400.0) is .Some(0)
+        assert a.press(700.0, 400.0)
+        assert a.at == 2
+        keys(mut a, mut k, "\u{17}o")
+        assert a.panes.len() == 1
+    }
+}
+
+/// Whatever happens, the panes have to cover everything exactly once, exactly one has the keys, and
+/// what they colour has to be what's in the text.
+test "random splits, tabs and edits never disagree" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = dir.path()
+        for n in ["a", "b", "c"] {
+            let t = ""
+            for i in 0..60u64 { t.push("fn $n$i() { let x = \"$i\"; /* y */ }\n") }
+            put("$p/$n.rs", t)
+        }
+        let moves = ["\u{17}v", "\u{17}s", "\u{17}c", "\u{17}h", "\u{17}j", "\u{17}k", "\u{17}l", "\u{17}w", "\u{17}o", "gt", "gT", "dd", "ox /*\u{1b}", "yyP", "u", "\u{12}", "G", "gg", ":e $p/a.rs\r", ":e $p/b.rs\r", ":e $p/c.rs\r", ":bd!\r", ":w\r", ":q\r", "10j", "v3j", "ix", "/fn b\r", ":%s/x/yy/g\r", " h", "d"]
+        let seed: u64 = 5
+        let bad = ""
+        for _round in 0..25u64 {
+            let a = sit(p)
+            let k = bled.keeper.Keepers.new(1)
+            assert a.open("$p/a.rs")
+            let did = ""
+            for _i in 0..60u64 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                let m = moves[seed / 65536 % moves.len()].clone()
+                did.push(" $m")
+                keys(mut a, mut k, m)
+                if a.quit { break }
+                let area = 0.0
+                let active: u64 = 0
+                for i in 0..a.panes.len() {
+                    let q = a.panes[i]
+                    area += (q.x1 - q.x0) * (q.y1 - q.y0)
+                    if q.active { active += 1; if i != a.at { bad.push("focus") } }
+                    let r = a.docs[q.doc].vim.buf.rope
+                    let line = ""
+                    for n in q.first..q.last {
+                        r.to_text(r.line_start(n), r.line_end(n), mut line)
+                        if line != q.syn.rows[bled.syn.slot(n)].text { bad.push("stale line $n") }
+                    }
+                    for s in q.sels { if !q.active && s.head > r.len() { bad.push("cursor") } }
+                }
+                if area != 1.0 || active != 1 { bad.push("area $area active $active") }
+                if bad != "" { bad.push(" after$did"); break }
+            }
+            if bad != "" { break }
+        }
+        assert bad == ""
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "changes turns one text into another" {
+    let seed: u64 = 11
+    let bad: u64 = 0
+    for round in 0..400u64 {
+        let old = ""
+        let new = ""
+        for _i in 0..(round % 30) {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let word = ["a", "b", "", "same", "x y"][seed / 65536 % 5]
+            let way = seed / 1024 % 6
+            if way != 0 { old.push(word); if way != 5 || round % 3 == 0 { old.push("\n") } }
+            if way != 1 { new.push(if way == 2 { "other" } else { word }); if way != 4 || round % 3 == 0 { new.push("\n") } }
+        }
+        let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(old))
+        let b = bled.text.Rope.from_bytes(new)
+        let cuts = bled.text.changes(v.buf.rope, b)
+        v.absorb(b, cuts.view_of())
+        let got = ""
+        v.buf.rope.to_text(0, v.buf.rope.len(), mut got)
+        if got != new { bad += 1 }
+        if v.buf.now != 0 { let _ = v.key('u') }
+        v.buf.rope.to_text(0, v.buf.rope.len(), mut got)
+        if got != old { bad += 1 }
+        if old == new && cuts.len() > 0 { bad += 1 }
+    }
+    assert bad == 0
+    // One changed line in the middle is one small cut.
+    let a = bled.text.Rope.from_bytes("1\n2\n3\n4\n5")
+    let b = bled.text.Rope.from_bytes("1\n2\nx\n4\n5\n6")
+    assert bled.text.changes(a, b).len() == 2
+}

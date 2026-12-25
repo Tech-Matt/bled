@@ -11,85 +11,126 @@ priv fn put(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, hex: u3
     let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(x, y, w, a.line_h), color: bled.theme.ink(hex), font, rgb: .Some(bled.theme.bytes(hex)) })
 }
 
-/// Draws the whole window as flat rectangles and text runs on one node.
+/// Draws the whole window as flat rectangles and text runs.
 ///
 /// Every row could be a widget, but then the layout engine would visit a few hundred of them per
 /// frame to find out what we already know: every row has the same height.
 pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
     let t = a.theme
-    let shade = if a.vim.hunt.on { t.bar_visual } else { match a.vim.mode { .Insert | .Replace => t.bar_insert, .Normal => t.bar, _ => t.bar_visual } }
+    let vim = a.docs[a.doc()].vim
+    let shade = if vim.hunt.on { t.bar_visual } else { match vim.mode { .Insert | .Replace => t.bar_insert, .Normal => t.bar, _ => t.bar_visual } }
     let ground = v.style(ui.Style { bg: .Some(bled.theme.ink(t.bg)), clip_children: true })
     let red = v.style(ui.Style { bg: .Some(bled.theme.ink(shade)), clip_children: true })
-    // Within one node ui puts all text above all rectangles, so the bar can't cover a half-visible
-    // last row. It needs a node of its own, and the code has to be clipped where the bar begins. The
-    // line numbers get one too, or a line that's scrolled sideways would run through them.
-    v.col("root", ui.Box { h: .Fill }) { mut v =>
-        if a.is_empty() { v.col("code", ui.Box { h: .Fixed { pt: a.text_h() }, style: ground }) { mut v => welcome(mut v, a) } }
+    let line = v.style(ui.Style { bg: .Some(bled.theme.ink(t.edge)) })
+    // Within one node ui puts all text above all rectangles, so whatever has to cover text needs a
+    // node of its own, and the code has to be clipped where the bar begins. The line numbers get one
+    // too, or a line that's scrolled sideways would run through them.
+    v.zstack_box(ui.Box { h: .Fill, style: line }) { mut v =>
+        if a.is_empty() { place(mut v, 0, Spot { x: 0.0, y: 0.0, w: a.w, h: a.h - bled.app.BAR_H }, ground, { mut v => welcome(mut v, a) }) }
         else {
-            v.row("body", ui.Box { h: .Fixed { pt: a.text_h() }, style: ground }) { mut v =>
-                v.col("gutter", ui.Box { w: .Fixed { pt: a.gutter_w() }, h: .Fill }) { mut v => gutter(mut v, a) }
-                v.col("code", ui.Box { w: .Fixed { pt: std.num.max(a.w - a.gutter_w(), 0.0) }, h: .Fill, style: ground }) { mut v =>
-                    for i in a.first..a.last { row(mut v, a, i) }
-                }
+            for i in 0..a.panes.len() {
+                let p = a.panes[i]
+                if p.head > 0.0 { place(mut v, 100 + i, Spot { x: p.x, y: p.y - p.head, w: p.w, h: p.head }, ground, { mut v => title(mut v, a, i) }) }
+                place(mut v, 200 + i, Spot { x: p.x, y: p.y, w: p.gutter_w(a.docs[p.doc]), h: p.h }, ground, { mut v => gutter(mut v, a, i) })
+                let g = p.gutter_w(a.docs[p.doc])
+                place(mut v, 300 + i, Spot { x: p.x + g, y: p.y, w: std.num.max(p.w - g, 0.0), h: p.h }, ground, { mut v => for k in p.first..p.last { row(mut v, a, p, a.docs[p.doc], k) } })
             }
+            if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: 0.0, w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
         }
-        v.col("bar", ui.Box { h: .Fixed { pt: bled.app.BAR_H }, style: red }) { mut v => bar(mut v, a) }
+        place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
     }
 }
 
-priv fn y_of(a: bled.app.App, i: u64) -> f32 { (i.to_f64() * a.line_h.to_f64() - a.top).to_f32() }
+@derive(Copy)
+priv struct Spot { x: f32, y: f32, w: f32, h: f32 }
 
-priv fn gutter(mut v: ui.View<u8>, a: bled.app.App) {
-    let now = a.vim.buf.rope.line_of(a.vim.sels[a.vim.main()].head)
+/// A node of its own at a fixed place in the window.
+priv fn place(mut v: ui.View<u8>, key: u64, s: Spot, style: ui.StyleId, body: |mut ui.View<u8>| -> ()) {
+    v.stack_ix(key, ui.Box { h: .Fill, pad: ui.Insets { left: s.x, top: s.y } }) { mut v =>
+        v.zstack_box(ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, style }) { mut v => body(mut v) }
+    }
+}
+
+/// The files that are open.
+priv fn tabs(mut v: ui.View<u8>, a: bled.app.App) {
+    let t = a.theme
+    let x = 0.0 - a.tabs_left()
+    let y = (bled.app.TABS_H - a.line_h) / 2.0
+    for i in 0..a.docs.len() {
+        let w = a.tab_w(i)
+        let here = i == a.doc()
+        if x + w > 0.0 && x < a.w {
+            if here { rect(mut v, x, 0.0, w, bled.app.TABS_H, t.line); rect(mut v, x, 0.0, w, 2.0, t.cursor) }
+            if a.docs[i].vim.buf.is_dirty() { put(mut v, a, x + a.cell_w * 0.5, y, "●", t.gutter_now) }
+            put(mut v, a, x + a.cell_w * 2.0, y, a.tab_name(i), if here { t.text } else { t.comment })
+        }
+        x += w
+    }
+}
+
+/// The name over a pane, so you can tell two of them apart.
+priv fn title(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
+    let p = a.panes[i]
+    if p.active { rect(mut v, 0.0, 0.0, p.w, p.head, a.theme.line) }
+    put(mut v, a, bled.pane.PAD, (p.head - a.line_h) / 2.0, if a.docs[p.doc].file.is_empty() { "no name" } else { a.docs[p.doc].file.clone() }, if p.active { a.theme.text } else { a.theme.comment })
+}
+
+priv fn y_of(p: bled.pane.Pane, i: u64) -> f32 { (i.to_f64() * p.line_h.to_f64() - p.top).to_f32() }
+
+priv fn gutter(mut v: ui.View<u8>, a: bled.app.App, at: u64) {
+    let p = a.panes[at]
+    let d = a.docs[p.doc]
+    let wide = p.gutter_w(d)
+    let now = d.vim.buf.rope.line_of(p.focus(d))
     let number: str = ""
-    for i in a.first..a.last {
-        let y = y_of(a, i)
-        if i == now { rect(mut v, 0.0, y, a.gutter_w(), a.line_h, a.theme.line) }
-        let fresh = a.freshness(i)
+    for i in p.first..p.last {
+        let y = y_of(p, i)
+        if i == now { rect(mut v, 0.0, y, wide, a.line_h, a.theme.line) }
+        let fresh = p.freshness(d, i)
         if fresh < bled.wound.DRY.len { rect(mut v, 0.0, y, 3.0, a.line_h, a.theme.wetted(a.theme.bg, fresh)) }
         number.clear()
         std.text.push_u64(mut number, i + 1)
-        put(mut v, a, a.gutter_w() - (number.len() + 1).to_f32() * a.cell_w, y, number, if i == now { a.theme.gutter_now } else { a.theme.gutter })
+        put(mut v, a, wide - (number.len() + 1).to_f32() * a.cell_w, y, number, if i == now { a.theme.gutter_now } else { a.theme.gutter })
     }
 }
 
 /// One row: first what's behind the text, then the text.
-priv fn row(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
+priv fn row(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, d: bled.doc.Doc, i: u64) {
     let t = a.theme
-    let y = y_of(a, i)
-    let k = i - a.first
-    let end = a.left + a.cols() + 1
-    if i == a.vim.buf.rope.line_of(a.vim.sels[a.vim.main()].head) && !a.vim.is_visual() { rect(mut v, 0.0, y, a.w, a.line_h, t.line) }
-    for m in a.rows[k].from..a.rows[k].to {
-        let mark = a.marks[m]
-        let from = std.num.max(mark.from, a.left)
+    let y = y_of(p, i)
+    let k = i - p.first
+    let end = p.left + p.cols(d) + 1
+    if i == d.vim.buf.rope.line_of(p.focus(d)) && p.active && !d.vim.is_visual() { rect(mut v, 0.0, y, a.w, a.line_h, t.line) }
+    for m in p.rows[k].from..p.rows[k].to {
+        let mark = p.marks[m]
+        let from = std.num.max(mark.from, p.left)
         let to = std.num.min(mark.to, end)
         if to <= from && mark.look != .Cursor { continue }
-        if mark.from >= end || (mark.look == .Cursor && mark.from < a.left) { continue }
-        let x = bled.app.PAD + (from - a.left).to_f32() * a.cell_w
+        if mark.from >= end || (mark.look == .Cursor && mark.from < p.left) { continue }
+        let x = bled.pane.PAD + (from - p.left).to_f32() * a.cell_w
         let w = (to - from).to_f32() * a.cell_w
         match mark.look {
             .Match => rect(mut v, x, y, w, a.line_h, t.found)
             .Peek => rect(mut v, x, y, w, a.line_h, t.found_now)
             .Select => rect(mut v, x, y, w, a.line_h, t.select)
-            .Cursor => cursor(mut v, a, x, y, w)
+            .Cursor => cursor(mut v, a, p, x, y, w)
             .Prey => rect(mut v, x, y, w, a.line_h, t.select)
             .Taken | .Aim => rect(mut v, x, y, w, a.line_h, t.aim)
             .Now => frame(mut v, a, x, y, w, t.aim_text)
             .Wet => ()
         }
     }
-    for m in a.rows[k].from..a.rows[k].to {
-        let mark = a.marks[m]
-        if mark.look != .Aim || mark.from < a.left || mark.from >= end { continue }
-        let g = a.aims[mark.level]
-        let x = bled.app.PAD + (mark.from - a.left).to_f32() * a.cell_w
+    for m in p.rows[k].from..p.rows[k].to {
+        let mark = p.marks[m]
+        if mark.look != .Aim || mark.from < p.left || mark.from >= end { continue }
+        let g = p.aims[mark.level]
+        let x = bled.pane.PAD + (mark.from - p.left).to_f32() * a.cell_w
         put(mut v, a, x, y, std.text.from_scalar(g.key), t.aim_text)
         if g.then != 0 { put(mut v, a, x + a.cell_w, y, std.text.from_scalar(g.then), t.aim_text) }
     }
-    let r = a.rows[k]
-    if r.is_part { text(mut v, a, k, r.part, [], r.part_col, y, end) }
-    else { text(mut v, a, k, a.syn.rows[bled.syn.slot(i)].text, a.syn.row(i), 0, y, end) }
+    let r = p.rows[k]
+    if r.is_part { text(mut v, a, p, k, r.part, [], r.part_col, y, end) }
+    else { text(mut v, a, p, k, p.syn.rows[bled.syn.slot(i)].text, p.syn.row(i), 0, y, end) }
 }
 
 priv fn frame(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, hex: u32) {
@@ -99,15 +140,20 @@ priv fn frame(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, hex: 
     rect(mut v, x + w - 1.0, y, 1.0, a.line_h, hex)
 }
 
+/// The cursor of the pane with the keys, in the window with the keys.
+priv fn is_live(a: bled.app.App, p: bled.pane.Pane) -> bool { a.focused && p.active && a.docs[p.doc].vim.prompt() is .None }
+priv fn is_thin(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && (a.docs[p.doc].vim.mode == .Insert || a.docs[p.doc].vim.mode == .Replace) }
+priv fn is_solid(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && !is_thin(a, p) }
+
 /// A block, a bar or an underline, so you can see the mode without looking away from the text.
-priv fn cursor(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32) {
+priv fn cursor(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, x: f32, y: f32, w: f32) {
     let hex = a.theme.cursor
     // The search line has the cursor while you're typing there, and another window may have it too.
-    if !a.focused || a.vim.prompt() is .Some(_) {
+    if !is_solid(a, p) && !is_thin(a, p) {
         frame(mut v, a, x, y, w, hex)
         return
     }
-    match a.vim.mode {
+    match a.docs[p.doc].vim.mode {
         .Insert => rect(mut v, x - 1.0, y + 1.0, 2.0, a.line_h - 2.0, hex)
         .Replace => rect(mut v, x, y + a.line_h - 3.0, w, 3.0, hex)
         _ => rect(mut v, x, y, w, a.line_h, hex)
@@ -127,11 +173,11 @@ priv struct Zone {
     wet: u64 = 4
 }
 
-priv fn zone(a: bled.app.App, k: u64, col: u64) -> Zone {
+priv fn zone(a: bled.app.App, p: bled.pane.Pane, k: u64, col: u64) -> Zone {
     let z = Zone {}
-    let solid = a.focused && a.vim.mode != .Insert && a.vim.mode != .Replace && a.vim.prompt() is .None
-    for i in a.rows[k].from..a.rows[k].to {
-        let m = a.marks[i]
+    let solid = is_solid(a, p)
+    for i in p.rows[k].from..p.rows[k].to {
+        let m = p.marks[i]
         if m.look == .Cursor && !solid { continue }
         if col < m.from { z.to = std.num.min(z.to, m.from); continue }
         if col >= m.to { continue }
@@ -147,13 +193,14 @@ priv fn zone(a: bled.app.App, k: u64, col: u64) -> Zone {
 /// One line of code, starting in column `col`. Neighbours with the same colour share a run, and
 /// anything outside the window is skipped, so a minified file with one enormous line costs the same
 /// as any other.
-priv fn text(mut v: ui.View<u8>, a: bled.app.App, k: u64, s: str, spans: [syntax.Span], from_col: u64, y: f32, end: u64) {
+priv fn text(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, k: u64, s: str, spans: [syntax.Span], from_col: u64, y: f32, end: u64) {
     let b: [u8] = s
+    let tab = a.docs[p.doc].vim.tab
     let col = from_col
     let n: u64 = 0
     let i: u64 = 0
-    let marked = a.rows[k].to > a.rows[k].from
-    let z = if marked { zone(a, k, col) } else { Zone {} }
+    let marked = p.rows[k].to > p.rows[k].from
+    let z = if marked { zone(a, p, k, col) } else { Zone {} }
     while i < b.len && col < end {
         // The next stretch of one colour.
         let hex = a.theme.text
@@ -165,27 +212,27 @@ priv fn text(mut v: ui.View<u8>, a: bled.app.App, k: u64, s: str, spans: [syntax
             while n < spans.len && a.theme.tone(spans[n].tone) == hex { to = spans[n].end; n += 1 }
         }
         while i < to && col < end {
-            if col >= z.to { z = zone(a, k, col) }
+            if col >= z.to { z = zone(a, p, k, col) }
             // Tabs and runs of spaces are gaps, not glyphs.
-            if b[i] == '\t' { col += a.vim.tab - col % a.vim.tab; i += 1; continue }
+            if b[i] == '\t' { col += tab - col % tab; i += 1; continue }
             if b[i] == ' ' { col += 1; i += 1; continue }
             let ink = if z.under { a.theme.under } else if z.bright { a.theme.aim_text } else if z.raised { a.theme.raised(hex) }
                 else if z.wet < 4 { a.theme.wetted(hex, z.wet) } else { hex }
-            let x = bled.app.PAD + (col.to_f32() - a.left.to_f32()) * a.cell_w
+            let x = bled.pane.PAD + (col.to_f32() - p.left.to_f32()) * a.cell_w
             let start = i
             let at = col
             // Everything that's one byte and one cell can go in one run.
             while i < to && col < end && col < z.to && b[i] > ' ' && b[i] < 0x7f { i += 1; col += 1
                 if i + 1 < to && b[i] == ' ' && b[i + 1] > ' ' && b[i + 1] < 0x7f && col + 1 < z.to { i += 1; col += 1 }
             }
-            if i > start { if col > a.left && !z.hidden { put(mut v, a, x, y, s[start..i], ink) }; continue }
+            if i > start { if col > p.left && !z.hidden { put(mut v, a, x, y, s[start..i], ink) }; continue }
             // Anything else goes on its own. It may come from another font with other widths, and
             // must not push the rest of the line out of its cells.
             i += 1
             while i < b.len && (b[i] & 0xc0) == 0x80 { i += 1 }
             let c = bled.vim.first_char(s[start..i])
-            col += bled.vim.width_of(c, at, a.vim.tab)
-            if col <= a.left || z.hidden { continue }
+            col += bled.vim.width_of(c, at, tab)
+            if col <= p.left || z.hidden { continue }
             // Characters you can't see get a picture, so a stray one doesn't hide.
             if c < 32 { put(mut v, a, x, y, std.text.from_scalar(0x2400 + c), a.theme.comment) }
             else if c == 0x7f { put(mut v, a, x, y, "\u{2421}", a.theme.comment) }
@@ -197,19 +244,20 @@ priv fn text(mut v: ui.View<u8>, a: bled.app.App, k: u64, s: str, spans: [syntax
 priv fn bar(mut v: ui.View<u8>, a: bled.app.App) {
     let ty = (bled.app.BAR_H - a.line_h) / 2.0
     let t = a.theme
-    put(mut v, a, bled.app.PAD, ty, bled.brand.NAME, t.wordmark)
-    let mode = if a.vim.hunt.on { "HUNT" } else if a.vim.vein { "VEIN" } else { match a.vim.mode {
+    let vim = a.docs[a.doc()].vim
+    put(mut v, a, bled.pane.PAD, ty, bled.brand.NAME, t.wordmark)
+    let mode = if vim.hunt.on { "HUNT" } else if vim.vein { "VEIN" } else { match vim.mode {
         .Normal => "NORMAL", .Insert => "INSERT", .Replace => "REPLACE"
         .Visual => "VISUAL", .VisualLine => "V-LINE", .VisualBlock => "V-BLOCK"
     } }
-    put(mut v, a, bled.app.PAD + 6.0 * a.cell_w, ty, mode, t.bar_text)
-    let x = bled.app.PAD + 15.0 * a.cell_w
-    if a.vim.buf.is_dirty() { put(mut v, a, x - 2.0 * a.cell_w, ty, "●", t.bar_text) }
-    let place_x = a.w - bled.app.PAD - cells(a.place).to_f32() * a.cell_w
+    put(mut v, a, bled.pane.PAD + 6.0 * a.cell_w, ty, mode, t.bar_text)
+    let x = bled.pane.PAD + 15.0 * a.cell_w
+    if vim.buf.is_dirty() { put(mut v, a, x - 2.0 * a.cell_w, ty, "●", t.bar_text) }
+    let place_x = a.w - bled.pane.PAD - cells(a.place).to_f32() * a.cell_w
     // A long message wins over the numbers on the right.
     let status = cells(a.status)
     put(mut v, a, x, ty, a.status, t.bar_text)
-    if a.vim.prompt() is .Some(_) { rect(mut v, x + status.to_f32() * a.cell_w, ty + 1.0, 2.0, a.line_h - 2.0, t.bar_text) }
+    if vim.prompt() is .Some(_) { rect(mut v, x + status.to_f32() * a.cell_w, ty + 1.0, 2.0, a.line_h - 2.0, t.bar_text) }
     if x + (status + 2).to_f32() * a.cell_w < place_x { put(mut v, a, place_x, ty, a.place, t.bar_text) }
 }
 
@@ -224,7 +272,7 @@ priv fn welcome(mut v: ui.View<u8>, a: bled.app.App) {
     let size: f32 = 96.0
     let big = size / a.size_pt * a.cell_w
     let x = (a.w - big * 4.0) / 2.0
-    let y = a.text_h() / 2.0 - size
+    let y = (a.h - bled.app.BAR_H) / 2.0 - size
     let red = a.theme.cursor
     let font = ui.Font { face: a.face, size_pt: size, explicit_face: true }
     let _ = v.paint_text("bled", ui.PaintText { at: ui.Rect.new(x, y, big * 8.0, size * 1.4), color: bled.theme.ink(red), font, rgb: .Some(bled.theme.bytes(red)) })

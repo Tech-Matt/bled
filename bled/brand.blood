@@ -11,3 +11,18 @@ pub fn title(file: str, dirty: bool) -> str {
     let mark = if dirty { "● " } else { "" }
     "$mark$file - $NAME"
 }
+
+/// The last part of a path.
+pub fn leaf(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
+    path[i..path.len()].clone()
+}
+
+/// The last part and the folder it's in.
+pub fn leaf_with_folder(path: str) -> str {
+    let i = path.len()
+    let slashes: u64 = 0
+    while i > 0 { if path.byte(i - 1) == '/' { slashes += 1; if slashes == 2 { break } }; i -= 1 }
+    path[i..path.len()].clone()
+}

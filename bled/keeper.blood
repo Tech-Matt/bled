@@ -11,6 +11,8 @@ pub enum Job {
     Save { path: str, bytes: Vec<u8>, own: bool, text_len: u64 }
     /// The changes aren't needed any more.
     Forget
+    /// The document is closed, and its journal is as it should be.
+    Close
 }
 
 pub enum Done {
@@ -19,6 +21,10 @@ pub enum Done {
     /// The journal can't be written, so a crash would lose work. People should know that.
     Exposed { why: str }
 }
+
+/// A job, or its answer, and the document it's for.
+pub struct Order { id: u64, job: Job }
+pub struct Answer { id: u64, done: Done }
 
 pub struct Keeper {
     journal: str
@@ -35,12 +41,31 @@ pub fn Keeper.new(pid: u32) -> Keeper {
 }
 
 /// Runs until the channel closes.
-pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, pid: u32) needs { std.sys.Fs, std.os.Libc } {
-    let k = Keeper.new(pid)
+pub fn work(jobs: std.sync.Channel<Order>, done: std.sync.Channel<Answer>, pid: u32) needs { std.sys.Fs, std.os.Libc } {
+    let all = Keepers.new(pid)
     loop {
-        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => { break } }
-        if k.run(move job) is .Some(d) { let _ = done.send(move d) }
+        let o = jobs.recv() catch { std.sync.ChannelClosed { .. } => { break } }
+        if all.run(move o) is .Some(d) { let _ = done.send(move d) }
     }
+}
+
+/// One keeper for each open document.
+pub struct Keepers { ids: Vec<u64>, list: Vec<Keeper>, pid: u32 }
+
+pub fn Keepers.new(pid: u32) -> Keepers { Keepers { ids: [], list: [], pid } }
+
+pub fn Keepers.run(mut k: Keepers, move o: Order) -> Option<Answer> needs { std.sys.Fs, std.os.Libc } {
+    let id = o.id
+    let i: u64 = 0
+    while i < k.ids.len() && k.ids[i] != id { i += 1 }
+    if i == k.ids.len() { k.ids.push(id); k.list.push(Keeper.new(k.pid)) }
+    if o.job is .Close {
+        let _ = k.ids.remove(i) catch { _ => 0 }
+        let _ = k.list.remove(i) catch { _ => { return .None } }
+        return .None
+    }
+    let .Some(done) = k.list[i].run(move o.job) else { return .None }
+    .Some(Answer { id, done: move done })
 }
 
 pub fn Keeper.run(mut k: Keeper, move job: Job) -> Option<Done> needs { std.sys.Fs, std.os.Libc } {
@@ -78,6 +103,7 @@ pub fn Keeper.run(mut k: Keeper, move job: Job) -> Option<Done> needs { std.sys.
             .Some(.Saved { path: move path, stamp, own, bytes: bytes.len() })
         }
         .Forget => { k.forget(); .None }
+        .Close => .None
     }
 }
 

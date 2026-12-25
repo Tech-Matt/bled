@@ -2,18 +2,18 @@ namespace bled.app_tests
 
 /// The editor without a window: keys go in, and the keeper runs right here instead of in the
 /// background.
-priv struct Desk { a: bled.app.App, k: bled.keeper.Keeper, dir: str }
+priv struct Desk { a: bled.app.App, k: bled.keeper.Keepers, dir: str }
 
 priv fn sit(dir: str) -> Desk {
     let a = bled.app.App.new(.Some("$dir/state"), 1)
     a.w = 800.0
     a.h = 426.0
-    Desk { a: move a, k: bled.keeper.Keeper.new(1), dir: dir.clone() }
+    Desk { a: move a, k: bled.keeper.Keepers.new(1), dir: dir.clone() }
 }
 
 priv fn work(mut d: Desk) needs { std.sys.Fs, std.os.Libc } {
     d.a.flush()
-    for j in move std.mem.take(mut d.a.jobs) { if d.k.run(move j) is .Some(r) { d.a.done(move r) } }
+    for j in move d.a.orders() { if d.k.run(move j) is .Some(r) { d.a.done(move r) } }
 }
 
 priv fn keys(mut d: Desk, s: str) needs { std.sys.Fs, std.os.Libc } {
@@ -29,7 +29,7 @@ priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path)
 
 priv fn text(d: Desk) -> str {
     let out = ""
-    d.a.vim.buf.rope.to_text(0, d.a.vim.buf.rope.len(), mut out)
+    d.a.docs[d.a.doc()].vim.buf.rope.to_text(0, d.a.docs[d.a.doc()].vim.buf.rope.len(), mut out)
     out
 }
 
@@ -41,17 +41,17 @@ test "open, change, save and quit" {
         put(f, "one\ntwo\n")
         assert d.a.open(f)
         keys(mut d, "dwiONE\u{1b}")
-        assert d.a.vim.buf.is_dirty()
+        assert d.a.docs[d.a.doc()].vim.buf.is_dirty()
         keys(mut d, ":q\r")
         assert !d.a.quit
         assert d.a.note.contains("unsaved")
         keys(mut d, ":w\r")
         assert read(f) == "ONE\ntwo\n"
-        assert !d.a.vim.buf.is_dirty()
+        assert !d.a.docs[d.a.doc()].vim.buf.is_dirty()
         keys(mut d, "u")
-        assert d.a.vim.buf.is_dirty()
+        assert d.a.docs[d.a.doc()].vim.buf.is_dirty()
         keys(mut d, "\u{12}")
-        assert !d.a.vim.buf.is_dirty()
+        assert !d.a.docs[d.a.doc()].vim.buf.is_dirty()
         keys(mut d, "Goend\u{1b}:wq\r")
         assert d.a.quit
         assert read(f) == "ONE\ntwo\nend\n"
@@ -73,7 +73,7 @@ test "a crash doesn't lose anything, and throwing changes away does" {
             assert next.a.open(f)
             work(mut next)
             assert text(next) == "onex\nb"
-            assert next.a.vim.buf.is_dirty()
+            assert next.a.docs[0].vim.buf.is_dirty()
         }
         let last = sit(dir.path())
         assert last.a.open(f)
@@ -85,7 +85,7 @@ test "a crash doesn't lose anything, and throwing changes away does" {
         let after = sit(dir.path())
         assert after.a.open(f)
         assert text(after) == "one"
-        assert !after.a.vim.buf.is_dirty()
+        assert !after.a.docs[0].vim.buf.is_dirty()
         std.test.TempDir.close_quiet(move dir)
     }
 }
@@ -126,7 +126,7 @@ test "somebody else's changes aren't overwritten without asking" {
         assert read(other) == "b\n"
         keys(mut d, ":w! $other\r")
         assert read(other) == "onemine\n"
-        assert d.a.vim.buf.is_dirty()
+        assert d.a.docs[d.a.doc()].vim.buf.is_dirty()
         keys(mut d, ":w!\r")
         assert read(f) == "onemine\n"
         std.test.TempDir.close_quiet(move dir)
@@ -162,7 +162,7 @@ test "a new text gets its name from :w" {
         let f = "${dir.path()}/new.txt"
         keys(mut d, ":w $f\r")
         assert read(f) == "hello\n"
-        assert !d.a.vim.buf.is_dirty()
+        assert !d.a.docs[d.a.doc()].vim.buf.is_dirty()
         keys(mut d, "A you\u{1b}")
         let next = sit(dir.path())
         assert next.a.open(f)
@@ -184,19 +184,19 @@ test "the view follows the cursor" {
         let off: u64 = 0
         for s in ["G", "gg", "50%", "$$", "j", "0", "\u{4}", "\u{15}", "\u{6}", "\u{2}", "L", "H", "M", "zt", "zb", "zz", "\u{5}", "\u{19}", "/line 3\r", "n", "N", "*", "G$$", "gg", "300G", "$$", "k", "^"] {
             keys(mut d, s)
-            let r = d.a.vim.buf.rope
-            let line = r.line_of(d.a.vim.sels[0].head)
-            let y = line.to_f64() * 20.0 - d.a.top
-            let col = bled.vim.column(r, d.a.vim.sels[0].head, 4)
-            if y < -0.01 || y > 380.01 || col < d.a.left || col >= d.a.left + d.a.cols() { off += 1 }
+            let r = d.a.docs[d.a.doc()].vim.buf.rope
+            let line = r.line_of(d.a.docs[d.a.doc()].vim.sels[0].head)
+            let y = line.to_f64() * 20.0 - d.a.panes[d.a.at].top
+            let col = bled.vim.column(r, d.a.docs[d.a.doc()].vim.sels[0].head, 4)
+            if y < -0.01 || y > 380.01 || col < d.a.panes[d.a.at].left || col >= d.a.panes[d.a.at].left + d.a.panes[d.a.at].cols(d.a.docs[d.a.doc()]) { off += 1 }
         }
         assert off == 0
         // Escape brings back the view a search left.
         keys(mut d, "gg")
         keys(mut d, "/line 400")
-        assert d.a.top > 1000.0
+        assert d.a.panes[d.a.at].top > 1000.0
         keys(mut d, "\u{1b}")
-        assert d.a.top == 0.0
+        assert d.a.panes[d.a.at].top == 0.0
         std.test.TempDir.close_quiet(move dir)
     }
 }
@@ -207,46 +207,46 @@ test "hints wait until you stop to think, and go away with the command" {
     provide { std.sys.Host, std.os.Libc } {
         let d = sit("/nowhere")
         keys(mut d, "ione two three\u{1b}0")
-        d.a.vim.now = 10_000 * MS
+        d.a.now = 10_000 * MS
         d.a.prepare()
         keys(mut d, "d")
-        assert d.a.aims.is_empty()
+        assert d.a.panes[d.a.at].aims.is_empty()
         assert !d.a.tick(10_100 * MS)
         assert d.a.tick(10_200 * MS)
         d.a.prepare()
         let hints: u64 = 0
-        for m in d.a.marks { if m.look == .Aim { hints += 1 } }
-        assert hints == d.a.aims.len() && hints >= 3
+        for m in d.a.panes[d.a.at].marks { if m.look == .Aim { hints += 1 } }
+        assert hints == d.a.panes[d.a.at].aims.len() && hints >= 3
         // They're up already, so a count moves them right away.
         keys(mut d, "2")
-        assert d.a.aims[0].at == 8
+        assert d.a.panes[d.a.at].aims[0].at == 8
         keys(mut d, "w")
-        assert d.a.aims.is_empty()
+        assert d.a.panes[d.a.at].aims.is_empty()
         assert text(d) == "three"
         // A quick `dw` never shows any.
         keys(mut d, "udw")
         let _ = d.a.tick(11_000 * MS)
-        assert d.a.aims.is_empty()
+        assert d.a.panes[d.a.at].aims.is_empty()
     }
 }
 
 test "blood dries on its own, and then nothing happens any more" {
     provide { std.sys.Host, std.os.Libc } {
         let d = sit("/nowhere")
-        d.a.vim.buf.log.on = true
-        d.a.vim.now = 10_000 * MS
+        d.a.docs[d.a.doc()].vim.buf.log.on = true
+        d.a.now = 10_000 * MS
         keys(mut d, "ione\u{1b}")
         let levels: Vec<u64> = []
         while d.a.due() is .Some(t) {
-            for m in d.a.marks { if m.look == .Wet { levels.push(m.level) } }
+            for m in d.a.panes[d.a.at].marks { if m.look == .Wet { levels.push(m.level) } }
             assert d.a.tick(t)
             d.a.prepare()
         }
         assert levels.view_of() == [0, 1, 2, 3]
-        for m in d.a.marks { assert m.look != .Wet }
+        for m in d.a.panes[d.a.at].marks { assert m.look != .Wet }
         // Dry places can still be found again.
         keys(mut d, "ofour\u{1b}gg0]w")
-        assert d.a.vim.buf.rope.line_of(d.a.vim.sels[0].head) <= 1
+        assert d.a.docs[d.a.doc()].vim.buf.rope.line_of(d.a.docs[d.a.doc()].vim.sels[0].head) <= 1
     }
 }
 
@@ -256,11 +256,11 @@ test "the view goes to the prey, and then stays with the cursors you can see" {
         keys(mut d, "iprey\r\u{1b}")
         keys(mut d, "100ofiller\u{1b}oprey\u{1b}gg0 h")
         keys(mut d, "k")
-        let line = d.a.vim.buf.rope.line_count() - 1
-        assert d.a.first > 50 && d.a.last >= line
+        let line = d.a.docs[d.a.doc()].vim.buf.rope.line_count() - 1
+        assert d.a.panes[d.a.at].first > 50 && d.a.panes[d.a.at].last >= line
         // Taking both and typing leaves the view where it is, although the first cursor is far away.
         keys(mut d, "aciwX")
-        assert d.a.vim.sels.len() == 2 && d.a.first > 50
+        assert d.a.docs[d.a.doc()].vim.sels.len() == 2 && d.a.panes[d.a.at].first > 50
         keys(mut d, "\u{1b}")
         assert text(d).starts_with("X\n") && text(d).ends_with("X")
     }

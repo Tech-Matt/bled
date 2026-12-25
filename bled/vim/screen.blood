@@ -136,3 +136,47 @@ fn Vim.look_at_indent(mut v: Vim) {
     v.spaces = tabs <= spaced
     v.shift = if tabs > spaced { v.tab } else if best > 0 { best } else { 4 }
 }
+
+/// Turns the text into `new` by replacing `cuts`, as one step of history. The cursors stay on the text
+/// they were on.
+pub fn Vim.absorb(mut v: Vim, new: bled.text.Rope, cuts: [bled.text.Cut]) {
+    if cuts.len == 0 { return }
+    v.rest()
+    v.buf.begin(v.sels.view_of())
+    let k = cuts.len
+    let text = std.bytes.Bytes.new()
+    while k > 0 {
+        k -= 1
+        text.clear()
+        new.read(cuts[k].new_from, cuts[k].new_to, mut text)
+        v.edit(cuts[k].from, cuts[k].to, text.view_of())
+    }
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), false)) }
+    v.buf.commit(v.sels.view_of())
+    v.tidy()
+}
+
+/// Back to normal mode with nothing half typed, for when the keys are about to go somewhere else.
+pub fn Vim.rest(mut v: Vim) {
+    v.hunt.on = false
+    v.keys.clear()
+    v.typing_at = NOWHERE
+    if v.mode == .Insert || v.mode == .Replace { let _ = v.key(ESC) }
+    if v.is_visual() { v.leave_visual() }
+}
+
+/// Puts the cursor on byte `at`, for jumps that come from outside, like a search in all files.
+pub fn Vim.jump(mut v: Vim, at: u64) {
+    v.rest()
+    v.marks[MARK_JUMP] = v.sels[0].head
+    v.sels.truncate(1)
+    v.put_cursor(0, resting(v.buf.rope, std.num.min(at, v.buf.rope.len()), false))
+}
+
+/// Takes over the cursors of another view of this text.
+pub fn Vim.adopt(mut v: Vim, sels: [bled.text.Sel]) {
+    if sels.len == 0 { return }
+    v.sels = sels.to_vec()
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), false)) }
+    v.tidy()
+}

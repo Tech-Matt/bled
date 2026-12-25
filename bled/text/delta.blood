@@ -1,0 +1,128 @@
+namespace bled.text
+
+/// A stretch of lines that has to be replaced to turn one text into another. All of them are byte
+/// positions: `from..to` in the old text, and `new_from..new_to` in the new one.
+@derive(Copy, Eq, Show)
+pub struct Cut { from: u64, to: u64, new_from: u64, new_to: u64 }
+
+/// More steps than this and we give up looking for the shortest way. The work grows with the square.
+priv const TIRED: u64 = 800
+/// Comparing really big files line by line isn't worth the memory.
+priv const HUGE: u64 = 20_000_000
+
+/// Finds what changed between two texts, line by line. This is Myers' algorithm, the one `git diff`
+/// uses, after taking off the lines that are the same at both ends.
+pub fn changes(a: Rope, b: Rope) -> Vec<Cut> {
+    let (x, y) = (Hashed.of(a), Hashed.of(b))
+    let out: Vec<Cut> = []
+    if a.len() > HUGE || b.len() > HUGE {
+        // Still only the part that's different, but in one piece.
+        let (p, q) = (x.all.view_of(), y.all.view_of())
+        let n = std.num.min(p.len, q.len)
+        let i: u64 = 0
+        while i < n && p[i] == q[i] { i += 1 }
+        let k: u64 = 0
+        while k < n - i && p[p.len - 1 - k] == q[q.len - 1 - k] { k += 1 }
+        let (from, new_from) = (a.line_start(a.line_of(i)), b.line_start(b.line_of(i)))
+        let (to, new_to) = (a.line_end(a.line_of(p.len - k)), b.line_end(b.line_of(q.len - k)))
+        if i < p.len || i < q.len { out.push(Cut { from, to, new_from, new_to }) }
+        return out
+    }
+    let (n, m) = (x.lines.len(), y.lines.len())
+    let head: u64 = 0
+    while head < n && head < m && x.lines[head] == y.lines[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < n - head && tail < m - head && x.lines[n - 1 - tail] == y.lines[m - 1 - tail] { tail += 1 }
+    if head == n && head == m { return out }
+    let keep = common(x.lines.view_of()[head..n - tail], y.lines.view_of()[head..m - tail])
+    // Everything between two kept lines is one cut.
+    let (i, j) = (head, head)
+    for k in 0..(keep.len() + 1) {
+        let (to_i, to_j) = if k < keep.len() { (head + keep[k].0, head + keep[k].1) } else { (n - tail, m - tail) }
+        if to_i > i || to_j > j { out.push(lines_cut(a, b, Lined { i, to_i, n, j, to_j, m })) }
+        i = to_i + 1
+        j = to_j + 1
+    }
+    out
+}
+
+/// The hash of every line.
+priv struct Hashed { all: std.bytes.Bytes, lines: Vec<u64> }
+
+priv fn Hashed.of(r: Rope) -> Hashed {
+    let all = std.bytes.Bytes.with_capacity(r.len())
+    r.read(0, r.len(), mut all)
+    let lines: Vec<u64> = Vec.with_capacity(r.line_count())
+    if r.len() <= HUGE {
+        let h: u64 = 7
+        for c in all.view_of() {
+            if c == '\n' { lines.push(h); h = 7 } else { h = (h ^ c.to_u64()) % 0x1fffffffffff * 1_000_03 % 0x1fffffffffffff }
+        }
+        lines.push(h)
+    }
+    Hashed { all: move all, lines: move lines }
+}
+
+@derive(Copy)
+priv struct Lined { i: u64, to_i: u64, n: u64, j: u64, to_j: u64, m: u64 }
+
+/// Lines `i..to_i` become lines `j..to_j`. A newline has to come along on both sides, and which one
+/// depends on whether there's a line after them.
+priv fn lines_cut(a: Rope, b: Rope, l: Lined) -> Cut {
+    let (from, new_from) = (start_or_end(a, l.i, l.n), start_or_end(b, l.j, l.m))
+    if l.to_i < l.n && l.to_j < l.m { return Cut { from, to: a.line_start(l.to_i), new_from, new_to: b.line_start(l.to_j) } }
+    // At the end of the text there's no newline after the last line, so take the one before.
+    let back = l.i > 0 && l.j > 0
+    Cut {
+        from: if back { a.line_end(l.i - 1) } else { from }, to: a.len()
+        new_from: if back { b.line_end(l.j - 1) } else { new_from }, new_to: b.len()
+    }
+}
+
+priv fn start_or_end(r: Rope, line: u64, n: u64) -> u64 { if line < n { r.line_start(line) } else { r.len() } }
+
+/// The pairs of lines that stay, in order.
+priv fn common(a: [u64], b: [u64]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (n, m) = (a.len.to_i64(), b.len.to_i64())
+    if n == 0 || m == 0 { return out }
+    let most = std.num.min(TIRED.to_i64(), n + m)
+    let off = most + 1
+    // `v[k]` is how far we got in `a` on diagonal `k`. A copy for each round shows the way back.
+    let v: Vec<i64> = Vec.filled((off * 2 + 1).to_u64(), 0)
+    let trace: Vec<Vec<i64>> = []
+    let found = false
+    let d: i64 = 0
+    while d <= most && !found {
+        trace.push(v.clone())
+        let k = 0 - d
+        while k <= d {
+            let at = (k + off).to_u64()
+            let x = if k == 0 - d || (k != d && v[at - 1] < v[at + 1]) { v[at + 1] } else { v[at - 1] + 1 }
+            let y = x - k
+            while x < n && y < m && y >= 0 && a[x.to_u64()] == b[y.to_u64()] { x += 1; y += 1 }
+            v[at] = x
+            if x >= n && y >= m { found = true; break }
+            k += 2
+        }
+        d += 1
+    }
+    if !found { return out }
+    let (x, y) = (n, m)
+    let r = trace.len()
+    while r > 0 {
+        r -= 1
+        let d = r.to_i64()
+        let w = trace[r].view_of()
+        let k = x - y
+        let at = (k + off).to_u64()
+        let from = if k == 0 - d || (k != d && w[at - 1] < w[at + 1]) { k + 1 } else { k - 1 }
+        let px = if d == 0 { 0 } else { w[(from + off).to_u64()] }
+        let py = if d == 0 { 0 } else { px - from }
+        while x > px && y > py { x -= 1; y -= 1; out.push((x.to_u64(), y.to_u64())) }
+        x = px
+        y = py
+    }
+    out.reverse()
+    out
+}

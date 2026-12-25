@@ -1,47 +1,18 @@
+/// The editor's whole state: the open documents, the panes that show them, and who gets the keys.
+/// It never touches the window, so tests can run it without one.
 namespace bled.app
 
-/// What a stretch of cells on a row looks like, besides the colour of its code.
-@derive(Copy, Eq)
-pub enum Look { Match, Peek, Select, Cursor, Wet, Prey, Now, Taken, Aim }
-
-@derive(Copy)
-pub struct Mark {
-    from: u64
-    to: u64
-    look: Look
-    /// How dry a wound is, or which hint this is.
-    level: u64 = 0
-}
-
-/// One line on screen.
-pub struct Row {
-    /// Its marks are `from..to` of the app's list.
-    from: u64
-    to: u64
-    /// Only for lines too long to keep whole: the part of the text that's in view, and the column it
-    /// starts at.
-    part: str
-    part_col: u64
-    part_at: u64
-    is_part: bool
-}
-
-@derive(Copy, Eq)
-struct Asked { at: u64 = 0, revision: u64 = 0, tab: u64 = 0 }
-
-/// The editor's whole state. It never touches the window, so tests can run it without one.
 pub struct App {
-    vim: bled.vim.Vim
-    /// What to call the file on screen, and where it really is. Both empty for a text without a file.
-    file: str = ""
-    path: str = ""
-    ends: bled.disk.Ends = bled.disk.Ends {}
-    stamp: bled.disk.Stamp = bled.disk.Stamp {}
-    /// Where journals go, if there's a home folder to put them in.
+    docs: Vec<bled.doc.Doc>
+    panes: Vec<bled.pane.Pane>
+    /// The pane with the keys.
+    at: u64 = 0
+    next_id: u64 = 1
     state: Option<str>
     pid: u32 = 0
+    /// Orders from documents that are closed already.
+    late: Vec<bled.keeper.Order>
 
-    syn: bled.syn.Highlighter
     theme: bled.theme.Theme
     cell_w: f32 = 8.0
     line_h: f32 = 20.0
@@ -49,40 +20,13 @@ pub struct App {
     face: u8 = ui.FACE_MONO
     w: f32 = 0.0
     h: f32 = 0.0
-
-    /// How far the top of the window is from the top of the file, in points. It's an f64 because an
-    /// f32 can't tell neighbouring pixels apart any more after a few hundred thousand lines.
-    top: f64 = 0.0
-    /// The first column in view.
-    left: u64 = 0
-    first: u64 = 0
-    last: u64 = 0
-    rows: Vec<Row>
-    marks: Vec<Mark>
     focused: bool = true
-    /// The last column we worked out, and what it was for.
-    col_for: Asked = Asked {}
-    col_is: u64 = 0
+    /// When this event happened. Everything that depends on time gets it from here.
+    now: u64 = 0
 
-    /// Where the search being typed would go, and where the view was before it.
-    peek: Option<regex.Span> = .None
-    peek_top: Option<f64> = .None
-    trial: Vec<regex.Matcher>
-
-    /// The hints on screen after an operator, and when to show them. They only come when you stop to
-    /// think, or every fast `dw` would flicker.
-    aims: Vec<bled.vim.Aim>
-    aim_due: Option<u64> = .None
     /// When blood on screen gets a step drier.
     dry_due: Option<u64> = .None
-
-    /// Work for the keeper, in order. The window loop hands it over.
-    jobs: Vec<bled.keeper.Job>
-    /// Changes the journal doesn't have yet.
-    unsent: std.bytes.Bytes
-    /// Saves on their way, and the step of history the last one wrote.
-    saving: u64 = 0
-    saved_step: u64 = 0
+    /// `:wqa` is waiting for the saves.
     leaving: bool = false
     quit: bool = false
     warned: bool = false
@@ -97,500 +41,537 @@ pub struct App {
 }
 
 pub const BAR_H: f32 = 26.0
-pub const PAD: f32 = 10.0
+pub const TABS_H: f32 = 28.0
+/// The title over a pane, when there's more than one.
+pub const HEAD_H: f32 = 22.0
+/// Narrower or lower than this, a pane isn't worth having.
+priv const SMALLEST: f32 = 90.0
+/// How long a pause after `d` has to be before the hints appear.
+pub const THINKING: u64 = 200_000_000
 
 pub fn App.new(state: Option<str>, pid: u32) -> App {
-    let buf = bled.text.Buffer.from_bytes("")
-    let rows: Vec<Row> = []
-    App {
-        vim: bled.vim.Vim.new(move buf), state: state.clone(), pid, syn: bled.syn.Highlighter.new(""), theme: bled.theme.Theme {}
-        rows: move rows, marks: Vec.with_capacity(256), trial: [], aims: Vec.with_capacity(32), jobs: [], unsent: std.bytes.Bytes.with_capacity(4096)
-    }
+    let first = bled.doc.Doc.new(0, state, pid)
+    let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
+    pane.active = true
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], theme: bled.theme.Theme {} }
 }
 
-/// Opens a file, and brings back what a crash left unsaved. The text we had is gone after this, so
-/// ask about unsaved changes first.
+/// The document with the keys.
+pub fn App.doc(a: App) -> u64 { a.panes[a.at].doc }
+
+// Opening, showing and closing.
+
+/// Opens a file in the pane with the keys, or goes to it if it's open already.
 pub fn App.open(mut a: App, name: str) -> bool needs { std.sys.Fs } {
+    if a.go_to(name) { return true }
     let f = bled.disk.load(name) catch { e => { a.note = "Can't open $name: ${e.why}"; return false } }
     a.show_file(name, move f)
     true
 }
 
+/// Shows a file that's open already. False if it isn't.
+priv fn App.go_to(mut a: App, name: str) -> bool needs { std.sys.Fs } {
+    let path = std.sys.Fs.resolve(name) catch { _ => { return false } }
+    for i in 0..a.docs.len() { if a.docs[i].path == path { a.put(a.at, i); return true } }
+    false
+}
+
 /// The second half of `open`, for a file that's been read already.
 pub fn App.show_file(mut a: App, name: str, move f: bled.disk.Loaded) needs { std.sys.Fs } {
-    a.file = name.clone()
-    a.path = f.path.clone()
-    a.ends = f.ends
-    a.stamp = f.stamp
-    a.note = if f.exists { "" } else { "New file" }
-    a.vim.swap(move f.buf)
-    a.vim.buf.log.on = true
-    a.syn = bled.syn.Highlighter.new(name)
-    a.unsent.clear()
-    a.col_for = Asked {}
-    a.top = 0.0
-    a.left = 0
-    a.track(true)
+    let i = a.doc()
+    if !a.docs[i].is_blank() { i = a.add_doc() }
+    a.docs[i].vim.now = a.now
+    a.docs[i].take(name, move f)
+    a.take_note(i)
+    // The colours were for a file without a name, so any pane on it needs new ones.
+    for p in mut a.panes { if p.doc == i { p.syn = bled.syn.Highlighter.new(name); p.top = 0.0; p.left = 0 } }
+    a.put(a.at, i)
 }
 
-/// Tells the keeper which file our changes belong to from now on.
-priv fn App.track(mut a: App, look: bool) needs { std.sys.Fs } {
-    let .Some(state) = a.state else { return }
-    let journal = bled.journal.place(state, a.path)
-    let len = a.vim.buf.rope.len()
-    let on = !look || a.recover(journal, len)
-    a.jobs.push(.Base {
-        journal: if on { move journal } else { "" }
-        base: bled.journal.Base { path: a.path.clone(), stamp: a.stamp, text_len: len }
-    })
-    a.settle()
+priv fn App.add_doc(mut a: App) -> u64 {
+    a.docs.push(bled.doc.Doc.new(a.next_id, a.state, a.pid))
+    a.next_id += 1
+    a.docs.len() - 1
 }
 
-/// Plays back a journal that a crash left behind. False means it isn't ours to touch, because
-/// another Bled is using it right now.
-priv fn App.recover(mut a: App, journal: str, len: u64) -> bool needs { std.sys.Fs } {
-    let j = std.sys.Fs.read(journal) catch { e => {
-        if e.kind == .NotFound { return true }
-        // There may be work in there, and starting a new journal would replace it.
-        a.note = "Can't read $journal, so a crash would lose your changes"
-        return false
-    } }
-    if bled.journal.read_base(j) is .Some(f) {
-        if f.pid != a.pid && bled.keeper.is_running(f.pid) {
-            a.note = "Another Bled has unsaved changes in this file"
-            return false
-        }
-        let file = std.sys.Fs.read(a.path) catch { _ => [] }
-        let at: Option<u64> = if f.base.path == a.path { bled.journal.start(j, f, a.stamp, file) } else { .None }
-        if at is .Some(from) {
-            if from != f.at || f.base.text_len == len {
-                let n = bled.journal.replay(j, from, mut a.vim.buf)
-                if n > 0 { a.note = "Brought back your unsaved changes. u shows the file as it was saved" }
-                return true
-            }
-        }
-    }
-    // It doesn't fit the file any more, but it's still somebody's work, so it isn't ours to delete.
-    let kept = "$journal.${a.stamp.modified}.kept"
-    std.sys.Fs.rename(journal, kept) catch { _ => {
-        a.note = "Unsaved changes from a crash are in $journal, so a crash now would lose your new ones"
-        return false
-    } }
-    a.note = "The file changed after a crash, so I kept your unsaved changes in $kept"
+/// Makes pane `p` show document `i`, scrolled to where it was last time.
+pub fn App.put(mut a: App, p: u64, i: u64) {
+    let old = a.panes[p].doc
+    if old == i { return }
+    if a.panes[p].active { a.docs[old].vim.rest(); a.settle(old) }
+    let syn = a.docs[i].spare.pop() catch { _ => bled.syn.Highlighter.new(a.docs[i].file) }
+    std.mem.swap(mut a.panes[p].syn, mut syn)
+    a.docs[old].spare.push(move syn)
+    a.docs[old].top = a.panes[p].top
+    a.docs[old].left = a.panes[p].left
+    a.panes[p].doc = i
+    a.panes[p].top = a.docs[i].top
+    a.panes[p].left = a.docs[i].left
+    a.panes[p].col_for = bled.pane.Asked {}
+    a.panes[p].forget_search()
+    a.panes[p].aims.clear()
+    a.panes[p].aim_due = .None
+    if !a.panes[p].active { a.panes[p].sels = a.docs[i].vim.sels.clone() }
+}
+
+/// Gives the keys to pane `q`.
+pub fn App.focus(mut a: App, q: u64) {
+    if q == a.at || q >= a.panes.len() { return }
+    let (p, d) = (a.at, a.doc())
+    a.docs[d].vim.rest()
+    a.settle(d)
+    a.panes[p].sels = a.docs[d].vim.sels.clone()
+    a.panes[p].active = false
+    a.panes[p].forget_search()
+    a.panes[p].aims.clear()
+    a.panes[p].aim_due = .None
+    a.at = q
+    a.panes[q].active = true
+    a.docs[a.panes[q].doc].vim.adopt(a.panes[q].sels.view_of())
+}
+
+/// Splits the pane with the keys in two halves, and gives the keys to the new one.
+pub fn App.split(mut a: App, down: bool) -> bool {
+    let p = a.at
+    if (if down { a.panes[p].h + a.panes[p].head } else { a.panes[p].w }) < SMALLEST * 2.0 { a.note = "There's no room for another pane"; return false }
+    let d = a.doc()
+    let new = bled.pane.Pane.new(d, bled.syn.Highlighter.new(a.docs[d].file))
+    let o = a.panes[p]
+    new.x0 = o.x0
+    new.y0 = o.y0
+    new.x1 = o.x1
+    new.y1 = o.y1
+    new.top = o.top
+    new.left = o.left
+    new.sels = a.docs[d].vim.sels.clone()
+    if down { new.y0 = (o.y0 + o.y1) / 2.0 } else { new.x0 = (o.x0 + o.x1) / 2.0 }
+    let (x, y) = (new.x0, new.y0)
+    if down { a.panes[p].y1 = y } else { a.panes[p].x1 = x }
+    a.panes.insert(p + 1, move new) catch { _ => { return false } }
+    a.arrange()
+    a.panes[p].reveal(a.docs[d])
+    a.focus(p + 1)
+    a.panes[p + 1].reveal(a.docs[d])
     true
 }
 
-/// Everything that has to follow the text: the colours and the journal.
-pub fn App.settle(mut a: App) {
-    if a.vim.buf.log.edits.is_empty() { return }
-    a.syn.follow(a.vim.buf.log)
-    a.vim.wounds.follow(a.vim.buf.log, a.vim.now)
-    a.vim.wounds.seen = 0
-    if !a.path.is_empty() { bled.journal.put_edits(mut a.unsent, a.vim.buf.log) }
-    a.vim.buf.log.clear()
+/// Closes a pane and gives its place to the ones beside it. Every split made two halves, so on some
+/// side there are always panes that share exactly the whole edge.
+pub fn App.drop_pane(mut a: App, p: u64) {
+    if a.panes.len() < 2 { return }
+    let o = a.panes[p]
+    let (x0, y0, x1, y1) = (o.x0, o.y0, o.x1, o.y1)
+    let heirs: Vec<u64> = []
+    for side in 0..4u64 {
+        heirs.clear()
+        let got = 0.0
+        for i in 0..a.panes.len() {
+            let q = a.panes[i]
+            if i == p { continue }
+            let touches = match side { 0 => q.x1 == x0, 1 => q.x0 == x1, 2 => q.y1 == y0, _ => q.y0 == y1 }
+            let within = if side < 2 { q.y0 >= y0 && q.y1 <= y1 } else { q.x0 >= x0 && q.x1 <= x1 }
+            if touches && within { heirs.push(i); got += if side < 2 { q.y1 - q.y0 } else { q.x1 - q.x0 } }
+        }
+        if heirs.len() == 0 || got != (if side < 2 { y1 - y0 } else { x1 - x0 }) { continue }
+        for i in heirs {
+            match side { 0 => { a.panes[i].x1 = x1 }, 1 => { a.panes[i].x0 = x0 }, 2 => { a.panes[i].y1 = y1 }, _ => { a.panes[i].y0 = y0 } }
+        }
+        break
+    }
+    if a.at == p && heirs.len() > 0 { a.focus(heirs[0]) }
+    let gone = a.panes.remove(p) catch { _ => { return } }
+    let d = gone.doc
+    a.docs[d].spare.push(move gone.syn)
+    if a.at > p { a.at -= 1 }
+    a.arrange()
 }
 
-/// Hands the changes so far to the keeper.
-pub fn App.flush(mut a: App) {
-    if a.unsent.is_empty() { return }
-    // A copy, so `unsent` keeps its room and the next key doesn't have to ask for memory.
-    a.jobs.push(.Log { bytes: a.unsent.clone().into_vec() })
-    a.unsent.clear()
+/// `:q`: closes this pane if there are more of them, and otherwise the file. Without any files left,
+/// Bled closes too.
+priv fn App.close_view(mut a: App, force: bool) {
+    if a.panes.len() > 1 {
+        // The text stays open as a tab, so nothing gets lost.
+        a.drop_pane(a.at)
+        return
+    }
+    a.close_doc(a.doc(), force)
 }
 
-pub fn App.text_h(a: App) -> f32 { std.num.max(a.h - BAR_H, 0.0) }
-
-/// How many lines fit, not counting one that's cut off.
-pub fn App.fits(a: App) -> u64 { std.num.max((a.text_h() / a.line_h).to_u64(), 1) }
-
-pub fn App.gutter_w(a: App) -> f32 { (std.num.max(digits(a.vim.buf.rope.line_count()), 3) + 2).to_f32() * a.cell_w }
-
-pub fn App.cols(a: App) -> u64 { std.num.max(((a.w - a.gutter_w() - PAD) / a.cell_w).to_u64(), 1) }
-
-priv fn digits(n: u64) -> u64 {
-    let d: u64 = 1
-    let rest = n / 10
-    while rest > 0 { d += 1; rest /= 10 }
-    d
+/// Closes a file, unless that would lose something.
+pub fn App.close_doc(mut a: App, i: u64, force: bool) {
+    if a.docs[i].vim.buf.is_dirty() && !force {
+        a.put(a.at, i)
+        a.note = "There are unsaved changes. :w saves them, :q! throws them away"
+        return
+    }
+    a.docs[i].forget()
+    a.docs[i].jobs.push(.Close)
+    a.collect(i)
+    if a.docs.len() == 1 { a.quit = true; return }
+    let next = if i + 1 < a.docs.len() { i + 1 } else { i - 1 }
+    for p in 0..a.panes.len() { if a.panes[p].doc == i { a.put(p, next) } }
+    let _ = a.docs.remove(i) catch { _ => { return } }
+    for p in mut a.panes { if p.doc > i { p.doc -= 1 } }
 }
 
-/// Scrolls by `dy` points and stops at both ends of the file.
-pub fn App.scroll(mut a: App, dy: f64) {
-    let end = (a.vim.buf.rope.line_count() - 1).to_f64() * a.line_h.to_f64()
-    a.top = std.num.clamp(a.top + dy, 0.0, end)
+/// The window's close button, which can't take `!` for an answer. The first time we only say what's
+/// unsaved. The second time we go, and the journals stay for the next start.
+pub fn App.close(mut a: App) {
+    let risky = false
+    let first: Option<u64> = .None
+    for i in 0..a.docs.len() {
+        if !a.docs[i].vim.buf.is_dirty() { continue }
+        if first is .None { first = .Some(i) }
+        if a.docs[i].path.is_empty() || a.state is .None { risky = true }
+    }
+    if first is .None || a.warned { a.leave(false); return }
+    a.warned = true
+    if first is .Some(i) { a.put(a.at, i) }
+    a.note = if risky { "Not saved. Closing again throws this text away" }
+        else { "Not saved. Close again to leave, and your changes come back next time" }
 }
 
-/// The line at the top. Half a line or more out of view doesn't count.
-priv fn App.top_line(a: App) -> u64 { (a.top / a.line_h.to_f64() + 0.5).to_u64() }
+/// Leaves for good. Journals of unsaved changes stay, unless they aren't wanted.
+priv fn App.leave(mut a: App, forget: bool) {
+    for d in mut a.docs { if forget || !d.vim.buf.is_dirty() { d.forget() } else { d.flush() } }
+    a.quit = true
+}
 
-/// How long a pause after `d` has to be before the hints appear.
-pub const THINKING: u64 = 200_000_000
+// Keys and clicks.
 
-/// Hints follow the keys: gone when the command is done, and up to date while it grows.
-priv fn App.take_aim(mut a: App) {
-    if !a.vim.is_aiming() { a.aims.clear(); a.aim_due = .None; return }
-    if a.aims.is_empty() { a.aim_due = .Some(a.vim.now + THINKING) } else { a.vim.aims(mut a.aims) }
+/// Takes one key, and does whatever it leads to.
+pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
+    a.note.clear()
+    a.warned = false
+    let (p, d) = (a.at, a.doc())
+    let top = a.panes[p].top_line()
+    a.docs[d].vim.now = a.now
+    a.docs[d].vim.top = top
+    a.docs[d].vim.rows = a.panes[p].fits()
+    let _ = a.docs[d].vim.key(k)
+    if a.docs[d].vim.top != top {
+        a.panes[p].top = 0.0
+        a.panes[p].scroll(a.docs[d], a.docs[d].vim.top.to_f64() * a.line_h.to_f64())
+    }
+    a.settle(d)
+    a.answer()
+    a.after()
+}
+
+/// Brings the view up to date with the document it shows.
+priv fn App.after(mut a: App) {
+    let (p, d) = (a.at, a.doc())
+    a.panes[p].take_aim(mut a.docs[d], THINKING)
+    if !a.panes[p].look_ahead(mut a.docs[d]) { a.panes[p].reveal(a.docs[d]) }
+}
+
+/// Everything that has to follow a changed text: the panes that show it, colours and the journal.
+pub fn App.settle(mut a: App, d: u64) {
+    if a.docs[d].vim.buf.log.edits.is_empty() { return }
+    for p in mut a.panes { if p.doc == d { p.follow(a.docs[d]) } }
+    a.docs[d].settle()
+}
+
+/// The pane at a point of the window, its title included.
+pub fn App.pane_at(a: App, x: f32, y: f32) -> Option<u64> {
+    for i in 0..a.panes.len() {
+        let p = a.panes[i]
+        if x >= p.x && x < p.x + p.w && y >= p.y - p.head && y < p.y + p.h { return .Some(i) }
+    }
+    .None
+}
+
+/// The left button went down. True if a drag from here selects text.
+pub fn App.press(mut a: App, x: f32, y: f32) -> bool {
+    a.note.clear()
+    if y < a.tabs_h() {
+        if a.tab_at(x) is .Some(i) { a.put(a.at, i) }
+        return false
+    }
+    let .Some(p) = a.pane_at(x, y) else { return false }
+    a.focus(p)
+    if y < a.panes[p].y { return false }
+    a.point(x, y, false)
+    true
+}
+
+/// Puts the cursor where the mouse is, or selects up to there.
+pub fn App.point(mut a: App, x: f32, y: f32, drag: bool) {
+    let (p, d) = (a.at, a.doc())
+    let (line, col) = a.panes[p].spot(a.docs[d], x - a.panes[p].x, y - a.panes[p].y)
+    a.docs[d].vim.now = a.now
+    a.docs[d].vim.click(line, col, drag)
+    a.panes[p].take_aim(mut a.docs[d], THINKING)
+    a.panes[p].forget_search()
+    a.settle(d)
+    if drag { a.panes[p].reveal(a.docs[d]) }
+}
+
+/// The wheel scrolls what's under the mouse, whoever has the keys.
+pub fn App.wheel(mut a: App, x: f32, y: f32, dy: f64) {
+    let p = a.pane_at(x, y) ?? a.at
+    a.panes[p].scroll(a.docs[a.panes[p].doc], dy)
+}
+
+/// Does what a command asked for.
+priv fn App.answer(mut a: App) needs { std.sys.Fs } {
+    let d = a.doc()
+    let ask = std.mem.replace(mut a.docs[d].vim.ask, bled.vim.Ask.None)
+    match move ask {
+        .None => ()
+        .Quit { force } => a.close_view(force)
+        .Write { path, force, quit } => {
+            let named = a.docs[d].path.is_empty()
+            if a.docs[d].write(path, force) {
+                a.docs[d].leaving = quit
+                // Now that it has a name, we know what language it is.
+                if named { for p in mut a.panes { if p.doc == d { p.syn = bled.syn.Highlighter.new(path) } } }
+            }
+            a.take_note(d)
+        }
+        .Open { path, force } => {
+            if !path.is_empty() { let _ = a.open(path); return }
+            if a.docs[d].path.is_empty() { a.note = "Which file? Use it like :e name"; return }
+            if a.docs[d].vim.buf.is_dirty() && !force { a.note = "There are unsaved changes. :w saves them, :e! throws them away"; return }
+            a.reload(d)
+        }
+        .Split { down, path } => { if a.split(down) && !path.is_empty() { let _ = a.open(path) } }
+        .Grep { text } => { let _ = text }
+        .Do { act } => a.act(act)
+    }
+}
+
+/// Takes the file from disk again.
+pub fn App.reload(mut a: App, d: u64) needs { std.sys.Fs } {
+    a.docs[d].vim.now = a.now
+    if a.docs[d].reload() {
+        for p in mut a.panes { if p.doc == d { p.follow(a.docs[d]) } }
+        a.docs[d].settle()
+        // The journal was about the text before this.
+        a.docs[d].forget()
+        a.docs[d].track(false)
+    }
+    a.take_note(d)
+}
+
+priv fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
+    let (d, n) = (a.doc(), a.docs.len())
+    match act {
+        .GoLeft => a.go(-1, 0), .GoRight => a.go(1, 0), .GoUp => a.go(0, -1), .GoDown => a.go(0, 1)
+        .NextPane => a.focus((a.at + 1) % a.panes.len())
+        .ClosePane => { if a.panes.len() > 1 { a.drop_pane(a.at) } else { a.note = "This is the only pane. :q closes the file" } }
+        .OnlyPane => { while a.panes.len() > 1 { a.drop_pane(if a.at == 0 { 1 } else { 0 }) } }
+        .NextTab => a.put(a.at, (d + 1) % n), .PrevTab => a.put(a.at, (d + n - 1) % n)
+        .ToTab { n: to } => { if to < n { a.put(a.at, to) } else { a.note = "There are only $n files open" } }
+        .CloseTab { force } => a.close_doc(d, force)
+        .SaveAll => { let _ = a.save_all() }
+        .SaveQuitAll => { if a.save_all() { a.leaving = true; a.maybe_leave() } }
+        .QuitAll { force } => {
+            for i in 0..n {
+                if a.docs[i].vim.buf.is_dirty() && !force { a.put(a.at, i); a.note = "There are unsaved changes. :wa saves them all, :qa! throws them away"; return }
+            }
+            a.leave(true)
+        }
+        .Tree | .Files | .Tabs | .Config => ()
+    }
+}
+
+/// Saves everything that changed. False if one of them couldn't be, and then that one is shown.
+priv fn App.save_all(mut a: App) -> bool needs { std.sys.Fs } {
+    for i in 0..a.docs.len() {
+        if !a.docs[i].vim.buf.is_dirty() { continue }
+        if !a.docs[i].write("", false) { a.put(a.at, i); a.take_note(i); return false }
+    }
+    true
+}
+
+/// Goes to the next pane in some direction, the one that's level with the cursor if there are more.
+priv fn App.go(mut a: App, dx: i64, dy: i64) {
+    let o = a.panes[a.at]
+    let line = a.docs[o.doc].vim.buf.rope.line_of(o.focus(a.docs[o.doc]))
+    let cy = std.num.clamp(o.y + (line.to_f64() * o.line_h.to_f64() - o.top).to_f32(), o.y, o.y + o.h - 1.0)
+    let cx = o.x + 1.0
+    let best: Option<u64> = .None
+    let gap: f32 = 1e9
+    for i in 0..a.panes.len() {
+        let q = a.panes[i]
+        let away = if dx < 0 { o.x - (q.x + q.w) } else if dx > 0 { q.x - (o.x + o.w) } else if dy < 0 { o.y - o.head - (q.y + q.h) } else { q.y - q.head - (o.y + o.h) }
+        if i == a.at || away < -1.0 { continue }
+        let level = if dx != 0 { cy >= q.y - q.head && cy < q.y + q.h } else { cx >= q.x && cx < q.x + q.w }
+        let far = away + (if level { 0.0 } else { 100_000.0 })
+        if far < gap && (level || (if dx != 0 { q.y < o.y + o.h && q.y + q.h > o.y } else { q.x < o.x + o.w && q.x + q.w > o.x })) { gap = far; best = .Some(i) }
+    }
+    if best is .Some(i) { a.focus(i) }
+}
+
+// Background work.
+
+/// What a document has to say goes in the bar.
+priv fn App.take_note(mut a: App, d: u64) {
+    if !a.docs[d].note.is_empty() { a.note = std.mem.take(mut a.docs[d].note) }
+}
+
+priv fn App.collect(mut a: App, d: u64) {
+    let id = a.docs[d].id
+    for j in move std.mem.take(mut a.docs[d].jobs) { a.late.push(bled.keeper.Order { id, job: move j }) }
+}
+
+/// Everything that's waiting for the keeper.
+pub fn App.orders(mut a: App) -> Vec<bled.keeper.Order> {
+    for d in 0..a.docs.len() { if !a.docs[d].jobs.is_empty() { a.collect(d) } }
+    std.mem.take(mut a.late)
+}
+
+pub fn App.has_unsent(a: App) -> bool { for d in a.docs { if !d.unsent.is_empty() { return true } }; false }
+
+pub fn App.flush(mut a: App) { for d in mut a.docs { d.flush() } }
+
+pub fn App.saving(a: App) -> u64 { let n: u64 = 0; for d in a.docs { n += d.saving }; n }
+
+/// What came back from the keeper.
+pub fn App.done(mut a: App, move back: bled.keeper.Answer) {
+    let id = back.id
+    for i in 0..a.docs.len() {
+        if a.docs[i].id != id { continue }
+        a.docs[i].done(move back.done)
+        a.take_note(i)
+        if a.docs[i].leaving && a.docs[i].saving == 0 {
+            a.docs[i].leaving = false
+            // A dirty one was typed in while it was being saved, or saved under another name.
+            if !a.docs[i].vim.buf.is_dirty() { if a.panes.len() > 1 && a.doc() == i { a.drop_pane(a.at) } else { a.close_doc(i, false) } }
+        }
+        break
+    }
+    a.maybe_leave()
+}
+
+priv fn App.maybe_leave(mut a: App) {
+    if !a.leaving || a.saving() > 0 { return }
+    a.leaving = false
+    for d in a.docs { if d.vim.buf.is_dirty() { return } }
+    a.leave(true)
 }
 
 /// Everything that happens because time went by. True if the window has to be drawn again.
 pub fn App.tick(mut a: App, now: u64) -> bool {
-    a.vim.now = now
+    a.now = now
     let changed = false
-    if a.aim_due is .Some(t) { if now >= t { a.aim_due = .None; a.vim.aims(mut a.aims); changed = !a.aims.is_empty() } }
+    let (p, d) = (a.at, a.doc())
+    if a.panes[p].aim_due is .Some(t) {
+        if now >= t { a.panes[p].aim_due = .None; a.docs[d].vim.aims(mut a.panes[p].aims); changed = !a.panes[p].aims.is_empty() }
+    }
     if a.dry_due is .Some(t) { if now >= t { a.dry_due = .None; changed = true } }
     changed
 }
 
 /// When the next tick has something to do. None if nothing is going to change by itself.
 pub fn App.due(a: App) -> Option<u64> {
-    if a.aim_due is .Some(x) && a.dry_due is .Some(y) { return .Some(std.num.min(x, y)) }
-    if a.aim_due is .Some(_) { a.aim_due } else { a.dry_due }
+    let aim = a.panes[a.at].aim_due
+    if aim is .Some(x) && a.dry_due is .Some(y) { return .Some(std.num.min(x, y)) }
+    if aim is .Some(_) { aim } else { a.dry_due }
 }
 
-/// Takes one key, and does whatever it leads to.
-pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
-    a.note.clear()
-    a.warned = false
-    let top = a.top_line()
-    a.vim.top = top
-    a.vim.rows = a.fits()
-    let _ = a.vim.key(k)
-    if a.vim.top != top { a.top = 0.0; a.scroll(a.vim.top.to_f64() * a.line_h.to_f64()) }
-    a.settle()
-    a.answer()
-    a.take_aim()
-    a.look_ahead()
-    if a.peek_top is .None { a.reveal() }
+// Where things are.
+
+pub fn App.tabs_h(a: App) -> f32 { if a.docs.len() > 1 { TABS_H } else { 0.0 } }
+
+/// What a tab says, and how wide it is.
+pub fn App.tab_name(a: App, i: u64) -> str {
+    if a.docs[i].file.is_empty() { return "no name" }
+    let name = bled.brand.leaf(a.docs[i].file)
+    // Two files called `mod.rs` get their folder in front.
+    for k in 0..a.docs.len() { if k != i && bled.brand.leaf(a.docs[k].file) == name { return bled.brand.leaf_with_folder(a.docs[i].path) } }
+    name
 }
 
-pub fn App.click(mut a: App, x: f32, y: f32, drag: bool) {
-    a.note.clear()
-    let col = std.num.max((x - a.gutter_w() - PAD) / a.cell_w + 0.3, 0.0).to_u64() + a.left
-    let line = std.num.max((a.top + y.to_f64()) / a.line_h.to_f64(), 0.0).to_u64()
-    a.vim.click(line, col, drag)
-    a.take_aim()
-    a.peek = .None
-    a.peek_top = .None
-    a.settle()
-    if drag { a.reveal() }
+pub fn App.tab_w(a: App, i: u64) -> f32 { (a.tab_name(i).len() + 4).to_f32() * a.cell_w }
+
+/// How far the tabs are scrolled, so the one with the keys is always in view.
+pub fn App.tabs_left(a: App) -> f32 {
+    let x: f32 = 0.0
+    for i in 0..a.doc() { x += a.tab_w(i) }
+    std.num.max(x + a.tab_w(a.doc()) - a.w, 0.0)
 }
 
-/// While a search is being typed, the view goes to the first match, and Escape brings it back.
-priv fn App.look_ahead(mut a: App) {
-    let typing = false
-    if a.vim.prompt() is .Some(p) { typing = p.sign != ':' }
-    if !typing {
-        if a.peek_top is .Some(t) { a.top = t; a.peek_top = .None; a.peek = .None; a.trial.clear() }
-        return
+pub fn App.tab_at(a: App, x: f32) -> Option<u64> {
+    let at = 0.0 - a.tabs_left()
+    for i in 0..a.docs.len() { at += a.tab_w(i); if x < at { return .Some(i) } }
+    .None
+}
+
+/// Turns the fractions of the panes into points.
+pub fn App.arrange(mut a: App) {
+    let top = a.tabs_h()
+    let (w, h) = (a.w.to_f64(), std.num.max(a.h - top - BAR_H, 0.0).to_f64())
+    let head = if a.panes.len() > 1 { HEAD_H } else { 0.0 }
+    let (cell_w, line_h) = (a.cell_w, a.line_h)
+    for p in mut a.panes {
+        // Whole points, and a gap of one between neighbours for the line.
+        let (x, x1) = (std.f64.floor(p.x0 * w), std.f64.floor(p.x1 * w))
+        let (y, y1) = (std.f64.floor(p.y0 * h), std.f64.floor(p.y1 * h))
+        p.x = x.to_f32()
+        p.w = (x1 - x).to_f32() - (if p.x1 < 1.0 { 1.0 } else { 0.0 })
+        p.y = y.to_f32() + top + head
+        p.h = std.num.max((y1 - y).to_f32() - head, 0.0)
+        p.head = head
+        p.cell_w = cell_w
+        p.line_h = line_h
     }
-    if a.peek_top is .None { a.peek_top = .Some(a.top) }
-    a.trial.clear()
-    if a.vim.trial() is .Some(m) { a.trial.push(move m) }
-    a.peek = a.vim.preview()
-    if a.peek_top is .Some(t) { a.top = t }
-    if a.peek is .Some(s) { a.show(s.lo) }
-}
-
-/// The column of `at`. Three places ask about the cursor for every frame, and in a file that's a
-/// single line of a megabyte, each answer means going through all of it.
-priv fn App.col(mut a: App, at: u64) -> u64 {
-    let what = Asked { at, revision: a.vim.buf.revision, tab: a.vim.tab }
-    if a.col_for != what {
-        a.col_is = bled.vim.column(a.vim.buf.rope, at, a.vim.tab)
-        a.col_for = what
-    }
-    a.col_is
-}
-
-/// The place that has to be in view: a cursor, or the prey to decide about.
-priv fn App.focus(a: App) -> u64 {
-    if a.vim.hunt.on { a.vim.hunt.prey[a.vim.hunt.now].from } else { a.vim.sels[a.vim.main()].head }
-}
-
-priv fn App.reveal(mut a: App) { a.show(a.focus()) }
-
-priv fn App.show(mut a: App, at: u64) {
-    let r = a.vim.buf.rope
-    let line = r.line_of(at)
-    let lh = a.line_h.to_f64()
-    let y = line.to_f64() * lh
-    let room = a.fits().to_f64() * lh
-    if y < a.top || y + lh > a.top + a.text_h().to_f64() {
-        // A small step scrolls just enough. After a jump, the middle shows what's around it.
-        let far = y < a.top - room / 2.0 || y > a.top + room * 1.5
-        let to = if far { y - ((a.fits() - 1) / 2).to_f64() * lh } else if y < a.top { y } else { y + lh - a.text_h().to_f64() }
-        a.top = 0.0
-        a.scroll(to)
-    }
-    let col = a.col(at)
-    let cols = a.cols()
-    if col < a.left { a.left = if col < cols { 0 } else { col - cols / 4 } }
-    else if col >= a.left + cols { a.left = col + std.num.max(cols / 4, 1) - cols }
-}
-
-/// Does what a `:` command asked for.
-priv fn App.answer(mut a: App) needs { std.sys.Fs } {
-    let ask = std.mem.replace(mut a.vim.ask, bled.vim.Ask.None)
-    match move ask {
-        .None => ()
-        .Quit { force } => {
-            if a.vim.buf.is_dirty() && !force { a.note = "There are unsaved changes. :w saves them, :q! throws them away"; return }
-            a.leave()
-        }
-        .Write { path, force, quit } => a.write(path, force, quit)
-        .Open { path, force } => {
-            if a.vim.buf.is_dirty() && !force { a.note = "There are unsaved changes. :w saves them, :e! throws them away"; return }
-            if path.is_empty() && a.path.is_empty() { a.note = "Which file? Use it like :e name"; return }
-            let again = path.is_empty()
-            let line = a.vim.buf.rope.line_of(a.vim.sels[0].head)
-            let name = if again { a.file.clone() } else { move path }
-            a.jobs.push(.Forget)
-            if a.open(name) && again { a.vim.click(line, 0, false); a.reveal() }
-        }
-    }
-}
-
-/// Leaves for good. The changes are saved or not wanted, so the journal goes too.
-priv fn App.leave(mut a: App) {
-    a.unsent.clear()
-    a.jobs.push(.Forget)
-    a.quit = true
-}
-
-/// The window's close button, which can't take `!` for an answer. The first time we only say what's
-/// unsaved. The second time we go, and the journal stays for the next start.
-pub fn App.close(mut a: App) {
-    if !a.vim.buf.is_dirty() { a.leave(); return }
-    if a.warned { a.flush(); a.quit = true; return }
-    a.warned = true
-    a.note = if a.path.is_empty() || a.state is .None { "Not saved. Closing again throws this text away" }
-        else { "Not saved. Close again to leave, and your changes come back next time" }
-}
-
-priv fn App.write(mut a: App, name: str, force: bool, quit: bool) needs { std.sys.Fs } {
-    let path = a.path.clone()
-    if !name.is_empty() {
-        path = std.sys.Fs.resolve(name) catch { e => { a.note = "Can't save $name: ${bled.disk.why(e)}"; return } }
-    }
-    if path.is_empty() { a.note = "This text has no name yet. Use :w name"; return }
-    let own = path == a.path || a.path.is_empty()
-    let now = bled.disk.stamp_of(path)
-    let gone = now == (bled.disk.Stamp {})
-    if !force && path == a.path && now != a.stamp {
-        a.note = if gone { "The file was deleted or moved. :w! writes it again" }
-            else { "Something else changed this file. :w! replaces it, :e! loads it" }
-        return
-    }
-    if !force && path != a.path && !gone { a.note = "$name is there already. :w! replaces it"; return }
-    if a.path.is_empty() {
-        a.file = name.clone()
-        a.path = path.clone()
-        a.syn = bled.syn.Highlighter.new(name)
-        a.vim.buf.log.on = true
-        a.track(false)
-    }
-    a.flush()
-    let bytes = bled.disk.to_disk(a.vim.buf.rope, a.ends)
-    a.jobs.push(.Save { path: move path, bytes: bytes.into_vec(), own, text_len: a.vim.buf.rope.len() })
-    a.saving += 1
-    if own { a.saved_step = a.vim.buf.now }
-    a.leaving = quit
-}
-
-/// What came back from the keeper.
-pub fn App.done(mut a: App, move d: bled.keeper.Done) {
-    match move d {
-        .Saved { path, stamp, own, bytes } => {
-            a.saving -= 1
-            if own {
-                a.stamp = stamp
-                a.vim.buf.saved = a.saved_step
-                a.ends.blank = bytes == 0
-            }
-            a.note = "Saved ${if own { a.file.clone() } else { move path }}, ${size(bytes)}"
-            if a.leaving && a.saving == 0 { if a.vim.buf.is_dirty() && own { a.leaving = false } else { a.leave() } }
-        }
-        .Failed { path, why } => {
-            a.saving -= 1
-            a.leaving = false
-            a.note = "Couldn't save $path: $why"
-        }
-        .Exposed { why } => { a.note = "A crash would lose your changes: $why" }
-    }
-}
-
-priv fn size(n: u64) -> str {
-    if n < 1000 { return "$n bytes" }
-    if n < 1_000_000 { return "${n / 1000}.${n % 1000 / 100} kB" }
-    "${n / 1_000_000}.${n % 1_000_000 / 100_000} MB"
 }
 
 /// Nothing opened and nothing typed.
-pub fn App.is_empty(a: App) -> bool { a.path.is_empty() && a.vim.buf.rope.len() == 0 && a.vim.mode == .Normal && !a.vim.buf.is_dirty() }
+pub fn App.is_empty(a: App) -> bool { a.docs.len() == 1 && a.panes.len() == 1 && a.docs[0].is_blank() }
 
-/// Works out which lines are on screen, colours them and finds what to mark on them. `draw` can
-/// only read the state, so everything that needs computing has to happen here first.
+/// Works out everything that's going to be on screen. `draw` can only read the state, so whatever
+/// needs computing has to happen here first.
 pub fn App.prepare(mut a: App) {
-    let n = a.vim.buf.rope.line_count()
-    let lh = a.line_h.to_f64()
-    a.scroll(0.0)
-    a.first = std.num.min((a.top / lh).to_u64(), n)
-    a.last = std.num.min(a.first + (a.text_h() / a.line_h).to_u64() + 2, std.num.min(n, a.first + bled.syn.SLOTS))
-    a.syn.prepare(a.vim.buf.rope, a.first, a.last)
-    a.marks.clear()
-    for i in a.first..a.last { a.mark(i) }
-    // Only what's in view has to be drawn again when it dries.
-    a.dry_due = if a.vim.wounds.next_change(a.vim.now) is .Some(ns) { .Some(a.vim.now + ns) } else { .None }
+    a.arrange()
+    a.dry_due = .None
+    for i in 0..a.panes.len() {
+        let d = a.panes[i].doc
+        a.docs[d].vim.now = a.now
+        a.panes[i].prepare(a.docs[d])
+        // What isn't in view can dry without anybody watching.
+        if a.docs[d].vim.wounds.next_change(a.now) is .Some(ns) {
+            let t = a.now + ns
+            if a.dry_due is .Some(u) { if t < u { a.dry_due = .Some(t) } } else { a.dry_due = .Some(t) }
+        }
+    }
     a.words()
-}
-
-/// Marks fresh blood, prey and hints on a line that goes from `start` to `end`.
-priv fn App.hurt(mut a: App, i: u64, start: u64, end: u64) {
-    let r = a.vim.buf.rope
-    let tab = a.vim.tab
-    let k = i - a.first
-    // In an enormous line, counting columns from its beginning would take longer than the frame has.
-    let part = a.rows[k].is_part
-    let from = if part { a.rows[k].part_at } else { start }
-    let to = if part { from + a.rows[k].part.len() } else { end }
-    let col = if part { a.rows[k].part_col } else { 0 }
-    let first_col = col
-    let at = from
-    for n in a.vim.wounds.first_from(from)..a.vim.wounds.list.len() {
-        let w = a.vim.wounds.list[n]
-        if w.from > to { break }
-        let level = bled.wound.step(w.born, a.vim.now)
-        if level == bled.wound.DRY.len || w.from == w.to { continue }
-        let _ = bled.vim.walk(r, at, std.num.max(w.from, from), mut col, bled.vim.FAR, tab)
-        let c = col
-        at = std.num.clamp(w.to, from, to)
-        let _ = bled.vim.walk(r, std.num.max(w.from, from), at, mut col, bled.vim.FAR, tab)
-        a.marks.push(Mark { from: c, to: col, look: .Wet, level })
-    }
-    if a.vim.hunt.on {
-        at = from
-        col = first_col
-        for n in a.vim.hunt.first_from(from)..a.vim.hunt.prey.len() {
-            let p = a.vim.hunt.prey[n]
-            if p.from > to { break }
-            let _ = bled.vim.walk(r, at, std.num.max(p.from, from), mut col, bled.vim.FAR, tab)
-            let c = col
-            at = std.num.clamp(p.to, from, to)
-            let _ = bled.vim.walk(r, std.num.max(p.from, from), at, mut col, bled.vim.FAR, tab)
-            if p.fate == .Taken { a.marks.push(Mark { from: c, to: col, look: .Taken }) }
-            else if p.fate == .Free { a.marks.push(Mark { from: c, to: col, look: .Prey }) }
-            if n == a.vim.hunt.now { a.marks.push(Mark { from: c, to: col, look: .Now }) }
-        }
-    }
-    for n in 0..a.aims.len() {
-        let g = a.aims[n]
-        if g.at < from || g.at > to { continue }
-        let c = first_col
-        let _ = bled.vim.walk(r, from, g.at, mut c, bled.vim.FAR, tab)
-        a.marks.push(Mark { from: c, to: c + g.width(), look: .Aim, level: n })
-    }
-}
-
-/// How fresh the newest wound on line `i` is, deletions included.
-pub fn App.freshness(a: App, i: u64) -> u64 {
-    let r = a.vim.buf.rope
-    let (start, end) = (r.line_start(i), r.line_end(i))
-    let best = bled.wound.DRY.len
-    for n in a.vim.wounds.first_from(start)..a.vim.wounds.list.len() {
-        let w = a.vim.wounds.list[n]
-        if w.from > end { break }
-        best = std.num.min(best, bled.wound.step(w.born, a.vim.now))
-    }
-    best
-}
-
-/// Finds the marks of line `i`.
-priv fn App.mark(mut a: App, i: u64) {
-    let k = i - a.first
-    while a.rows.len() <= k { a.rows.push(Row { from: 0, to: 0, part: "", part_col: 0, part_at: 0, is_part: false }) }
-    let r = a.vim.buf.rope
-    let tab = a.vim.tab
-    let start = r.line_start(i)
-    let end = r.line_end(i)
-    let right = a.left + a.cols() + 1
-    a.rows[k].from = a.marks.len()
-    // The coloured beginning is enough as long as nothing after it can be in view. Every column takes
-    // at most four bytes.
-    a.rows[k].is_part = end - start > bled.syn.LONG && right * 4 > bled.syn.LONG
-    if a.rows[k].is_part {
-        let col: u64 = 0
-        let from = bled.vim.walk(r, start, end, mut col, a.left, tab)
-        let at = col
-        let to = bled.vim.walk(r, from, end, mut at, right, tab)
-        a.rows[k].part_col = col
-        a.rows[k].part_at = from
-        r.to_text(from, to, mut a.rows[k].part)
-    }
-    let peeking = a.trial.len() > 0
-    if peeking || (a.vim.search.lit && a.vim.search.found.len() > 0) {
-        let text = std.bytes.of_str(a.syn.rows[bled.syn.slot(i)].text)
-        let at: u64 = 0
-        let shown: u64 = 0
-        let col: u64 = 0
-        let col_at = start
-        while at <= text.len() && shown < 200 {
-            let hit = if peeking { a.trial[0].find_bytes_at(text.view_of(), at) } else { a.vim.search.found[0].find_bytes_at(text.view_of(), at) }
-            let .Some(s) = hit else { break }
-            at = std.num.max(s.hi, s.lo + 1)
-            if s.hi == s.lo { continue }
-            shown += 1
-            let _ = bled.vim.walk(r, col_at, start + s.lo, mut col, bled.vim.FAR, tab)
-            let from = col
-            let _ = bled.vim.walk(r, start + s.lo, start + s.hi, mut col, bled.vim.FAR, tab)
-            col_at = start + s.hi
-            let now = if a.peek is .Some(p) { p.lo == start + s.lo } else { false }
-            a.marks.push(Mark { from, to: col, look: if now { .Peek } else { .Match } })
-        }
-    }
-    a.hurt(i, start, end)
-    let c = a.vim.first_near(start)
-    while c < a.vim.sels.len() && std.num.min(a.vim.sels[c].anchor, a.vim.sels[c].head) <= end {
-        if a.vim.lit(c, i) is .Some(s) { a.marks.push(Mark { from: s.lo, to: s.hi, look: .Select }) }
-        let head = a.vim.sels[c].head
-        if head >= start && head <= end {
-            let col = if head == a.col_for.at || a.vim.sels.len() == 1 { a.col(head) } else { bled.vim.column(r, head, tab) }
-            a.marks.push(Mark { from: col, to: col + a.vim.cursor_width(c, col), look: .Cursor })
-        }
-        c += 1
-    }
-    a.rows[k].to = a.marks.len()
 }
 
 /// Writes the status bar.
 priv fn App.words(mut a: App) {
     a.status.clear()
     a.place.clear()
-    if a.vim.prompt() is .Some(p) {
-        a.status.push_scalar(p.sign)
-        a.status.push(p.text)
+    let (p, d) = (a.at, a.doc())
+    let hunting = a.docs[d].vim.hunt.on
+    if a.docs[d].vim.prompt() is .Some(q) {
+        a.status.push_scalar(q.sign)
+        a.status.push(q.text)
     } else if !a.note.is_empty() { a.status.push(a.note) }
-    else if !a.vim.message.is_empty() { a.status.push(a.vim.message) }
-    else if a.vim.hunt.on {
-        std.text.push_u64(mut a.status, a.vim.hunt.count(.Taken))
+    else if !a.docs[d].vim.message.is_empty() { a.status.push(a.docs[d].vim.message) }
+    else if hunting {
+        std.text.push_u64(mut a.status, a.docs[d].vim.hunt.count(.Taken))
         a.status.push(" taken, ")
-        std.text.push_u64(mut a.status, a.vim.hunt.count(.Free))
-        a.status.push(if a.vim.hunt.more { " left of the first " } else { " left" })
-        if a.vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
+        std.text.push_u64(mut a.status, a.docs[d].vim.hunt.count(.Free))
+        a.status.push(if a.docs[d].vim.hunt.more { " left of the first " } else { " left" })
+        if a.docs[d].vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
         a.status.push("   n takes  x skips  a takes all  u goes back")
     }
-    else if a.vim.keys.len() == 1 && a.vim.keys[0] == ' ' { a.status.push("h hunts the word here   v selects the block here") }
-    else if a.path.is_empty() { a.status.push(if a.vim.buf.is_dirty() { "no name yet" } else { "" }) }
-    else { a.status.push(a.file) }
+    else if a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ' { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein") }
+    else if a.docs[d].path.is_empty() { a.status.push(if a.docs[d].vim.buf.is_dirty() { "no name yet" } else { "" }) }
+    else { a.status.push(a.docs[d].file) }
 
-    if a.vim.recording != 0 { a.place.push("recording @"); a.place.push_scalar(a.vim.recording); a.place.push("   ") }
-    if a.vim.sels.len() > 1 { std.text.push_u64(mut a.place, a.vim.sels.len()); a.place.push(" cursors   ") }
-    if a.vim.prompt() is .None {
-        for k in a.vim.keys { if k >= 32 && k < 0x110000 { a.place.push_scalar(k) } }
-        if a.vim.keys.len() > 0 { a.place.push("   ") }
+    if a.docs[d].vim.recording != 0 { a.place.push("recording @"); a.place.push_scalar(a.docs[d].vim.recording); a.place.push("   ") }
+    if a.docs[d].vim.sels.len() > 1 { std.text.push_u64(mut a.place, a.docs[d].vim.sels.len()); a.place.push(" cursors   ") }
+    if a.docs[d].vim.prompt() is .None {
+        for k in a.docs[d].vim.keys { if k >= 32 && k < 0x110000 { a.place.push_scalar(k) } }
+        if a.docs[d].vim.keys.len() > 0 { a.place.push("   ") }
     }
-    let head = a.focus()
-    let col = a.col(head)
-    std.text.push_u64(mut a.place, a.vim.buf.rope.line_of(head) + 1)
+    let head = a.panes[p].focus(a.docs[d])
+    let col = a.panes[p].col(a.docs[d], head)
+    std.text.push_u64(mut a.place, a.docs[d].vim.buf.rope.line_of(head) + 1)
     a.place.push(":")
     std.text.push_u64(mut a.place, col + 1)
     if a.pulse_us > 0 {

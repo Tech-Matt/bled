@@ -1,0 +1,340 @@
+/// One view of a document: where it's scrolled to, the colours of what's in view, and where on the
+/// window it sits. The painter needs nothing that isn't worked out here first.
+namespace bled.pane
+
+/// What a stretch of cells on a row looks like, besides the colour of its code.
+@derive(Copy, Eq)
+pub enum Look { Match, Peek, Select, Cursor, Wet, Prey, Now, Taken, Aim }
+
+@derive(Copy)
+pub struct Mark {
+    from: u64
+    to: u64
+    look: Look
+    /// How dry a wound is, or which hint this is.
+    level: u64 = 0
+}
+
+/// One line on screen.
+pub struct Row {
+    /// Its marks are `from..to` of the app's list.
+    from: u64
+    to: u64
+    /// Only for lines too long to keep whole: the part of the text that's in view, and the column it
+    /// starts at.
+    part: str
+    part_col: u64
+    part_at: u64
+    is_part: bool
+}
+
+@derive(Copy, Eq)
+struct Asked { at: u64 = 0, revision: u64 = 0, tab: u64 = 0 }
+
+pub struct Pane {
+    /// Which of the open documents it shows.
+    doc: u64
+    /// It has the keys.
+    active: bool = false
+    /// Where it is, as fractions of the space for panes. Splitting halves these, so the edges of
+    /// neighbours stay exactly equal.
+    x0: f64 = 0.0
+    y0: f64 = 0.0
+    x1: f64 = 1.0
+    y1: f64 = 1.0
+    /// The same in points, without its title. `head` is how high that is.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    head: f32 = 0.0
+    cell_w: f32 = 8.0
+    line_h: f32 = 20.0
+
+    syn: bled.syn.Highlighter
+    /// How far the top of the pane is from the top of the file, in points. It's an f64 because an
+    /// f32 can't tell neighbouring pixels apart any more after a few hundred thousand lines.
+    top: f64 = 0.0
+    /// The first column in view.
+    left: u64 = 0
+    first: u64 = 0
+    last: u64 = 0
+    rows: Vec<Row>
+    marks: Vec<Mark>
+    /// The last column we worked out, and what it was for.
+    col_for: Asked = Asked {}
+    col_is: u64 = 0
+
+    /// Its cursors while another pane has the keys. The document's own belong to the active one.
+    sels: Vec<bled.text.Sel>
+    /// The byte the first line starts at, so changes made above it from elsewhere don't move the view.
+    top_at: u64 = 0
+
+    /// Where the search being typed would go, and where the view was before it.
+    peek: Option<regex.Span> = .None
+    peek_top: Option<f64> = .None
+    trial: Vec<regex.Matcher>
+    /// The hints on screen after an operator, and when to show them. They only come when you stop to
+    /// think, or every fast `dw` would flicker.
+    aims: Vec<bled.vim.Aim>
+    aim_due: Option<u64> = .None
+}
+
+pub const PAD: f32 = 10.0
+
+pub fn Pane.new(doc: u64, move syn: bled.syn.Highlighter) -> Pane {
+    let rows: Vec<Row> = []
+    Pane { doc, syn: move syn, rows: move rows, marks: Vec.with_capacity(256), sels: [bled.text.Sel {}], trial: [], aims: Vec.with_capacity(32) }
+}
+
+/// How many lines fit, not counting one that's cut off.
+pub fn Pane.fits(p: Pane) -> u64 { std.num.max((p.h / p.line_h).to_u64(), 1) }
+
+pub fn Pane.gutter_w(p: Pane, d: bled.doc.Doc) -> f32 { (std.num.max(digits(d.vim.buf.rope.line_count()), 3) + 2).to_f32() * p.cell_w }
+
+pub fn Pane.cols(p: Pane, d: bled.doc.Doc) -> u64 { std.num.max(((p.w - p.gutter_w(d) - PAD) / p.cell_w).to_u64(), 1) }
+
+priv fn digits(n: u64) -> u64 {
+    let d: u64 = 1
+    let rest = n / 10
+    while rest > 0 { d += 1; rest /= 10 }
+    d
+}
+
+/// Scrolls by `dy` points and stops at both ends of the file.
+pub fn Pane.scroll(mut p: Pane, d: bled.doc.Doc, dy: f64) {
+    let end = (d.vim.buf.rope.line_count() - 1).to_f64() * p.line_h.to_f64()
+    p.top = std.num.clamp(p.top + dy, 0.0, end)
+}
+
+/// The line at the top. Half a line or more out of view doesn't count.
+pub fn Pane.top_line(p: Pane) -> u64 { (p.top / p.line_h.to_f64() + 0.5).to_u64() }
+
+/// Hints follow the keys: gone when the command is done, and up to date while it grows.
+pub fn Pane.take_aim(mut p: Pane, mut d: bled.doc.Doc, wait: u64) {
+    if !d.vim.is_aiming() { p.aims.clear(); p.aim_due = .None; return }
+    if p.aims.is_empty() { p.aim_due = .Some(d.vim.now + wait) } else { d.vim.aims(mut p.aims) }
+}
+
+/// Which line and column a point is at, seen from the pane's own corner.
+pub fn Pane.spot(p: Pane, d: bled.doc.Doc, x: f32, y: f32) -> (u64, u64) {
+    let col = std.num.max((x - p.gutter_w(d) - PAD) / p.cell_w + 0.3, 0.0).to_u64() + p.left
+    (std.num.max((p.top + y.to_f64()) / p.line_h.to_f64(), 0.0).to_u64(), col)
+}
+
+/// While a search is being typed, the view goes to the first match, and Escape brings it back. True
+/// if it's in charge of the view right now.
+pub fn Pane.look_ahead(mut p: Pane, mut d: bled.doc.Doc) -> bool {
+    let typing = false
+    if d.vim.prompt() is .Some(q) { typing = q.sign != ':' }
+    if !typing {
+        if p.peek_top is .Some(t) { p.top = t; p.peek_top = .None; p.peek = .None; p.trial.clear() }
+        return false
+    }
+    if p.peek_top is .None { p.peek_top = .Some(p.top) }
+    p.trial.clear()
+    if d.vim.trial() is .Some(m) { p.trial.push(move m) }
+    p.peek = d.vim.preview()
+    if p.peek_top is .Some(t) { p.top = t }
+    if p.peek is .Some(s) { p.show(d, s.lo) }
+    true
+}
+
+pub fn Pane.forget_search(mut p: Pane) { p.peek = .None; p.peek_top = .None; p.trial.clear() }
+
+/// The column of `at`. Three places ask about the cursor for every frame, and in a file that's a
+/// single line of a megabyte, each answer means going through all of it.
+pub fn Pane.col(mut p: Pane, d: bled.doc.Doc, at: u64) -> u64 {
+    let what = Asked { at, revision: d.vim.buf.revision, tab: d.vim.tab }
+    if p.col_for != what {
+        p.col_is = bled.vim.column(d.vim.buf.rope, at, d.vim.tab)
+        p.col_for = what
+    }
+    p.col_is
+}
+
+/// The place that has to be in view: a cursor, or the prey to decide about.
+pub fn Pane.focus(p: Pane, d: bled.doc.Doc) -> u64 {
+    if !p.active { return std.num.min(p.sels[0].head, d.vim.buf.rope.len()) }
+    if d.vim.hunt.on { d.vim.hunt.prey[d.vim.hunt.now].from } else { d.vim.sels[d.vim.main()].head }
+}
+
+pub fn Pane.reveal(mut p: Pane, d: bled.doc.Doc) { p.show(d, p.focus(d)) }
+
+fn Pane.show(mut p: Pane, d: bled.doc.Doc, at: u64) {
+    let r = d.vim.buf.rope
+    let line = r.line_of(at)
+    let lh = p.line_h.to_f64()
+    let y = line.to_f64() * lh
+    let room = p.fits().to_f64() * lh
+    if y < p.top || y + lh > p.top + p.h.to_f64() {
+        // A small step scrolls just enough. After a jump, the middle shows what's around it.
+        let far = y < p.top - room / 2.0 || y > p.top + room * 1.5
+        let to = if far { y - ((p.fits() - 1) / 2).to_f64() * lh } else if y < p.top { y } else { y + lh - p.h.to_f64() }
+        p.top = 0.0
+        p.scroll(d, to)
+    }
+    let col = p.col(d, at)
+    let cols = p.cols(d)
+    if col < p.left { p.left = if col < cols { 0 } else { col - cols / 4 } }
+    else if col >= p.left + cols { p.left = col + std.num.max(cols / 4, 1) - cols }
+}
+
+/// Follows changes. If they came from another pane, our cursors and the view move along with the text.
+pub fn Pane.follow(mut p: Pane, d: bled.doc.Doc) {
+    let log = d.vim.buf.log
+    p.syn.follow(log)
+    if p.active { return }
+    let was = p.top_at
+    for e in log.edits {
+        p.top_at = bled.vim.shifted(p.top_at, e.at, e.at + e.gone, e.added, true)
+        for s in mut p.sels {
+            s.anchor = bled.vim.shifted(s.anchor, e.at, e.at + e.gone, e.added, false)
+            s.head = bled.vim.shifted(s.head, e.at, e.at + e.gone, e.added, false)
+        }
+    }
+    if p.top_at == was { return }
+    let lh = p.line_h.to_f64()
+    let rest = p.top - (p.top / lh).to_u64().to_f64() * lh
+    p.top = d.vim.buf.rope.line_of(p.top_at).to_f64() * lh + rest
+}
+
+/// Works out which lines are on screen, colours them and finds what to mark on them.
+pub fn Pane.prepare(mut p: Pane, d: bled.doc.Doc) {
+    let n = d.vim.buf.rope.line_count()
+    let lh = p.line_h.to_f64()
+    p.scroll(d, 0.0)
+    p.first = std.num.min((p.top / lh).to_u64(), n)
+    p.last = std.num.min(p.first + (p.h / p.line_h).to_u64() + 2, std.num.min(n, p.first + bled.syn.SLOTS))
+    p.top_at = d.vim.buf.rope.line_start(p.first)
+    p.syn.prepare(d.vim.buf.rope, p.first, p.last)
+    p.marks.clear()
+    for i in p.first..p.last { p.mark(d, i) }
+}
+
+/// Marks fresh blood, prey and hints on a line that goes from `start` to `end`.
+priv fn Pane.hurt(mut p: Pane, d: bled.doc.Doc, i: u64, start: u64, end: u64) {
+    let r = d.vim.buf.rope
+    let tab = d.vim.tab
+    let k = i - p.first
+    // In an enormous line, counting columns from its beginning would take longer than the frame has.
+    let part = p.rows[k].is_part
+    let from = if part { p.rows[k].part_at } else { start }
+    let to = if part { from + p.rows[k].part.len() } else { end }
+    let col = if part { p.rows[k].part_col } else { 0 }
+    let first_col = col
+    let at = from
+    for n in d.vim.wounds.first_from(from)..d.vim.wounds.list.len() {
+        let w = d.vim.wounds.list[n]
+        if w.from > to { break }
+        let level = bled.wound.step(w.born, d.vim.now)
+        if level == bled.wound.DRY.len || w.from == w.to { continue }
+        let _ = bled.vim.walk(r, at, std.num.max(w.from, from), mut col, bled.vim.FAR, tab)
+        let c = col
+        at = std.num.clamp(w.to, from, to)
+        let _ = bled.vim.walk(r, std.num.max(w.from, from), at, mut col, bled.vim.FAR, tab)
+        p.marks.push(Mark { from: c, to: col, look: .Wet, level })
+    }
+    if d.vim.hunt.on {
+        at = from
+        col = first_col
+        for n in d.vim.hunt.first_from(from)..d.vim.hunt.prey.len() {
+            let prey = d.vim.hunt.prey[n]
+            if prey.from > to { break }
+            let _ = bled.vim.walk(r, at, std.num.max(prey.from, from), mut col, bled.vim.FAR, tab)
+            let c = col
+            at = std.num.clamp(prey.to, from, to)
+            let _ = bled.vim.walk(r, std.num.max(prey.from, from), at, mut col, bled.vim.FAR, tab)
+            if prey.fate == .Taken { p.marks.push(Mark { from: c, to: col, look: .Taken }) }
+            else if prey.fate == .Free { p.marks.push(Mark { from: c, to: col, look: .Prey }) }
+            if n == d.vim.hunt.now { p.marks.push(Mark { from: c, to: col, look: .Now }) }
+        }
+    }
+    for n in 0..p.aims.len() {
+        let g = p.aims[n]
+        if g.at < from || g.at > to { continue }
+        let c = first_col
+        let _ = bled.vim.walk(r, from, g.at, mut c, bled.vim.FAR, tab)
+        p.marks.push(Mark { from: c, to: c + g.width(), look: .Aim, level: n })
+    }
+}
+
+/// How fresh the newest wound on line `i` is, deletions included.
+pub fn Pane.freshness(p: Pane, d: bled.doc.Doc, i: u64) -> u64 {
+    let r = d.vim.buf.rope
+    let (start, end) = (r.line_start(i), r.line_end(i))
+    let best = bled.wound.DRY.len
+    for n in d.vim.wounds.first_from(start)..d.vim.wounds.list.len() {
+        let w = d.vim.wounds.list[n]
+        if w.from > end { break }
+        best = std.num.min(best, bled.wound.step(w.born, d.vim.now))
+    }
+    best
+}
+
+/// Finds the marks of line `i`.
+priv fn Pane.mark(mut p: Pane, d: bled.doc.Doc, i: u64) {
+    let k = i - p.first
+    while p.rows.len() <= k { p.rows.push(Row { from: 0, to: 0, part: "", part_col: 0, part_at: 0, is_part: false }) }
+    let r = d.vim.buf.rope
+    let tab = d.vim.tab
+    let start = r.line_start(i)
+    let end = r.line_end(i)
+    let right = p.left + p.cols(d) + 1
+    p.rows[k].from = p.marks.len()
+    // The coloured beginning is enough as long as nothing after it can be in view. Every column takes
+    // at most four bytes.
+    p.rows[k].is_part = end - start > bled.syn.LONG && right * 4 > bled.syn.LONG
+    if p.rows[k].is_part {
+        let col: u64 = 0
+        let from = bled.vim.walk(r, start, end, mut col, p.left, tab)
+        let at = col
+        let to = bled.vim.walk(r, from, end, mut at, right, tab)
+        p.rows[k].part_col = col
+        p.rows[k].part_at = from
+        r.to_text(from, to, mut p.rows[k].part)
+    }
+    let peeking = p.trial.len() > 0
+    if peeking || (d.vim.search.lit && d.vim.search.found.len() > 0) {
+        let text = std.bytes.of_str(p.syn.rows[bled.syn.slot(i)].text)
+        let at: u64 = 0
+        let shown: u64 = 0
+        let col: u64 = 0
+        let col_at = start
+        while at <= text.len() && shown < 200 {
+            let hit = if peeking { p.trial[0].find_bytes_at(text.view_of(), at) } else { d.vim.search.found[0].find_bytes_at(text.view_of(), at) }
+            let .Some(s) = hit else { break }
+            at = std.num.max(s.hi, s.lo + 1)
+            if s.hi == s.lo { continue }
+            shown += 1
+            let _ = bled.vim.walk(r, col_at, start + s.lo, mut col, bled.vim.FAR, tab)
+            let from = col
+            let _ = bled.vim.walk(r, start + s.lo, start + s.hi, mut col, bled.vim.FAR, tab)
+            col_at = start + s.hi
+            let now = if p.peek is .Some(goal) { goal.lo == start + s.lo } else { false }
+            p.marks.push(Mark { from, to: col, look: if now { .Peek } else { .Match } })
+        }
+    }
+    p.hurt(d, i, start, end)
+    if !p.active {
+        // Another pane has the keys. This one only shows where its own cursor waits.
+        let head = std.num.min(p.sels[0].head, r.len())
+        if head >= start && head <= end {
+            let col = bled.vim.column(r, head, tab)
+            p.marks.push(Mark { from: col, to: col + 1, look: .Cursor })
+        }
+        p.rows[k].to = p.marks.len()
+        return
+    }
+    let c = d.vim.first_near(start)
+    while c < d.vim.sels.len() && std.num.min(d.vim.sels[c].anchor, d.vim.sels[c].head) <= end {
+        if d.vim.lit(c, i) is .Some(s) { p.marks.push(Mark { from: s.lo, to: s.hi, look: .Select }) }
+        let head = d.vim.sels[c].head
+        if head >= start && head <= end {
+            let col = if head == p.col_for.at || d.vim.sels.len() == 1 { p.col(d, head) } else { bled.vim.column(r, head, tab) }
+            p.marks.push(Mark { from: col, to: col + d.vim.cursor_width(c, col), look: .Cursor })
+        }
+        c += 1
+    }
+    p.rows[k].to = p.marks.len()
+}
