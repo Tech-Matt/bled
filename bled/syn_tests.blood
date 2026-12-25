@@ -1,8 +1,8 @@
 namespace bled.syn_tests
 
-priv fn same(h: bled.syn.Highlighter, lines: [str], from: u64, to: u64) -> bool {
+priv fn same(h: bled.syn.Highlighter, r: bled.text.Rope, from: u64, to: u64) -> bool {
     let fresh = bled.syn.Highlighter.new("x.rs")
-    fresh.prepare(lines, from, to)
+    fresh.prepare(r, from, to)
     for i in from..to {
         let a = h.row(i)
         let b = fresh.row(i)
@@ -12,62 +12,84 @@ priv fn same(h: bled.syn.Highlighter, lines: [str], from: u64, to: u64) -> bool 
     true
 }
 
-priv fn source(n: u64) -> Vec<str> {
-    let lines: Vec<str> = []
-    for i in 0..n { lines.push(if i % 3 == 0 { "fn a() { let x = 1; }" } else { "    // a note" }) }
-    lines
+priv fn source(n: u64) -> bled.text.Buffer {
+    let all = std.bytes.Bytes.new()
+    for i in 0..n { all.push_str(if i % 3 == 0 { "fn a() { let x = 1; }\n" } else { "    // a note\n" }) }
+    let b = bled.text.Buffer.from_bytes(all.view_of())
+    b.log.on = true
+    b
+}
+
+/// Changes lines `from..to`, or puts something in front of `from` if they're the same.
+priv fn put(mut b: bled.text.Buffer, mut h: bled.syn.Highlighter, from: u64, to: u64, text: str) {
+    b.begin([bled.text.Sel {}])
+    b.replace(b.rope.line_start(from), if to > from { b.rope.line_end(to - 1) } else { b.rope.line_start(from) }, text)
+    b.commit([bled.text.Sel {}])
+    h.follow(b.log)
+    b.log.clear()
 }
 
 test "typing one letter lexes one line" {
-    let lines = source(400)
+    let b = source(400)
     let h = bled.syn.Highlighter.new("x.rs")
-    h.prepare(lines.view_of(), 200, 250)
+    h.prepare(b.rope, 200, 250)
     let before = h.lexed
-    lines[220].push("x")
-    h.edited(220)
-    h.prepare(lines.view_of(), 200, 250)
+    put(mut b, mut h, 220, 220, "x")
+    h.prepare(b.rope, 200, 250)
     assert h.lexed - before == 1
-    assert same(h, lines.view_of(), 200, 250)
+    assert same(h, b.rope, 200, 250)
 }
 
 test "opening a comment recolours everything below it, and closing it puts it back" {
-    let lines = source(400)
+    let b = source(400)
     let h = bled.syn.Highlighter.new("x.rs")
-    h.prepare(lines.view_of(), 100, 150)
-    lines[110] = "/*"
-    h.edited(110)
-    h.prepare(lines.view_of(), 100, 150)
+    h.prepare(b.rope, 100, 150)
+    put(mut b, mut h, 110, 111, "/*")
+    h.prepare(b.rope, 100, 150)
     assert h.row(149)[0].tone == syntax.Tone.Comment
-    assert same(h, lines.view_of(), 100, 150)
-    lines[110] = "/* */"
-    h.edited(110)
-    h.prepare(lines.view_of(), 100, 150)
-    assert same(h, lines.view_of(), 100, 150)
+    assert same(h, b.rope, 100, 150)
+    put(mut b, mut h, 110, 111, "/* */")
+    h.prepare(b.rope, 100, 150)
+    assert same(h, b.rope, 100, 150)
 }
 
 /// Edits and jumps at random, which is how stale rows would show up: change a line, scroll away
 /// before it's drawn, come back later from below.
 test "cached colours always match colours from scratch" {
-    let lines = source(1500)
+    let b = source(1500)
     let h = bled.syn.Highlighter.new("x.rs")
     let seed: u64 = 12345
     let looked: u64 = 0
     let wrong: u64 = 0
     for _step in 0..400u64 {
         seed = (seed * 1103515245 + 12345) % 2147483648
-        let what = seed / 65536 % 6
+        let what = seed / 65536 % 8
         seed = (seed * 1103515245 + 12345) % 2147483648
-        let at = seed / 256 % 1440
-        if what < 4 {
-            lines[at] = if what == 0 { "/*" } else if what == 1 { "*/ let y = 2;" } else if what == 2 { "let s = \"open" } else { "fn b() {}" }
-            h.edited(at)
-        }
+        let at = seed / 256 % (b.rope.line_count() - 60)
+        // The last two add lines and take them away, so everything below moves.
+        let line = seed / 7 % 5
+        let text = if line == 0 { "/*" } else if line == 1 { "*/ let y = 2;" } else if line == 2 { "let s = \"open" } else { "fn b() {}" }
+        if what < 4 { put(mut b, mut h, at, at + 1, text) }
+        if what == 6 { put(mut b, mut h, at, at, "$text\nlet z = 1;\n") }
+        if what == 7 { put(mut b, mut h, at, at + 3, text) }
         if what > 1 {
-            h.prepare(lines.view_of(), at, at + 60)
-            if !same(h, lines.view_of(), at, at + 60) { wrong += 1 }
+            h.prepare(b.rope, at, at + 60)
+            if !same(h, b.rope, at, at + 60) { wrong += 1 }
             looked += 1
         }
     }
     assert looked > 100
     assert wrong == 0
+}
+
+test "a very long line only gets its beginning coloured, and the lines after it are fine" {
+    let all = std.bytes.Bytes.new()
+    all.push_str("let a = 1;\nlet s = \"")
+    for _i in 0..9_000u64 { all.push_str("é") }
+    all.push_str("\";\nlet b = 2;\n")
+    let r = bled.text.Rope.from_bytes(all.view_of())
+    let h = bled.syn.Highlighter.new("x.rs")
+    h.prepare(r, 0, 3)
+    assert h.rows[1].text.len() <= bled.syn.LONG
+    assert h.row(2)[0].tone == syntax.Tone.Keyword
 }

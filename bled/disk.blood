@@ -1,0 +1,130 @@
+namespace bled.disk
+
+/// How a file ends its lines. The rope only ever has `\n` between lines and nothing after the last
+/// one, so this is what it takes to write the file back the way it was.
+@derive(Copy, Eq, Show)
+pub struct Ends {
+    /// There's a newline after the last line, as there should be.
+    last: bool = true
+    /// Lines end in `\r\n`, because the file came from Windows.
+    dos: bool = false
+    /// The file had nothing in it at all. A file with one empty line looks the same in the rope.
+    blank: bool = true
+}
+
+/// Enough to notice that somebody else changed the file.
+@derive(Copy, Eq, Show)
+pub struct Stamp { len: u64 = 0, modified: u64 = 0, inode: u64 = 0 }
+
+pub struct Loaded {
+    /// The real place of the file, with links followed. Saving replaces the file, and doing that to
+    /// a link would leave you with a file where the link was and the old text where it pointed.
+    path: str
+    buf: bled.text.Buffer
+    ends: Ends
+    stamp: Stamp
+    exists: bool
+}
+
+/// Why a file couldn't be read or written, in words for the status bar.
+pub struct Trouble { why: str }
+
+pub fn why(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "there's no such folder", .Denied => "you're not allowed to", .IsDir => "that's a folder"
+        .NotDir => "part of the path is a file", .Other { code } => in_words(code)
+        _ => "it didn't work"
+    }
+}
+
+/// The same for the raw numbers Linux gives.
+priv fn in_words(code: i32) -> str {
+    match code {
+        1 | 13 => "you're not allowed to", 2 => "there's no such folder", 28 => "the disk is full"
+        30 => "this disk can't be written to", _ => "error $code"
+    }
+}
+
+pub fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { _ => { return Stamp {} } }
+    Stamp { len: s.len, modified: s.modified.ns.to_u64(), inode: s.inode }
+}
+
+/// If we can't even tell whether something is there, it's safer to act like it is.
+pub fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => true } }
+
+pub fn load(path: str) -> Loaded needs { std.sys.Fs } fails { Trouble } {
+    let real = std.sys.Fs.resolve(path) catch { e => { fail Trouble { why: why(e) } } }
+    let kind = std.sys.Fs.stat(real) catch { e => {
+        if e.kind != .NotFound { fail Trouble { why: why(e) } }
+        return Loaded { path: move real, buf: bled.text.Buffer.from_bytes(""), ends: Ends {}, stamp: Stamp {}, exists: false }
+    } }
+    if kind.kind == .Dir { fail Trouble { why: "that's a folder, and Bled can't open those yet" } }
+    if kind.kind != .File { fail Trouble { why: "that's not a normal file" } }
+    // The stamp comes first. If somebody writes the file while we read it, the stamp is too old, and
+    // the next save asks before it overwrites anything.
+    let stamp = stamp_of(real)
+    let bytes = std.sys.Fs.read(real) catch { e => { fail Trouble { why: why(e) } } }
+    let ends = Ends {}
+    let buf = bled.text.Buffer.from_bytes(from_disk(bytes, mut ends).view_of())
+    Loaded { path: move real, buf: move buf, ends, stamp, exists: true }
+}
+
+/// Takes the line endings off.
+pub fn from_disk(move bytes: Vec<u8>, mut ends: Ends) -> Vec<u8> {
+    let n = bytes.len()
+    ends.blank = n == 0
+    ends.last = n == 0 || bytes[n - 1] == '\n'
+    if n > 0 && ends.last { bytes.truncate(n - 1) }
+    ends.dos = false
+    // Only when every single line has a `\r`. A file that mixes both would come back changed in
+    // places nobody touched, so there the `\r`s stay in the text.
+    let lines = std.bytes.count_byte(bytes, '\n')
+    let first = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+    let last_ok = !(ends.last && n > 0) || (bytes.len() > 0 && bytes[bytes.len() - 1] == '\r')
+    if (lines == 0 && !(ends.last && n > 1)) || !last_ok { return move bytes }
+    if lines > 0 && (first == 0 || bytes[first - 1] != '\r') { return move bytes }
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < bytes.len() {
+        at = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        if at < bytes.len() && at > 0 && bytes[at - 1] == '\r' { seen += 1 }
+        at += 1
+    }
+    if seen != lines { return move bytes }
+    ends.dos = true
+    let out: Vec<u8> = Vec.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let end = i + 1 == bytes.len()
+        if bytes[i] == '\r' && ((end && ends.last) || (!end && bytes[i + 1] == '\n')) { continue }
+        out.push(bytes[i])
+    }
+    move out
+}
+
+/// The whole text the way it goes in the file.
+pub fn to_disk(r: bled.text.Rope, ends: Ends) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(r.len() + 2)
+    if r.len() == 0 && ends.blank { return move out }
+    let at: u64 = 0
+    while at < r.len() {
+        let c = r.chunk(at)
+        at += c.len
+        if !ends.dos { out.push_bytes(c); continue }
+        for b in c { if b == '\n' { out.push_byte('\r') }; out.push_byte(b) }
+    }
+    if ends.last { if ends.dos { out.push_byte('\r') }; out.push_byte('\n') }
+    move out
+}
+
+/// Writes a file so that at any moment there's either the whole old one or the whole new one: the
+/// text goes in a file next to it, gets flushed to the disk, and only then takes its name.
+pub fn save(path: str, bytes: [u8]) -> Stamp needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    if there(path) {
+        std.os.save_atomic(path, bytes) catch { e => { fail Trouble { why: in_words(e.code) } } }
+    } else {
+        // `save_atomic` would make a file only you can read, and a new source file isn't a secret.
+        std.sys.Fs.write_durable(path, bytes, .Stable) catch { e => { fail Trouble { why: why(e) } } }
+    }
+    stamp_of(path)
+}

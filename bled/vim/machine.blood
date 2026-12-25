@@ -14,9 +14,11 @@ pub struct Register {
 }
 
 priv const NOWHERE: u64 = std.u64.MAX
-/// Slots 0 to 9 are `"0` to `"9`, then come `"a` to `"z`, and last the one for small deletes.
-priv const REGS: u64 = 37
+/// Slots 0 to 9 are `"0` to `"9`, then come `"a` to `"z`, the one for small deletes, and the system
+/// clipboard.
+priv const REGS: u64 = 38
 priv const SMALL: u64 = 36
+pub const CLIP: u64 = 37
 /// `a` to `z`, then the places behind these keys.
 priv const MARKS: u64 = 32
 priv const MARK_JUMP: u64 = 26
@@ -42,6 +44,8 @@ pub struct Vim {
     mode: Mode = .Normal
     /// The start of a command that isn't finished yet.
     keys: Vec<u32>
+    /// Where in `keys` the `/`, `?` or `:` is that's being filled in, or NOWHERE.
+    typing_at: u64 = NOWHERE
     regs: Vec<Register>
     /// The register `p` uses when it isn't given one.
     recent: u64 = 0
@@ -63,6 +67,17 @@ pub struct Vim {
     replaying: bool = false
 
     ins: Insert
+    search: Search
+    /// Something to tell the person, until the next key.
+    message: str = ""
+    /// Something only the rest of the editor can do.
+    ask: Ask = .None
+    /// `"+` was yanked to, so the system clipboard has to be told.
+    clip_out: bool = false
+
+    /// The first line on screen, and how many fit.
+    top: u64 = 0
+    rows: u64 = 40
 
     tab: u64 = 4
     shift: u64 = 4
@@ -77,7 +92,7 @@ pub fn Vim.new(move buf: bled.text.Buffer) -> Vim {
     for _i in 0..REGS { regs.push(Register { parts: [], shape: .Chars }) }
     Vim {
         buf: move buf, sels: [bled.text.Sel { want: FROM_POS }], keys: [], regs: move regs
-        marks: [NOWHERE; 32], old_sels: [], tape: [], dot_keys: [], ins: Insert.new()
+        marks: [NOWHERE; 32], old_sels: [], tape: [], dot_keys: [], ins: Insert.new(), search: Search.new()
     }
 }
 
@@ -86,17 +101,41 @@ pub fn Vim.is_visual(v: Vim) -> bool { v.mode == .Visual || v.mode == .VisualLin
 /// Takes one key. False means it couldn't be done, like `j` on the last line.
 pub fn Vim.key(mut v: Vim, k: u32) -> bool {
     if v.recording != 0 { v.tape.push(k) }
+    v.message.clear()
     v.feed(k)
 }
 
 fn Vim.feed(mut v: Vim, k: u32) -> bool {
     if v.mode == .Insert || v.mode == .Replace { return v.insert_key(k) }
+    if v.typing_at != NOWHERE && v.edit_prompt(k) { return true }
+    if k == ':' && v.keys.len() == 0 && v.is_visual() {
+        // `:` on a selection means those lines.
+        for c in std.text.chars(":'<,'>") { let x: u32 = c; v.keys.push(x) }
+        v.typing_at = 0
+        return true
+    }
     v.keys.push(k)
     match parse(v.keys.view_of(), v.is_visual(), v.recording != 0) {
         .More => true
+        .Typing { at } => { v.typing_at = at; true }
         .Bad => { v.keys.clear(); false }
         .Ready { cmd } => {
+            let text = if v.typing_at == NOWHERE { "" } else {
+                v.keys.truncate(v.keys.len() - 1)
+                if v.prompt() is .Some(p) { p.text.clone() } else { "" }
+            }
+            v.typing_at = NOWHERE
             v.keys.clear()
+            if cmd.key == ':' && cmd.text_at > 0 {
+                if v.is_visual() {
+                    // Vim goes back to the first line of the selection before it runs anything.
+                    let line = v.buf.rope.line_of(low(v.sels[0]))
+                    v.leave_visual()
+                    v.to_line(line)
+                }
+                return v.command(text)
+            }
+            if cmd.text_at > 0 && !v.look_for(before_sign(text, cmd.key), cmd.key == '?') { return v.sorry("Nothing to search for yet") }
             let ok = v.run(cmd)
             v.tidy()
             ok
@@ -150,6 +189,7 @@ fn Vim.motion(v: Vim, c: Cmd) -> Option<Motion> {
     if c.pre == 'g' {
         return match c.key {
             'g' => .Some(.First), 'e' => .Some(.WordEndBack { big: false }), 'E' => .Some(.WordEndBack { big: true })
+            '*' => .Some(.Seek { back: false, word: true }), '#' => .Some(.Seek { back: true, word: true })
             '_' => .Some(.LineLastText), 'j' => .Some(.Down), 'k' => .Some(.Up), _ => .None
         }
     }
@@ -177,6 +217,9 @@ fn Vim.motion(v: Vim, c: Cmd) -> Option<Motion> {
             } else { .None }
         }
         '%' => if c.count == 0 { .Some(.Match) } else { .Some(.Percent) }
+        '/' => .Some(.Seek { back: false, word: false }), '?' => .Some(.Seek { back: true, word: false })
+        'n' => .Some(.Seek { back: v.search.back, word: false }), 'N' => .Some(.Seek { back: !v.search.back, word: false })
+        '*' => .Some(.Seek { back: false, word: true }), '#' => .Some(.Seek { back: true, word: true })
         '}' => .Some(.Paragraph), '{' => .Some(.ParagraphBack)
         'G' => .Some(.Last)
         '+' | ENTER => .Some(.NextLine), '-' => .Some(.PrevLine), '_' => .Some(.ThisLine)
@@ -197,17 +240,34 @@ fn mark_slot(k: u32) -> Option<u64> {
     }
 }
 
+/// Where a motion goes from cursor `i`, searches included.
+fn Vim.travel_from(mut v: Vim, i: u64, m: Motion, count: u64, after_op: bool, past: bool) -> Option<Moved> {
+    let want = v.want(i)
+    let at = v.sels[i].head
+    if m is .Seek { back, word } {
+        v.search.lit = true
+        // `*` starts looking from the word itself, so being in the middle of it doesn't matter.
+        let start = if word { if near_word(v.buf.rope, at) is .Some(w) { w.lo } else { at } } else { at }
+        let .Some(to) = v.seek(start, back, std.num.max(count, 1)) else {
+            v.message = "Not found: ${v.search.text}"
+            return .None
+        }
+        return .Some(Moved { to: resting(v.buf.rope, to, past || after_op) })
+    }
+    travel(v.buf.rope, at, want, m, count, after_op, past, v.tab)
+}
+
 /// Moves every selection. Fails only if none of them could move.
 fn Vim.go(mut v: Vim, m: Motion, count: u64) -> bool {
     let past = v.is_visual()
     let moved = false
     let short = false
-    let far = match m { .Match | .Paragraph | .ParagraphBack | .First | .Last | .Percent | .Spot { at: _, line: _ } => true, _ => false }
+    let far = match m { .Match | .Paragraph | .ParagraphBack | .First | .Last | .Percent | .Spot { at: _, line: _ } | .Seek { back: _, word: _ } => true, _ => false }
     if m is .Find { c: _, back: _, till: _, again } { if !again { v.find = m } }
     let from = v.sels[0].head
     for i in 0..v.sels.len() {
         let want = v.want(i)
-        let .Some(to) = travel(v.buf.rope, v.sels[i].head, want, m, count, false, past, v.tab) else { continue }
+        let .Some(to) = v.travel_from(i, m, count, false, past) else { continue }
         moved = true
         if to.short { short = true }
         v.sels[i].head = to.to
@@ -219,10 +279,18 @@ fn Vim.go(mut v: Vim, m: Motion, count: u64) -> bool {
 }
 
 fn Vim.run(mut v: Vim, c: Cmd) -> bool {
+    if (c.key == '*' || c.key == '#') && (c.pre == 0 || c.pre == 'g') && !v.look_for_word(c.key == '#', c.pre == 'g') { return false }
     if v.is_visual() { return v.run_visual(c) }
     if c.op != .None { return v.operate(c) }
     if v.motion(c) is .Some(m) { return v.go(m, c.count) }
+    if v.scroll(c) is .Some(ok) { return ok }
     let n = std.num.max(c.count, 1)
+    if c.pre == 'Z' {
+        if c.key == 'Z' && !v.buf.is_dirty() { v.ask = .Quit { force: false }; return true }
+        if c.key == 'Z' { v.ask = .Write { path: "", force: false, quit: true }; return true }
+        if c.key == 'Q' { v.ask = .Quit { force: true }; return true }
+        return false
+    }
     if c.pre == 'g' {
         return match c.key {
             'v' => v.reselect()
@@ -234,7 +302,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
     }
     // These are short for an operator with a motion, and Vim treats them exactly like that too.
     match c.key {
-        'x' => { return v.operate(short(c, .Delete, 'l')) }, 'X' => { return v.operate(short(c, .Delete, 'h')) }
+        'x' | K_DELETE => { return v.operate(short(c, .Delete, 'l')) }, 'X' => { return v.operate(short(c, .Delete, 'h')) }
         'D' => { return v.operate(short(c, .Delete, '$')) }, 'C' => { return v.operate(short(c, .Change, '$')) }
         's' => { return v.operate(short(c, .Change, 'l')) }, 'Y' => { return v.operate(short(c, .Yank, '$')) }
         'S' => { let whole = short(c, .Change, 0); whole.twice = true; return v.operate(whole) }
@@ -245,7 +313,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
     if c.key == ctrl('a') { return v.add(c, false) }
     if c.key == ctrl('x') { return v.add(c, true) }
     match c.key {
-        ESC => { v.sels.truncate(1); true }
+        ESC => { v.sels.truncate(1); v.search.lit = false; true }
         'i' | 'I' | 'a' | 'A' | 'o' | 'O' | 'R' => v.start_insert(c)
         'p' | 'P' => v.paste(c)
         'J' => v.join(c)

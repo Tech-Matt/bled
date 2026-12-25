@@ -110,6 +110,13 @@ fn Vim.insert_key(mut v: Vim, k: u32) -> bool {
         return true
     }
     if k == BACK || k == DEL { for_each_back(mut v, { mut w, i => w.rub(i) }); return true }
+    if k == K_DELETE {
+        for_each_back(mut v, { mut w, i => {
+            let at = w.sels[i].head
+            if at < w.buf.rope.len() { w.edit(at, next(w.buf.rope, at), ""); w.put_cursor(i, at) }
+        } })
+        return true
+    }
     if k == ctrl('w') { for_each_back(mut v, { mut w, i => w.rub_back(i, true) }); return true }
     if k == ctrl('u') { for_each_back(mut v, { mut w, i => w.rub_back(i, false) }); return true }
     if k == ctrl('t') || k == ctrl('d') {

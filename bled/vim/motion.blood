@@ -14,6 +14,8 @@ pub enum Motion {
     Spot { at: u64, line: bool }
     /// `50%`: that far into the file.
     Percent
+    /// To a match of the last search. `travel` can't do this one, because it only knows the text.
+    Seek { back: bool, word: bool }
 }
 
 /// How much an operator takes along when it's given a motion.
@@ -223,16 +225,42 @@ pub fn partner(r: bled.text.Rope, at: u64) -> Option<u64> {
 
 /// How many columns the text from the start of the line up to `at` takes on screen.
 pub fn column(r: bled.text.Rope, at: u64, tab: u64) -> u64 {
-    // Undo can leave a cursor past the end for a moment, and `next` never gets there.
-    let to = std.num.min(at, r.len())
-    let i = line_start(r, to)
     let col: u64 = 0
-    while i < to { col += width(r, i, col, tab); i = next(r, i) }
+    let _ = walk(r, line_start(r, at), std.num.min(at, r.len()), mut col, FAR, tab)
     col
 }
 
+/// Goes from `at`, which is in column `col`, to the character that covers column `want`, or to `end`
+/// if that comes first. It reads the rope a piece at a time: asking for one byte after another
+/// starts at the root for each, and a file can be a single line of a megabyte.
+pub fn walk(r: bled.text.Rope, at: u64, end: u64, mut col: u64, want: u64, tab: u64) -> u64 {
+    let i = at
+    while i < end {
+        let c = r.chunk(i)
+        let n = std.num.min(c.len, end - i)
+        let k: u64 = 0
+        while k < n {
+            if c[k] >= ' ' && c[k] < 0x7f {
+                if col >= want { return i + k }
+                col += 1
+                k += 1
+                continue
+            }
+            let w = width(r, i + k, col, tab)
+            if want - col < w { return i + k }
+            col += w
+            k = next(r, i + k) - i
+        }
+        i += k
+    }
+    i
+}
+
 pub fn width(r: bled.text.Rope, at: u64, col: u64, tab: u64) -> u64 {
-    let c = char(r, at)
+    width_of(char(r, at), col, tab)
+}
+
+pub fn width_of(c: u32, col: u64, tab: u64) -> u64 {
     if c == '\t' { return tab - col % tab }
     if (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
         || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xff60) || (c >= 0x1f300 && c <= 0x1faff) { return 2 }
@@ -243,17 +271,10 @@ pub fn width(r: bled.text.Rope, at: u64, col: u64, tab: u64) -> u64 {
 pub fn at_column(r: bled.text.Rope, line: u64, want: u64, past: bool, tab: u64) -> u64 {
     let start = r.line_start(line)
     let end = r.line_end(line)
-    let i = start
+    if want == FAR { return if past || end == start { end } else { prev(r, end) } }
     let col: u64 = 0
-    if want == FAR { i = end } else {
-        while i < end {
-            let w = width(r, i, col, tab)
-            if col + w > want { return i }
-            col += w
-            i = next(r, i)
-        }
-    }
-    if past || i == start { i } else { prev(r, i) }
+    let i = walk(r, start, end, mut col, want, tab)
+    if i < end || past || i == start { i } else { prev(r, i) }
 }
 
 /// Where `m` goes from `at`, or `None` if it can't, in which case Vim beeps and drops the command.
@@ -342,6 +363,7 @@ priv fn travel(r: bled.text.Rope, at: u64, want: u64, m: Motion, count: u64, aft
             let to_line = if count == 0 { last } else { std.num.min(n - 1, last) }
             .Some(Moved { to: at_column(r, to_line, want, past, tab), reach: .Lines, want: KEEP })
         }
+        .Seek { back: _, word: _ } => .None
         .Percent => {
             if count > 100 { return .None }
             let to_line = std.num.max((count * r.line_count() + 99) / 100, 1) - 1
@@ -426,4 +448,10 @@ priv fn change_word(r: bled.text.Rope, at: u64, n: u64, big: bool, blank_op: boo
         .Some(to) => .Some(Moved { to: resting(r, to, false), reach: .Through })
         .None => .Some(Moved { to: resting(r, r.len(), false), reach: .Through })
     }
+}
+
+/// The first character of a text that isn't empty.
+pub fn first_char(s: str) -> u32 {
+    for c in std.text.chars(s) { return c }
+    0
 }

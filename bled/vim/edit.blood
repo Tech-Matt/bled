@@ -83,7 +83,7 @@ fn Vim.span(v: Vim, at: u64, m: Moved, c: Cmd) -> Range {
 }
 
 /// What the operator covers. `>` and `<` always work on whole lines, whatever the motion.
-fn Vim.target(v: Vim, i: u64, c: Cmd) -> Range {
+fn Vim.target(mut v: Vim, i: u64, c: Cmd) -> Range {
     let g = v.reach(i, c)
     if !g.ok || g.lines || (c.op != .Right && c.op != .Left) { return g }
     let r = v.buf.rope
@@ -93,7 +93,7 @@ fn Vim.target(v: Vim, i: u64, c: Cmd) -> Range {
     w
 }
 
-fn Vim.reach(v: Vim, i: u64, c: Cmd) -> Range {
+fn Vim.reach(mut v: Vim, i: u64, c: Cmd) -> Range {
     let r = v.buf.rope
     let at = v.sels[i].head
     let want = v.want(i)
@@ -114,7 +114,7 @@ fn Vim.reach(v: Vim, i: u64, c: Cmd) -> Range {
         if change_word(r, at, std.num.max(c.count, 1), c.key == 'W', on_gap) is .Some(m) { return v.span(at, m, c) }
     }
     let .Some(m) = v.motion(c) else { return Range {} }
-    let .Some(to) = travel(r, at, want, m, c.count, true, false, v.tab) else { return Range {} }
+    let .Some(to) = v.travel_from(i, m, c.count, true, false) else { return Range {} }
     let g = v.span(at, to, c)
     if to.want != KEEP && g.want == FROM_POS { g.want = to.want }
     g
@@ -315,12 +315,14 @@ fn slot_of(reg: u32) -> Option<u64> {
     if reg >= 'a' && reg <= 'z' { return .Some((reg - 'a').to_u64() + 10) }
     if reg >= 'A' && reg <= 'Z' { return .Some((reg - 'A').to_u64() + 10) }
     if reg == '-' { return .Some(SMALL) }
+    if reg == '+' || reg == '*' { return .Some(CLIP) }
     .None
 }
 
 fn is_upper(reg: u32) -> bool { reg >= 'A' && reg <= 'Z' }
 
 fn Vim.save(mut v: Vim, slot: u64, move parts: Vec<std.bytes.Bytes>, shape: Shape, add: bool) {
+    if slot == CLIP { v.clip_out = true }
     if !add || v.regs[slot].parts.len() == 0 {
         v.regs[slot].parts = move parts
         v.regs[slot].shape = shape

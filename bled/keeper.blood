@@ -1,0 +1,130 @@
+/// The background task that does everything slow: writing the journal and saving files. Flushing to
+/// a disk can take a tenth of a second, and typing can't wait for that.
+namespace bled.keeper
+
+pub enum Job {
+    /// A file was opened or got a new name. Nothing is written until its first change.
+    Base { journal: str, base: bled.journal.Base }
+    /// Changes to add to the journal.
+    Log { bytes: Vec<u8> }
+    /// `own` means it's the file we're editing, so its journal can go when this works.
+    Save { path: str, bytes: Vec<u8>, own: bool, text_len: u64 }
+    /// The changes aren't needed any more.
+    Forget
+}
+
+pub enum Done {
+    Saved { path: str, stamp: bled.disk.Stamp, own: bool, bytes: u64 }
+    Failed { path: str, why: str }
+    /// The journal can't be written, so a crash would lose work. People should know that.
+    Exposed { why: str }
+}
+
+pub struct Keeper {
+    journal: str
+    base: bled.journal.Base
+    pid: u32
+    /// The journal exists and has its beginning.
+    live: bool
+    /// We've complained already. Once is enough.
+    told: bool
+}
+
+pub fn Keeper.new(pid: u32) -> Keeper {
+    Keeper { journal: "", base: bled.journal.Base { path: "", stamp: bled.disk.Stamp {}, text_len: 0 }, pid, live: false, told: false }
+}
+
+/// Runs until the channel closes.
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, pid: u32) needs { std.sys.Fs, std.os.Libc } {
+    let k = Keeper.new(pid)
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => { break } }
+        if k.run(move job) is .Some(d) { let _ = done.send(move d) }
+    }
+}
+
+pub fn Keeper.run(mut k: Keeper, move job: Job) -> Option<Done> needs { std.sys.Fs, std.os.Libc } {
+    match move job {
+        .Base { journal, base } => {
+            k.forget()
+            k.journal = move journal
+            k.base = move base
+            k.told = false
+            .None
+        }
+        .Log { bytes } => {
+            if k.journal.is_empty() { return .None }
+            k.append(bytes.view_of()) catch { e => {
+                if k.told { return .None }
+                k.told = true
+                return .Some(.Exposed { why: move e.why })
+            } }
+            .None
+        }
+        .Save { path, bytes, own, text_len } => {
+            if own && k.live {
+                let mark = std.bytes.Bytes.new()
+                bled.journal.put_save(mut mark, bytes.view_of())
+                // Without the mark the next start might ask about changes that are saved already.
+                // That's no reason to not save.
+                k.append(mark.view_of()) catch { _ => () }
+            }
+            let stamp = bled.disk.save(path, bytes.view_of()) catch { e => { return .Some(.Failed { path: move path, why: move e.why }) } }
+            if own {
+                k.forget()
+                k.base.stamp = stamp
+                k.base.text_len = text_len
+            }
+            .Some(.Saved { path: move path, stamp, own, bytes: bytes.len() })
+        }
+        .Forget => { k.forget(); .None }
+    }
+}
+
+priv fn Keeper.forget(mut k: Keeper) needs { std.sys.Fs } {
+    if k.live { std.sys.Fs.remove(k.journal) catch { _ => () } }
+    k.live = false
+}
+
+priv fn Keeper.append(mut k: Keeper, bytes: [u8]) needs { std.sys.Fs, std.os.Libc } fails { bled.disk.Trouble } {
+    let out = std.bytes.Bytes.new()
+    if !k.live {
+        // Your unsaved text can be a password file, so nobody else gets to look in here.
+        let folder = std.path.parent(k.journal) catch { _ => "." }
+        if !bled.disk.there(folder) {
+            let up = std.path.parent(folder) catch { _ => "." }
+            std.sys.Fs.make_dir_all(up) catch { _ => () }
+            std.os.mkdir(folder, 0o700) catch { _ => () }
+        }
+        if owner(k.journal) is .Some(pid) {
+            if pid != k.pid && is_running(pid) { fail bled.disk.Trouble { why: "another Bled is changing this file too" } }
+        }
+        bled.journal.put_base(mut out, k.base, k.pid)
+    }
+    out.push_bytes(bytes)
+    // A new journal gets its name last. The old one may hold the work we've just brought back, and it
+    // has to stay until the new one has that too.
+    let to = if k.live { k.journal.clone() } else { "${k.journal}.new" }
+    if !k.live { std.sys.Fs.remove(to) catch { _ => () } }
+    let fd = std.sys.Fs.open(to, .Append) catch { e => { fail bled.disk.Trouble { why: bled.disk.why(e) } } }
+    let ok = true
+    std.sys.Fs.write_all(fd, out.view_of()) catch { _ => { ok = false } }
+    if ok { std.sys.Fs.sync(fd, .Ordered) catch { _ => { ok = false } } }
+    std.sys.Fs.close_quiet(move fd)
+    if ok && !k.live { std.sys.Fs.rename(to, k.journal) catch { _ => { ok = false } } }
+    if !ok { fail bled.disk.Trouble { why: "the disk may be full" } }
+    k.live = true
+}
+
+/// The process that wrote a journal.
+pub fn owner(journal: str) -> Option<u32> needs { std.sys.Fs } {
+    let j = std.sys.Fs.read(journal) catch { _ => { return .None } }
+    let .Some(f) = bled.journal.read_base(j) else { return .None }
+    .Some(f.pid)
+}
+
+/// Whether that process is still there and still a Bled. Process ids get reused.
+pub fn is_running(pid: u32) -> bool needs { std.sys.Fs } {
+    let name = std.sys.Fs.read_text("/proc/$pid/comm") catch { _ => { return false } }
+    name.trim() == "bled"
+}

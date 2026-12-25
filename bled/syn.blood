@@ -21,6 +21,7 @@ pub struct Highlighter {
     /// The state just before line `lo`.
     top: syntax.Lexer
     scratch: Vec<syntax.Span>
+    line: str
     /// How many lines have been lexed so far. Only the tests look at it.
     lexed: u64
 }
@@ -30,11 +31,16 @@ pub struct Row {
     before: syntax.Lexer
     after: syntax.Lexer
     spans: Vec<syntax.Span>
+    /// The line itself, or the first LONG bytes of it.
+    text: str
 }
 
 pub const STRIDE: u64 = 64
 /// Has to be more than fits on any screen, or rows would push each other out mid-frame.
 pub const SLOTS: u64 = 512
+/// Only this much of a line gets coloured. Some files are a single line of a megabyte, and going
+/// through all of it for every key would take longer than a frame.
+pub const LONG: u64 = 10_000
 priv const NOBODY: u64 = std.u64.MAX
 
 pub fn Highlighter.new(path: str) -> Highlighter {
@@ -44,19 +50,50 @@ pub fn Highlighter.new(path: str) -> Highlighter {
     let ext = if dot > 0 && path.byte(dot - 1) == '.' { name[dot..name.len()].clone() } else { "" }
     let first = syntax.start(ext)
     let rows: Vec<Row> = Vec.with_capacity(SLOTS)
-    for _i in 0..SLOTS { rows.push(Row { line: NOBODY, before: first, after: first, spans: Vec.with_capacity(64) }) }
-    Highlighter { first, marks: [first], rows: move rows, lo: 0, hi: 0, top: first, scratch: Vec.with_capacity(256), lexed: 0 }
+    for _i in 0..SLOTS { rows.push(Row { line: NOBODY, before: first, after: first, spans: Vec.with_capacity(64), text: "" }) }
+    Highlighter { first, marks: [first], rows: move rows, lo: 0, hi: 0, top: first, scratch: Vec.with_capacity(256), line: "", lexed: 0 }
 }
 
-/// Forgets what an edit inside line `at` could have changed.
-pub fn Highlighter.edited(mut h: Highlighter, at: u64) {
+/// Forgets what an edit in line `at` could have changed. With `below`, lines were added or taken
+/// away, so every line under it has a different number now.
+pub fn Highlighter.edited(mut h: Highlighter, at: u64, below: bool) {
     h.marks.truncate(at / STRIDE + 1)
-    if h.rows[at % SLOTS].line == at { h.rows[at % SLOTS].line = NOBODY }
+    if below { for r in mut h.rows { if r.line >= at { r.line = NOBODY } } }
+    else if h.rows[at % SLOTS].line == at { h.rows[at % SLOTS].line = NOBODY }
     if at < h.lo { h.lo = 0; h.hi = 0; h.top = h.first } else { h.hi = std.num.min(h.hi, at) }
 }
 
+/// Keeps up with everything that happened to the text since last time.
+pub fn Highlighter.follow(mut h: Highlighter, log: bled.text.Log) {
+    // Thousands of cursors make thousands of changes, but each new line only has to count once.
+    let last: u64 = NOBODY
+    for e in log.edits {
+        if e.line == last && !e.moved_lines { continue }
+        h.edited(e.line, e.moved_lines)
+        last = e.line
+    }
+}
+
+/// Lexes one line. A long one isn't lexed to its end, so we can't know what state it leaves behind,
+/// and the next line starts like this one did.
+priv fn lex(r: bled.text.Rope, i: u64, mut state: syntax.Lexer, mut text: str, mut spans: Vec<syntax.Span>) {
+    let from = r.line_start(i)
+    let to = r.line_end(i)
+    if to - from <= LONG {
+        r.to_text(from, to, mut text)
+        syntax.lex_line(mut state, text, mut spans)
+        return
+    }
+    let end = from + LONG
+    while end > from && (r.byte(end) & 0xc0) == 0x80 { end -= 1 }
+    r.to_text(from, end, mut text)
+    let was = state
+    syntax.lex_line(mut state, text, mut spans)
+    state = was
+}
+
 /// Colours lines `from..to`, which can't be more than SLOTS of them.
-pub fn Highlighter.prepare(mut h: Highlighter, lines: [str], from: u64, to: u64) {
+pub fn Highlighter.prepare(mut h: Highlighter, r: bled.text.Rope, from: u64, to: u64) {
     let state = h.top
     if from == h.lo {
         // Same first line as last time, which is every keystroke that doesn't scroll.
@@ -67,7 +104,7 @@ pub fn Highlighter.prepare(mut h: Highlighter, lines: [str], from: u64, to: u64)
         state = h.marks[mark]
         for i in (mark * STRIDE)..from {
             h.mark(i, state)
-            syntax.lex_line(mut state, lines[i], mut h.scratch)
+            lex(r, i, mut state, mut h.line, mut h.scratch)
             h.lexed += 1
         }
     }
@@ -78,7 +115,7 @@ pub fn Highlighter.prepare(mut h: Highlighter, lines: [str], from: u64, to: u64)
         if h.rows[k].line != i || h.rows[k].before != state {
             h.rows[k].line = i
             h.rows[k].before = state
-            syntax.lex_line(mut state, lines[i], mut h.rows[k].spans)
+            lex(r, i, mut state, mut h.rows[k].text, mut h.rows[k].spans)
             h.rows[k].after = state
             h.lexed += 1
         }
@@ -96,3 +133,6 @@ priv fn Highlighter.mark(mut h: Highlighter, i: u64, state: syntax.Lexer) {
 pub fn Highlighter.row(h: Highlighter, i: u64) -> [syntax.Span] {
     h.rows[i % SLOTS].spans.view_of()
 }
+
+/// Where line `i` is kept, for its text.
+pub fn slot(i: u64) -> u64 { i % SLOTS }

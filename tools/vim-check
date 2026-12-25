@@ -67,12 +67,27 @@ def command(r, kind):
         return r.choice(['"ayw', '"add', '"Ayw', '"ap', '"aP', '"1p', '"-p', '"0p', '"_dd', '"Ayy', '"bdiw', '"bp'])
     if kind == "macro":
         return "qq" + command(r, r.choice(["op", "small", "type", "move"])) + "jq" + number(r) + "@q" + r.choice(["", "@@"])
+    if kind == "search":
+        go = lambda: r.choice(["/", "?"]) + r.choice(["o", "th", "e", "x", "la", "e ", "foo", "zzz", "W", "e$", "^f", "p\\>"]) + "\r"
+        return r.choice([
+            go(), number(r) + go(), go() + number(r) + r.choice("nN"), "d" + go(), "c" + go() + "X" + esc,
+            "y" + go(), go() + "dn", go() + "cgg" + esc, "v" + go() + r.choice("dy~"), number(r) + "*", "#", "*" + r.choice("nN"),
+            "g*", "d*", go() + "x" + r.choice("nN") + ".", "/o\x08e\r", "/e\x08\x08x", go() + "//\r",
+        ])
+    if kind == "ex":
+        lines = r.choice(["", "%", "1,2", ".,$", "2", "$", ".,+1", "1,3"])
+        return r.choice([
+            ":" + r.choice(["1", "2", "3", "$", "+1", "-1", "99"]) + "\r",
+            ":" + lines + "s/" + r.choice(["o", "e", "a", "th", "\\<t", "zz"]) + "/" + r.choice(["X", "", "[&]", "é"]) + r.choice(["/", "/g", "", "/g"]) + "\r",
+            ":" + lines + r.choice(["d", "y", ">", "<"]) + "\r",
+            "Vj:s/e/E/g\r", ":noh\r",
+        ])
     if kind == "mark":
         return "ma" + command(r, "move") + r.choice(["`a", "'a", "d`a", "y'a", "``", "''"])
     raise ValueError(kind)
 
 
-KINDS = ["move", "op", "op", "small", "type", "visual", "block", "history", "dot", "register", "macro", "mark"]
+KINDS = ["move", "op", "op", "small", "type", "visual", "block", "history", "dot", "register", "macro", "mark", "search", "ex"]
 
 
 def make(count, seed, kinds):

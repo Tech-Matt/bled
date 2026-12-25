@@ -1,0 +1,163 @@
+/// Unsaved work, kept somewhere a crash can't reach.
+///
+/// Every change goes in a file of its own within a fraction of a second. If Bled dies, that file is
+/// still there, and opening the same file again plays the changes back. A normal exit removes it.
+namespace bled.journal
+
+priv const MAGIC: str = "BLED1\n"
+priv const EDIT: u8 = 'E'
+priv const SAVE: u8 = 'S'
+
+/// The file the changes belong to, and what it looked like before the first of them.
+pub struct Base {
+    path: str
+    stamp: bled.disk.Stamp
+    /// The length of the text without its line endings, which is what positions count in.
+    text_len: u64
+}
+
+pub fn folder() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) { return .Some("$d/bled") }
+    if std.sys.Env.var_non_empty("HOME") is .Some(h) { return .Some("$h/.local/state/bled") }
+    .None
+}
+
+/// Where the journal of `path` lives. The name is a hash, since a path can be longer than a file
+/// name is allowed to be.
+pub fn place(folder: str, path: str) -> str {
+    let h = std.hash.Xxh64.new(0)
+    h.update(path)
+    let name = std.bytes.Bytes.new()
+    let x = h.finish()
+    for i in 0..16u64 { name.push_byte(b"0123456789abcdef"[(x >> (60 - i * 4)) & 15]) }
+    "$folder/${std.text.from_utf8_lossy(name.view_of())}.journal"
+}
+
+pub fn hash(bytes: [u8]) -> u64 {
+    let h = std.hash.Xxh64.new(0)
+    h.update(bytes)
+    h.finish()
+}
+
+/// Adds a hash of everything from `from` on. If the power goes in the middle of a write, that's how
+/// we tell the half that's missing.
+priv fn seal(mut out: std.bytes.Bytes, from: u64) {
+    let sum = hash(out.view_range(from, out.len()))
+    out.push_u64_le(sum)
+}
+
+pub fn put_base(mut out: std.bytes.Bytes, b: Base, pid: u32) {
+    let from = out.len()
+    out.push_str(MAGIC)
+    out.push_u32_le(pid)
+    out.push_u64_le(b.stamp.len)
+    out.push_u64_le(b.stamp.modified)
+    out.push_u64_le(b.stamp.inode)
+    out.push_u64_le(b.text_len)
+    out.push_u32_le(b.path.len().to_u32())
+    out.push_str(b.path)
+    seal(mut out, from)
+}
+
+priv fn put(mut out: std.bytes.Bytes, kind: u8, a: u64, b: u64, text: [u8]) {
+    let from = out.len()
+    out.push_byte(kind)
+    out.push_u64_le(a)
+    out.push_u64_le(b)
+    out.push_u64_le(text.len)
+    out.push_bytes(text)
+    seal(mut out, from)
+}
+
+pub fn put_edits(mut out: std.bytes.Bytes, log: bled.text.Log) {
+    let at: u64 = 0
+    for e in log.edits {
+        put(mut out, EDIT, e.at, e.gone, log.text.view_range(at, at + e.added))
+        at += e.added
+    }
+}
+
+/// Written just before a save. If we die between saving and removing the journal, this is how the
+/// next start knows that the changes before it are in the file already.
+pub fn put_save(mut out: std.bytes.Bytes, bytes: [u8]) { put(mut out, SAVE, bytes.len, hash(bytes), "") }
+
+pub struct Found {
+    pid: u32
+    base: Base
+    /// Where the changes start.
+    at: u64
+}
+
+/// Reads the start of a journal.
+pub fn read_base(j: [u8]) -> Option<Found> {
+    let r = std.bytes.Reader.new(j)
+    let .Some(m) = r.take(MAGIC.len()) else { return .None }
+    if !std.bytes.eq(m, MAGIC) { return .None }
+    let .Some(pid) = r.u32_le() else { return .None }
+    let .Some(len) = r.u64_le() else { return .None }
+    let .Some(modified) = r.u64_le() else { return .None }
+    let .Some(inode) = r.u64_le() else { return .None }
+    let .Some(text_len) = r.u64_le() else { return .None }
+    let .Some(n) = r.u32_le() else { return .None }
+    let from = r.pos()
+    if n.to_u64() > j.len - from { return .None }
+    let _ = r.skip(n.to_u64())
+    let path = j[from..from + n.to_u64()]
+    let end = r.pos()
+    let .Some(sum) = r.u64_le() else { return .None }
+    if sum != hash(j[0..end]) { return .None }
+    .Some(Found { pid, base: Base { path: std.text.from_utf8_lossy(path), stamp: bled.disk.Stamp { len, modified, inode }, text_len }, at: r.pos() })
+}
+
+/// One change from a journal. `end` is where the next one starts.
+@derive(Copy)
+priv struct Step { kind: u8, a: u64, b: u64, from: u64, to: u64, end: u64 }
+
+priv fn step(j: [u8], at: u64) -> Option<Step> {
+    let r = std.bytes.Reader.new(j[at..j.len])
+    let .Some(kind) = r.u8() else { return .None }
+    let .Some(a) = r.u64_le() else { return .None }
+    let .Some(b) = r.u64_le() else { return .None }
+    let .Some(n) = r.u64_le() else { return .None }
+    let from = at + r.pos()
+    let .Some(_t) = r.take(n) else { return .None }
+    let end = at + r.pos()
+    let .Some(sum) = r.u64_le() else { return .None }
+    if sum != hash(j[at..end]) { return .None }
+    .Some(Step { kind, a, b, from, to: end, end: end + 8 })
+}
+
+/// Finds the change to start from, given what's in the file now. None if this journal is about some
+/// other version of the file.
+pub fn start(j: [u8], f: Found, stamp: bled.disk.Stamp, file: [u8]) -> Option<u64> {
+    if f.base.stamp == stamp { return .Some(f.at) }
+    let best: Option<u64> = .None
+    let at = f.at
+    let sum = hash(file)
+    while step(j, at) is .Some(s) {
+        at = s.end
+        if s.kind == SAVE && s.a == file.len && s.b == sum { best = .Some(at) }
+    }
+    best
+}
+
+/// Plays the changes from `at` on back into the buffer, as one step that `u` can take back. Stops
+/// at the first one that's damaged or impossible, and says how many it did.
+pub fn replay(j: [u8], at: u64, mut buf: bled.text.Buffer) -> u64 {
+    let done: u64 = 0
+    let cursor: Vec<bled.text.Sel> = [bled.text.Sel {}]
+    buf.begin(cursor.view_of())
+    let i = at
+    while step(j, i) is .Some(s) {
+        i = s.end
+        if s.kind != EDIT { continue }
+        let len = buf.rope.len()
+        if s.a > len || s.b > len - s.a { break }
+        buf.replace(s.a, s.a + s.b, j[s.from..s.to])
+        done += 1
+        cursor[0].anchor = s.a
+        cursor[0].head = s.a
+    }
+    buf.commit(cursor.view_of())
+    done
+}

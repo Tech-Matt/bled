@@ -1,0 +1,147 @@
+namespace bled.disk_tests
+
+/// A whole start to finish: the file gets changed, Bled dies, and the changes come back.
+priv fn comes_back(text: str) needs { std.test.Asserts } {
+    let ends = bled.disk.Ends {}
+    let bytes = bled.disk.from_disk(std.bytes.of_str(text), mut ends)
+    let r = bled.text.Rope.from_bytes(bytes)
+    assert std.bytes.eq(bled.disk.to_disk(r, ends).view_of(), text)
+}
+
+test "a file that wasn't touched is written back byte for byte" {
+    for t in ["", "\n", "a", "a\n", "a\nb", "a\n\n", "\n\n", "\r\n", "a\r\n", "a\r\nb", "a\r\nb\r\n", "a\r\nb\n", "a\nb\r\n", "\r", "a\r", "\r\na", "a\r\n\r\n", "a\r\nb\r"] {
+        comes_back(t)
+    }
+}
+
+test "windows line endings stay out of the text" {
+    let ends = bled.disk.Ends {}
+    let bytes = bled.disk.from_disk(std.bytes.of_str("a\r\nb\r\n"), mut ends)
+    assert std.bytes.eq(bytes, "a\nb")
+    assert ends.dos && ends.last
+}
+
+priv fn put(path: str, bytes: [u8]) needs { std.sys.Fs, std.test.Asserts } {
+    std.sys.Fs.write_atomic(path, bytes) catch { _ => { assert false } }
+}
+
+priv struct Desk { file: str, journal: str }
+
+priv fn open(d: Desk, mut k: bled.keeper.Keeper) -> bled.disk.Loaded needs { std.sys.Fs, std.os.Libc } fails { bled.disk.Trouble } {
+    let f = bled.disk.load(d.file)?
+    f.buf.log.on = true
+    let base = bled.journal.Base { path: f.path.clone(), stamp: f.stamp, text_len: f.buf.rope.len() }
+    let _ = k.run(.Base { journal: d.journal.clone(), base: move base })
+    move f
+}
+
+/// Sends what changed in the buffer to the journal.
+priv fn flush(mut f: bled.disk.Loaded, mut k: bled.keeper.Keeper) needs { std.sys.Fs, std.os.Libc } {
+    let out = std.bytes.Bytes.new()
+    bled.journal.put_edits(mut out, f.buf.log)
+    f.buf.log.clear()
+    let _ = k.run(.Log { bytes: out.into_vec() })
+}
+
+priv fn save(f: bled.disk.Loaded, mut k: bled.keeper.Keeper) needs { std.sys.Fs, std.os.Libc } {
+    let bytes = bled.disk.to_disk(f.buf.rope, f.ends).into_vec()
+    let _ = k.run(.Save { path: f.path.clone(), bytes: move bytes, own: true, text_len: f.buf.rope.len() })
+}
+
+/// What a start after a crash finds: the text with the changes played back, or None.
+priv fn recover(d: Desk) -> Option<str> needs { std.sys.Fs } {
+    let j = std.sys.Fs.read(d.journal) catch { _ => { return .None } }
+    let .Some(found) = bled.journal.read_base(j) else { return .None }
+    let f = bled.disk.load(d.file) catch { _ => { return .None } }
+    let file = std.sys.Fs.read(d.file) catch { _ => { return .None } }
+    let .Some(at) = bled.journal.start(j, found, f.stamp, file) else { return .None }
+    let _ = bled.journal.replay(j, at, mut f.buf)
+    let out = ""
+    f.buf.rope.to_text(0, f.buf.rope.len(), mut out)
+    .Some(move out)
+}
+
+priv fn edit(mut f: bled.disk.Loaded, from: u64, to: u64, text: str) {
+    f.buf.begin([bled.text.Sel {}])
+    f.buf.replace(from, to, text)
+    f.buf.commit([bled.text.Sel {}])
+}
+
+test "unsaved changes come back after a crash" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let d = Desk { file: "${dir.path()}/a.txt", journal: "${dir.path()}/state/a.journal" }
+        put(d.file, "one\ntwo\n")
+        let k = bled.keeper.Keeper.new(1)
+        let f = open(d, mut k) catch { _ => { std.test.TempDir.close_quiet(move dir); assert false; return } }
+        edit(mut f, 0, 3, "uno")
+        flush(mut f, mut k)
+        edit(mut f, 7, 7, "\ntres é")
+        let _ = f.buf.undo()
+        let _ = f.buf.redo()
+        flush(mut f, mut k)
+        assert recover(d) == .Some("uno\ntwo\ntres é")
+
+        // Cut the file short anywhere, as if the power went during a write. Whatever's whole still
+        // counts, and the rest is ignored.
+        let whole = std.sys.Fs.read(d.journal) catch { _ => [] }
+        for n in 0..whole.len() {
+            put(d.journal, whole.view_of()[0..n])
+            let got = recover(d)
+            assert got == .None || got == .Some("one\ntwo") || got == .Some("uno\ntwo") || got == .Some("uno\ntwo\ntres é")
+        }
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "after a save only the newer changes come back" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let d = Desk { file: "${dir.path()}/a.txt", journal: "${dir.path()}/a.journal" }
+        put(d.file, "one\n")
+        let k = bled.keeper.Keeper.new(1)
+        let f = open(d, mut k) catch { _ => { std.test.TempDir.close_quiet(move dir); assert false; return } }
+        edit(mut f, 0, 0, "a")
+        flush(mut f, mut k)
+        let before = std.sys.Fs.read(d.journal) catch { _ => [] }
+        save(f, mut k)
+        assert !bled.disk.there(d.journal)
+        assert (std.sys.Fs.read_text(d.file) catch { _ => "" }) == "aone\n"
+        edit(mut f, 0, 0, "b")
+        flush(mut f, mut k)
+        assert recover(d) == .Some("baone")
+
+        // The unlucky moment: saved, but the old journal is still there. Playing `a` back again
+        // would give `aaone`.
+        let mark = std.bytes.Bytes.from_vec(move before)
+        bled.journal.put_save(mut mark, "aone\n")
+        put(d.journal, mark.view_of())
+        assert recover(d) == .Some("aone")
+
+        // Somebody else changed the file since. Those changes don't fit any more.
+        put(d.file, "other\n")
+        assert recover(d) is .None
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "saving follows links and keeps permissions" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let real = "${dir.path()}/real.sh"
+        let link = "${dir.path()}/link.sh"
+        put(real, "echo\n")
+        std.os.symlink("real.sh", link) catch { _ => { assert false } }
+        let fd = std.sys.Fs.open(real, .ReadWrite) catch { _ => { std.test.TempDir.close_quiet(move dir); assert false; return } }
+        std.os.fchmod(fd.borrow().raw_fd(), 0o750) catch { _ => { assert false } }
+        std.sys.Fs.close_quiet(move fd)
+        let f = bled.disk.load(link) catch { _ => { std.test.TempDir.close_quiet(move dir); assert false; return } }
+        let _ = bled.disk.save(f.path, "echo hi\n") catch { _ => { assert false; bled.disk.Stamp {} } }
+        let l = std.sys.Fs.stat(link) catch { _ => { std.test.TempDir.close_quiet(move dir); assert false; return } }
+        let r = std.sys.Fs.stat(real) catch { _ => { std.test.TempDir.close_quiet(move dir); assert false; return } }
+        assert l.kind == .Symlink
+        assert (r.mode & 0o777) == 0o750
+        assert (std.sys.Fs.read_text(link) catch { _ => "" }) == "echo hi\n"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

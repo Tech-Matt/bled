@@ -450,3 +450,26 @@ priv fn Rope.recount(r: Rope, id: u32, level: u64) -> Option<Sum> {
     }
     .Some(sum)
 }
+
+/// Puts the bytes `from..to` in `out` as text. A byte that isn't valid UTF-8 becomes a `?`, one for
+/// one, so a position in `out` is still a position in the file.
+pub fn Rope.to_text(r: Rope, from: u64, to: u64, mut out: str) {
+    out.clear()
+    let at = from
+    while at < to {
+        let c = r.chunk(at)
+        let n = std.num.min(c.len, to - at)
+        if std.bytes.is_valid_utf8(c[0..n]) {
+            out.push_utf8(c[0..n]) catch { std.Malformed { .. } => () }
+        } else {
+            let i: u64 = 0
+            while i < n {
+                let end = std.bytes.utf8_step(c[0..n], i) catch { std.Malformed { .. } => i }
+                if end == i { out.push("?"); i += 1; continue }
+                out.push_utf8(c[i..end]) catch { std.Malformed { .. } => () }
+                i = end
+            }
+        }
+        at += n
+    }
+}

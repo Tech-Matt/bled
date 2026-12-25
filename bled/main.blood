@@ -7,6 +7,8 @@ fn on(mut _a: bled.app.App, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8
 pub struct Win {
     sh: ui.Window
     scene: ui.Scene<u8>
+    /// The left mouse button is down.
+    held: bool
 }
 
 priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode) -> Win needs { ui.WindowHost } {
@@ -27,7 +29,7 @@ priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode) -> Win needs { ui
     for _i in 0..100u64 { hundred.push('0') }
     let wide = sh.measure_bytes(hundred.view_of(), a.size_pt, 0u8, std.bytes.of_str(family))
     if wide > 0.0 { a.cell_w = wide / 100.0 }
-    Win { sh: move sh, scene: ui.Scene.new<u8>(a.w, a.h) }
+    Win { sh: move sh, scene: ui.Scene.new<u8>(a.w, a.h), held: false }
 }
 
 /// Draws and submits one frame. False means nobody saw it: when the window is hidden or the screen
@@ -43,65 +45,149 @@ pub fn frame(mut win: Win, mut a: bled.app.App, active: bool) -> bool needs { ui
 }
 
 /// Applies one event and says whether the window has to be drawn again.
-pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent, mut quit: bool) -> bool {
+pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
     match ev.kind {
         2 => {
-            a.w = ev.a.to_f32() / 16.0
-            a.h = ev.b.to_f32() / 16.0
+            a.w = x
+            a.h = y
             win.scene.input_with(mut a, ui.Input.Resize { width: a.w, height: a.h }, bled.paint.draw, on)
             true
         }
-        6 => { a.scroll(0.0 - ev.b.to_f32() / 16.0); true }
-        7 => key(mut a, ev.a)
-        8 => key(mut a, ev.b)
-        10 => { quit = true; false }
+        3 => {
+            if !win.held || y < 0.0 { return false }
+            a.click(x, y, true)
+            true
+        }
+        4 => {
+            // Bits 16 and up say which button. 0 is the left one.
+            if (ev.mods >> 16) & 0xff != 0 || y >= a.text_h() { return false }
+            win.held = true
+            a.click(x, y, false)
+            true
+        }
+        5 => { win.held = false; false }
+        6 => { a.scroll(0.0 - y.to_f64()); true }
+        7 | 8 => {
+            let code = if ev.kind == 7 { ev.a } else { ev.b }
+            // The terminal's keys for copy and paste, since Ctrl-C and Ctrl-V mean something else.
+            if ev.kind == 7 && (ev.mods & 3) == 3 && (code == 'c' || code == 'v') {
+                if code == 'c' { if !a.vim.is_visual() { return false }; presses(mut win, mut a, "\"+y") }
+                else { presses(mut win, mut a, if a.vim.mode == .Insert || a.vim.mode == .Replace { "\u{12}+" } else { "\"+p" }) }
+                return true
+            }
+            let .Some(k) = vim_key(ev.kind, ev.mods, code) else { return false }
+            press(mut win, mut a, k)
+            true
+        }
+        10 => { a.close(); true }
+        12 => { a.focused = false; true }
+        13 => { a.focused = true; true }
         _ => false
     }
 }
 
-priv fn key(mut a: bled.app.App, k: i32) -> bool {
-    let n = a.lines.len()
-    if k == ui.engine.HOST_KEY_DOWN || k == 'j' { a.caret = std.num.min(a.caret + 1, n - 1) }
-    else if k == ui.engine.HOST_KEY_UP || k == 'k' { a.caret = if a.caret > 0 { a.caret - 1 } else { 0 } }
-    else { return false }
-    let y = a.caret.to_f32() * a.line_h
-    if y < a.top { a.scroll(y - a.top) }
-    if y + a.line_h > a.top + a.text_h() { a.scroll(y + a.line_h - a.top - a.text_h()) }
-    true
+priv fn presses(mut win: Win, mut a: bled.app.App, keys: str) needs { ui.WindowHost, std.sys.Fs } {
+    for c in std.text.chars(keys) { let k: u32 = c; press(mut win, mut a, k) }
 }
 
-priv fn run(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost, std.sys.Clock } {
+/// One key for Vim, with the clipboard filled before and passed on after, if the key uses it.
+priv fn press(mut win: Win, mut a: bled.app.App, k: u32) needs { ui.WindowHost, std.sys.Fs } {
+    if a.vim.wants_clip(k) { if win.sh.clipboard_read() is .Some(t) { a.vim.set_clip(t) } }
+    a.key(k)
+    if a.vim.clip_out {
+        a.vim.clip_out = false
+        if !win.sh.clipboard_write(a.vim.clip()) { a.note = "The clipboard didn't take that" }
+    }
+}
+
+/// What Vim calls the key of an event. Named keys come as kind 7 and typed text as kind 8.
+pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
+    if code <= 0 { return .None }
+    let named: u32 = match code {
+        9 => 9, 13 => bled.vim.ENTER, 27 => bled.vim.ESC, 127 => bled.vim.DEL
+        63234 => bled.vim.K_LEFT, 63235 => bled.vim.K_RIGHT, 63232 => bled.vim.K_UP, 63233 => bled.vim.K_DOWN
+        63273 => bled.vim.K_HOME, 63275 => bled.vim.K_END, 63272 => bled.vim.K_DELETE
+        63276 => bled.vim.K_PAGE_UP, 63277 => bled.vim.K_PAGE_DOWN, _ => 0
+    }
+    if named != 0 { return .Some(named) }
+    // F keys and other things we have no use for.
+    if code >= 0xf700 && code <= 0xf8ff { return .None }
+    let c = code.to_u32()
+    if kind == 8 { return if c >= 32 { .Some(c) } else { .None } }
+    // Without Ctrl it's Super, and those belong to the desktop.
+    if (mods & 1) == 0 { return .None }
+    if c >= 'a' && c <= 'z' { return .Some(c & 31) }
+    if c == '[' { .Some(bled.vim.ESC) } else { .None }
+}
+
+/// How long changes may wait before they go to the journal. This is what a crash can cost you.
+priv const HOLD_NS: u64 = 200_000_000
+
+priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Job>, done: std.sync.Channel<bled.keeper.Done>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let evs: [ui.engine.HostEvent; 64] = [none; 64]
     let dirty = true
-    let quit = false
-    while !quit && win.sh.is_open() {
-        let n = win.sh.poll(if dirty { 0 } else { 1000 }, mut evs)
+    let held_since: u64 = 0
+    let title = ""
+    let typed: Vec<u32> = []
+    for c in std.text.chars(script) { let k: u32 = c; typed.push(k) }
+    let next: u64 = 0
+    while !a.quit && win.sh.is_open() {
+        // A save answers through a channel, and that can't wake us up. So while one is on its way we
+        // look often, and otherwise we sleep until there's something to do.
+        let wait: u64 = if dirty { 0 } else if a.saving > 0 { 4 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
+        // Test scripts type like a person in a hurry, through the same queue as the real keys.
+        if next < typed.len() {
+            let k = typed[next].to_i32()
+            let _ = win.sh.post_event(if k < 32 { 7 } else { 8 }, if k < 27 && k != 13 { 1 } else { 0 }, if k < 27 && k != 13 { k + 96 } else { k }, k)
+            next += 1
+        }
+        let n = win.sh.poll(if next < typed.len() { 10 } else { wait }, mut evs)
         let since: u64 = 0
         for i in 0..n {
-            if handle(mut win, mut a, evs[i], mut quit) {
+            if a.quit { break }
+            if handle(mut win, mut a, evs[i]) {
                 dirty = true
                 if since == 0 { since = evs[i].t_ns }
             }
         }
-        if dirty {
+        while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
+        if dirty && !a.quit {
             let shown = frame(mut win, mut a, false)
             let now = std.sys.Clock.now()
             if shown && since > 0 && now > since { a.pulse_us = (now - since) / 1000 }
             dirty = false
+            // After the frame, because the desktop answers this one with work of its own.
+            let want = bled.brand.title(a.file, a.vim.buf.is_dirty())
+            if want != title { let _ = win.sh.set_title(want); title = move want }
         }
+        let now = std.sys.Clock.now()
+        if a.unsent.is_empty() { held_since = 0 } else if held_since == 0 { held_since = now }
+        else if now - held_since >= HOLD_NS { a.flush(); held_since = 0 }
+        send(mut a, jobs)
     }
+    if !a.quit { a.flush() }
+    send(mut a, jobs)
 }
 
+pub fn send(mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Job>) {
+    if a.jobs.is_empty() { return }
+    for j in move std.mem.take(mut a.jobs) { let _ = jobs.send(move j) }
+}
+
+priv fn usage() -> str { "usage: bled [FILE]\n       bled --bench FILE | --bench-offscreen FILE | --bench-text | --shot OUT.png FILE [KEYS] | --type KEYS FILE" }
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks } {
         let args = std.os.args()
-        let offscreen = args.len() > 0 && args[0] == "--bench-offscreen"
-        let bench = offscreen || (args.len() > 0 && args[0] == "--bench")
-        let shot = args.len() > 1 && args[0] == "--shot"
-        let at: u64 = if bench { 1 } else if shot { 2 } else { 0 }
-        if args.len() > 0 && args[0] == "--bench-text" { bled.bench.text(); return 0 }
-        if args.len() > 2 && args[0] == "--replay" {
+        let first = if args.len() > 0 { args[0].clone() } else { "" }
+        let offscreen = first == "--bench-offscreen"
+        let bench = offscreen || first == "--bench"
+        let shot = first == "--shot"
+        let drive = first == "--type"
+        if first == "--bench-text" { bled.bench.text(); return 0 }
+        if first == "--replay" && args.len() > 2 {
             let cases = std.sys.Fs.read_text(args[1]) catch { _ => {
                 std.sys.Stdio.eprintln("bled: can't read ${args[1]}")
                 return 1
@@ -112,23 +198,36 @@ pub fn main() -> u8 {
             } }
             return 0
         }
-        if args.len() <= at {
-            std.sys.Stdio.eprintln("usage: bled [--bench | --bench-offscreen | --shot OUT.png] FILE")
+        let at: u64 = if bench { 1 } else if shot || drive { 2 } else { 0 }
+        if (first.starts_with("-") && !bench && !shot && !drive) || (at > 0 && args.len() <= at) {
+            std.sys.Stdio.eprintln(usage())
             return 2
         }
-        let text = std.sys.Fs.read_text(args[at]) catch { _ => {
-            std.sys.Stdio.eprintln("bled: can't read ${args[at]}")
-            return 1
-        } }
-        let a = bled.app.App.new(args[at], text)
+        let me = std.sys.Fs.read_link("/proc/self") catch { _ => "0" }
+        let pid = std.num.parse_u64(me) ?? 0
+        // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
+        let a = bled.app.App.new(if bench || shot { .None } else { bled.journal.folder() }, pid.to_u32())
+        if args.len() > at { if !a.open(args[at]) { std.sys.Stdio.eprintln("bled: ${a.note}"); return 1 } }
         let win = open_window(mut a, if offscreen || shot { .Headless {} } else { .Standard {} })
         if !win.sh.is_open() {
             std.sys.Stdio.eprintln("bled: couldn't open a window")
             return 1
         }
         if bench { bled.bench.run(mut win, mut a, !offscreen) }
-        else if shot { bled.bench.shot(mut win, mut a, args[1]) }
-        else { run(mut win, mut a) }
+        else if shot { bled.bench.shot(mut win, mut a, args[1], if args.len() > 3 { args[3].clone() } else { "" }) }
+        else {
+            let jobs: std.sync.Channel<bled.keeper.Job> = std.sync.Channel.unbounded()
+            let done: std.sync.Channel<bled.keeper.Done> = std.sync.Channel.unbounded()
+            scope {
+                let keeper = fork { bled.keeper.work(jobs, done, pid.to_u32()) }
+                run(mut win, mut a, jobs, done, if drive { args[1].clone() } else { "" })
+                // Closing lets the keeper finish what's still in line, and then it stops.
+                std.sync.Channel.close(jobs)
+                std.tasks.Task.join_ok(move keeper)
+            }
+            std.sync.Channel.release(move jobs)
+            std.sync.Channel.release(move done)
+        }
         win.sh.close()
         0
     }

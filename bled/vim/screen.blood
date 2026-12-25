@@ -1,0 +1,123 @@
+namespace bled.vim
+
+/// Which cells of line `line` cursor `i` has selected, or None. `to` is FAR when it goes on past
+/// the end of the line.
+///
+/// Whoever draws asks this for each line on screen. `selected` knows the same thing, but for a whole
+/// file at once, and a frame can't wait for that.
+pub fn Vim.lit(v: Vim, i: u64, line: u64) -> Option<regex.Span> {
+    if !v.is_visual() { return .None }
+    let r = v.buf.rope
+    let s = v.sels[i]
+    let (a, b) = (low(s), high(s))
+    let start = r.line_start(line)
+    let end = r.line_end(line)
+    if b < start || a > end { return .None }
+    if v.mode == .VisualLine { return .Some(regex.Span { lo: 0, hi: FAR }) }
+    if v.mode == .Visual {
+        let lo = if a <= start { 0 } else { column(r, a, v.tab) }
+        if b >= end { return .Some(regex.Span { lo, hi: if b > end { FAR } else { column(r, end, v.tab) + 1 } }) }
+        let hi = column(r, b, v.tab)
+        return .Some(regex.Span { lo, hi: hi + width(r, b, hi, v.tab) })
+    }
+    let (ca, cb) = (column(r, s.anchor, v.tab), column(r, s.head, v.tab))
+    let right = std.num.max(ca + cell(v, s.anchor, ca), cb + cell(v, s.head, cb))
+    .Some(regex.Span { lo: std.num.min(ca, cb), hi: if s.want == FAR { FAR } else { right } })
+}
+
+/// How many cells the cursor covers.
+pub fn Vim.cursor_width(v: Vim, i: u64, col: u64) -> u64 { cell(v, v.sels[i].head, col) }
+
+/// A click: one cursor, right there. With `drag`, the text from the last click to here is selected.
+pub fn Vim.click(mut v: Vim, line: u64, col: u64, drag: bool) {
+    let r = v.buf.rope
+    let typing = v.mode == .Insert || v.mode == .Replace
+    let at = at_column(r, std.num.min(line, r.line_count() - 1), col, typing || drag, v.tab)
+    if drag {
+        if v.sels[0].head == at { return }
+        if typing { let _ = v.key(ESC) }
+        if !v.is_visual() { v.sels.truncate(1); v.mode = .Visual }
+        v.sels[0].head = at
+        v.sels[0].want = FROM_POS
+        return
+    }
+    v.keys.clear()
+    v.typing_at = NOWHERE
+    if v.is_visual() { v.leave_visual() }
+    if typing {
+        // Like an arrow key: what was typed before is finished, and typing goes on in the new place.
+        let _ = v.insert_move(K_HOME)
+        v.buf.commit(v.sels.view_of())
+    }
+    v.sels.truncate(1)
+    v.put_cursor(0, at)
+    if typing {
+        let mode = v.mode
+        v.buf.begin(v.sels.view_of())
+        v.begin_insert(1, false)
+        v.mode = mode
+    }
+}
+
+/// True if `k` is about to use the system clipboard, so its text has to be put in first. Asking for
+/// it means a trip to another program, so we don't do that for every key.
+pub fn Vim.wants_clip(v: Vim, k: u32) -> bool {
+    if k != '+' && k != '*' { return false }
+    if v.mode == .Insert || v.mode == .Replace { return v.ins.reg_next }
+    v.typing_at == NOWHERE && v.keys.len() > 0 && v.keys[v.keys.len() - 1] == '"'
+}
+
+/// What another program copied. Whole lines come with a newline at the end, and then `p` puts them
+/// on lines of their own.
+pub fn Vim.set_clip(mut v: Vim, text: str) {
+    let bytes = std.bytes.Bytes.new()
+    // Text from a browser can have Windows line endings.
+    for b in std.bytes.of_str(text) { if b != '\r' { bytes.push_byte(b) } }
+    // What we copied ourselves comes back the same, and we know more about it than the clipboard
+    // does, like that it was a block.
+    if v.regs[CLIP].parts.len() > 0 && std.bytes.eq(v.text_of(CLIP, 0, 1).view_of(), bytes.view_of()) { return }
+    let lines = bytes.len() > 0 && bytes.view_of()[bytes.len() - 1] == '\n'
+    v.regs[CLIP].parts = [move bytes]
+    v.regs[CLIP].shape = if lines { .Lines } else { .Chars }
+}
+
+pub fn Vim.clip(v: Vim) -> str { std.text.from_utf8_lossy(v.text_of(CLIP, 0, 1).view_of()) }
+
+/// Switches to another text. Registers, macros and the last search stay.
+pub fn Vim.swap(mut v: Vim, move buf: bled.text.Buffer) {
+    v.buf = move buf
+    v.sels = [bled.text.Sel { want: FROM_POS }]
+    v.mode = .Normal
+    v.keys.clear()
+    v.typing_at = NOWHERE
+    v.marks = [NOWHERE; 32]
+    v.old_sels.clear()
+    v.top = 0
+    v.look_at_indent()
+}
+
+/// Finds out how this file indents: with tabs, or with how many spaces. The first few hundred
+/// indented lines are enough to tell.
+fn Vim.look_at_indent(mut v: Vim) {
+    let r = v.buf.rope
+    let tabs: u64 = 0
+    let steps: [u64; 9] = [0; 9]
+    let last: u64 = 0
+    for line in 0..std.num.min(r.line_count(), 400) {
+        let at = r.line_start(line)
+        if r.byte(at) == '\t' { tabs += 1; continue }
+        let n: u64 = 0
+        while n < 80 && r.byte(at + n) == ' ' { n += 1 }
+        // An empty line says nothing, and neither does a line that's as deep as the one before.
+        if at_eol(r, at + n) { continue }
+        let step = if n > last { n - last } else { last - n }
+        if step >= 2 && step <= 8 { steps[step] += 1 }
+        last = n
+    }
+    let best: u64 = 0
+    for i in 2..9u64 { if steps[i] > steps[best] { best = i } }
+    let spaced: u64 = 0
+    for n in steps { spaced += n }
+    v.spaces = tabs <= spaced
+    v.shift = if tabs > spaced { v.tab } else if best > 0 { best } else { 4 }
+}

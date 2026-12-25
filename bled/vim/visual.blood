@@ -6,6 +6,7 @@ fn Vim.run_visual(mut v: Vim, c: Cmd) -> bool {
     if c.pre == 0 && (c.key == 'i' || c.key == 'a') { return v.select_object(c) }
     if c.key == ESC { v.leave_visual(); return true }
     if v.motion(c) is .Some(m) { if c.key != DEL && c.key != BACK { return v.go(m, c.count) } }
+    if v.scroll(c) is .Some(ok) { return ok }
     if c.pre == 'g' {
         return match c.key {
             'v' => v.reselect()
@@ -25,7 +26,7 @@ fn Vim.run_visual(mut v: Vim, c: Cmd) -> bool {
             }
             true
         }
-        'x' | DEL => v.visual_op(c, .Delete, mode)
+        'x' | DEL | K_DELETE => v.visual_op(c, .Delete, mode)
         'X' => v.visual_op(c, .Delete, lines)
         'D' => { v.to_line_ends(); v.visual_op(c, .Delete, lines) }
         'Y' => v.visual_op(c, .Yank, lines)

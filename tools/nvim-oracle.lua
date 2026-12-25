@@ -5,6 +5,8 @@
 -- Bled's own settings, with tabs between them.
 -- Output: one JSON array per case: text, cursor line, cursor byte column, mode, unnamed register.
 vim.o.swapfile = false
+vim.o.ignorecase = true
+vim.o.smartcase = true
 vim.o.undolevels = 1000
 vim.o.more = false
 -- Neovim sleeps for a second after each undo so you can read its message. Say we show them ourselves.

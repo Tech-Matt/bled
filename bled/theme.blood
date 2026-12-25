@@ -6,7 +6,13 @@ pub struct Theme {
     line: u32 = 0x26070c
     select: u32 = 0x5a0d17
     bar: u32 = 0x6e0a16
+    /// The bar while typing, and while something is selected.
+    bar_insert: u32 = 0xa80f20
+    bar_visual: u32 = 0x4a1030
     bar_text: u32 = 0xffe9e4
+    /// Behind matches of the last search, and behind the one a search is about to go to.
+    found: u32 = 0x4a2410
+    found_now: u32 = 0x6e3000
     gutter: u32 = 0x8f4d53
     gutter_now: u32 = 0xffa28a
     text: u32 = 0xf4ddd6
@@ -21,6 +27,8 @@ pub struct Theme {
     added: u32 = 0x7fd6c2
     removed: u32 = 0xff6b6b
     wordmark: u32 = 0xffffff
+    /// The letter under a block cursor.
+    under: u32 = 0x140306
 }
 
 pub fn ink(hex: u32) -> ui.Color {
@@ -29,6 +37,12 @@ pub fn ink(hex: u32) -> ui.Color {
 
 pub fn bytes(hex: u32) -> [u8; 3] {
     [(hex >> 16).to_u8(), ((hex >> 8) & 0xff).to_u8(), (hex & 0xff).to_u8()]
+}
+
+/// The same colour, but light enough to read on a selection. Keywords, types and comments are
+/// too dark for that, since the selection is red as well.
+pub fn Theme.raised(t: Theme, hex: u32) -> u32 {
+    if hex == t.keyword { 0xff918c } else if hex == t.kind { 0xffa3b3 } else if hex == t.comment { 0xe0a3a6 } else if hex == t.punct { 0xe8b5b2 } else { hex }
 }
 
 pub fn Theme.tone(t: Theme, tone: syntax.Tone) -> u32 {

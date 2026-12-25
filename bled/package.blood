@@ -2,7 +2,11 @@
 Package {
     name: "bled"
     entry: "bled.main"
+    // No C of our own. This only lets us hand `std.os.Libc` to the code that saves files, which needs
+    // it to give the new file the permissions of the old one.
+    ffi: .Some { value: Ffi { symbols: [] } }
     deps: [
+        Dep { name: "regex", source: .Blood }
         Dep { name: "syntax", source: .Blood }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.tokens" }

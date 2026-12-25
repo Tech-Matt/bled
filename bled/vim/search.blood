@@ -1,0 +1,239 @@
+namespace bled.vim
+
+/// What `/` last looked for.
+pub struct Search {
+    text: str
+    /// The compiled pattern, or nothing if there hasn't been a search yet.
+    found: Vec<regex.Matcher>
+    back: bool
+    /// Whether matches are lit up. Escape turns it off until the next search.
+    lit: bool
+    scratch: std.bytes.Bytes
+}
+
+fn Search.new() -> Search {
+    Search { text: "", found: [], back: false, lit: false, scratch: std.bytes.Bytes.new() }
+}
+
+/// Compiles a pattern the way people type them: all lower case finds any case, one capital makes it
+/// exact, and `\<` and `\>` work like in Vim. Something that isn't a valid pattern, like `foo(`, is
+/// looked for as plain text, so nobody gets an error halfway through typing.
+pub fn compile(text: str) -> Option<regex.Matcher> {
+    if text.is_empty() { return .None }
+    let any_case = true
+    let body = ""
+    let b: [u8] = text
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < b.len {
+        if b[i] >= 'A' && b[i] <= 'Z' { any_case = false }
+        if b[i] == '\\' && i + 1 < b.len {
+            if b[i + 1] == '<' || b[i + 1] == '>' {
+                body.push(text[from..i])
+                body.push("\\b")
+                from = i + 2
+            }
+            i += 1
+        }
+        i += 1
+    }
+    body.push(text[std.num.min(from, b.len)..b.len])
+    // `m` makes `^` and `$` mean the ends of a line, since we hand over many lines at once.
+    let flags = if any_case { "(?mi)" } else { "(?m)" }
+    let m = regex.Matcher.compile("$flags$body", regex.CompileOptions {}) catch { regex.Refused { .. } => {
+        let plain = quote(text)
+        regex.Matcher.compile("$flags$plain", regex.CompileOptions {}) catch { regex.Refused { .. } => { return .None } }
+    } }
+    .Some(move m)
+}
+
+/// The text as a pattern that matches exactly that text.
+pub fn quote(text: str) -> str {
+    let out = ""
+    for c in std.text.chars(text) {
+        let k: u32 = c
+        match k {
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' | '/' => out.push("\\")
+            _ => ()
+        }
+        out.push_scalar(k)
+    }
+    out
+}
+
+priv const FIRST_BITE: u64 = 4096
+priv const BIG_BITE: u64 = 1 << 20
+
+/// Reads whole lines from `from` on, at least `size` bytes if there are that many, and says where
+/// they end.
+priv fn bite(r: bled.text.Rope, from: u64, size: u64, mut into: std.bytes.Bytes) -> u64 {
+    let to = std.num.min(from + size, r.len())
+    let end = r.line_end(r.line_of(to))
+    into.clear()
+    r.read(from, end, mut into)
+    end
+}
+
+/// The first match that starts at `from` or later.
+pub fn find_ahead(r: bled.text.Rope, m: regex.Matcher, from: u64, until: u64, mut scratch: std.bytes.Bytes) -> Option<regex.Span> {
+    if from > r.len() { return .None }
+    // The pattern engine wants one flat text, so it gets a few lines at a time. Small ones first:
+    // most searches end on the same screen. The start of a line keeps `^` and `\b` honest.
+    let start = line_start(r, from)
+    let size = FIRST_BITE
+    let skip = from - start
+    loop {
+        let end = bite(r, start, size, mut scratch)
+        if m.find_bytes_at(scratch.view_of(), skip) is .Some(s) {
+            return if start + s.lo < until { .Some(regex.Span { lo: start + s.lo, hi: start + s.hi }) } else { .None }
+        }
+        if end >= r.len() || end + 1 >= until { return .None }
+        start = end + 1
+        skip = 0
+        size = std.num.min(size * 8, BIG_BITE)
+    }
+}
+
+/// The last match that starts before `before`. It gives up once it's looked back past `until`.
+pub fn find_behind(r: bled.text.Rope, m: regex.Matcher, before: u64, until: u64, mut scratch: std.bytes.Bytes) -> Option<regex.Span> {
+    let end = line_end(r, before)
+    let size = FIRST_BITE
+    loop {
+        let start = line_start(r, if end > size { end - size } else { 0 })
+        scratch.clear()
+        r.read(start, end, mut scratch)
+        let best: Option<regex.Span> = .None
+        let i: u64 = 0
+        while i <= scratch.len() {
+            let .Some(s) = m.find_bytes_at(scratch.view_of(), i) else { break }
+            if start + s.lo >= before { break }
+            best = .Some(regex.Span { lo: start + s.lo, hi: start + s.hi })
+            i = std.num.max(s.hi, s.lo + 1)
+        }
+        if best is .Some(_) { return best }
+        if start <= until { return .None }
+        end = start - 1
+        size = std.num.min(size * 8, BIG_BITE)
+    }
+}
+
+/// From `at` to the `n`th match, around the end of the file if it has to.
+fn Vim.seek(mut v: Vim, at: u64, back: bool, n: u64) -> Option<u64> {
+    if v.search.found.len() == 0 { return .None }
+    let r = v.buf.rope
+    let to = at
+    for _k in 0..n {
+        let hit = if back {
+            let near = find_behind(r, v.search.found[0], to, 0, mut v.search.scratch)
+            if near is .Some(_) { near } else { find_behind(r, v.search.found[0], r.len() + 1, 0, mut v.search.scratch) }
+        } else {
+            let near = find_ahead(r, v.search.found[0], if to < r.len() { next(r, to) } else { FAR }, FAR, mut v.search.scratch)
+            if near is .Some(_) { near } else { find_ahead(r, v.search.found[0], 0, FAR, mut v.search.scratch) }
+        }
+        let .Some(s) = hit else { return .None }
+        to = s.lo
+    }
+    .Some(to)
+}
+
+/// The pattern in what was typed after a `/`. A second `/` ends it, so `//` is an empty one. Vim
+/// has offsets like `/foo/e` behind that, which we don't do, so they're dropped.
+fn before_sign(text: str, sign: u32) -> str {
+    let b: [u8] = text
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i].to_u32() == sign { return text[0..i].clone() }
+        i += 1
+    }
+    text.clone()
+}
+
+/// Makes `text` what `n` looks for. An empty one keeps the last, so `//` searches again.
+fn Vim.look_for(mut v: Vim, text: str, back: bool) -> bool {
+    v.search.back = back
+    v.search.lit = true
+    if text.is_empty() { return v.search.found.len() > 0 }
+    let .Some(m) = compile(text) else { return false }
+    v.search.text = text.clone()
+    v.search.found = [move m]
+    true
+}
+
+/// The word under the cursor, or else the next one on the line. With no word left there it can also
+/// be something like `->`.
+fn near_word(r: bled.text.Rope, at: u64) -> Option<regex.Span> {
+    let i = at
+    while !at_eol(r, i) && kind(r, i, false) < 2 { i = next(r, i) }
+    if at_eol(r, i) { i = at; while is_blank(r.byte(i)) { i += 1 } }
+    if at_eol(r, i) { return .None }
+    .Some(regex.Span { lo: run_start(r, i, false), hi: run_end(r, i, false) })
+}
+
+/// `*` and `#` make that word what `n` looks for. The `g` versions also find it inside longer words.
+fn Vim.look_for_word(mut v: Vim, back: bool, loose: bool) -> bool {
+    let .Some(w) = near_word(v.buf.rope, v.sels[0].head) else { return false }
+    let word = ""
+    v.buf.rope.to_text(w.lo, w.hi, mut word)
+    let plain = quote(word)
+    v.look_for(if kind(v.buf.rope, w.lo, false) >= 2 && !loose { "\\<$plain\\>" } else { plain }, back)
+}
+
+/// The search being typed, compiled.
+pub fn Vim.trial(v: Vim) -> Option<regex.Matcher> {
+    let .Some(p) = v.prompt() else { return .None }
+    if p.sign == ':' { return .None }
+    compile(before_sign(p.text, p.sign))
+}
+
+/// How far a search looks while it's still being typed. Enter looks everywhere, but going through
+/// 100 MB for every letter would make typing the search stutter.
+priv const NEARBY: u64 = 8 << 20
+
+/// Where that search would go if you pressed Enter now.
+pub fn Vim.preview(mut v: Vim) -> Option<regex.Span> {
+    let .Some(p) = v.prompt() else { return .None }
+    let .Some(m) = v.trial() else { return .None }
+    let at = v.sels[0].head
+    let r = v.buf.rope
+    if p.sign == '?' {
+        let near = find_behind(r, m, at, back_by(at, NEARBY), mut v.search.scratch)
+        let end = r.len() + 1
+        return if near is .Some(_) { near } else { find_behind(r, m, end, back_by(end, NEARBY), mut v.search.scratch) }
+    }
+    let from = std.num.min(next(r, at), r.len())
+    let near = find_ahead(r, m, from, from + NEARBY, mut v.search.scratch)
+    if near is .Some(_) { near } else { find_ahead(r, m, 0, NEARBY, mut v.search.scratch) }
+}
+
+/// The line being typed after `/`, `?` or `:`.
+pub struct Prompt { sign: u32, text: str }
+
+pub fn Vim.prompt(v: Vim) -> Option<Prompt> {
+    if v.typing_at == NOWHERE { return .None }
+    let text = ""
+    for i in (v.typing_at + 1)..v.keys.len() { if v.keys[i] < 0x110000 { text.push_scalar(v.keys[i]) } }
+    .Some(Prompt { sign: v.keys[v.typing_at], text: move text })
+}
+
+/// A key that edits the line instead of adding to it. False if it isn't one.
+fn Vim.edit_prompt(mut v: Vim, k: u32) -> bool {
+    let first = v.typing_at + 1
+    if k == ESC { v.keys.clear(); v.typing_at = NOWHERE; return true }
+    if k == BACK || k == DEL {
+        v.keys.truncate(v.keys.len() - 1)
+        // Backspace on an empty line takes the `/` away too, and then the whole command is off.
+        if v.keys.len() < first { v.keys.clear(); v.typing_at = NOWHERE }
+        return true
+    }
+    if k == ctrl('u') { v.keys.truncate(first); return true }
+    if k == ctrl('w') {
+        let n = v.keys.len()
+        while n > first && v.keys[n - 1] == ' ' { n -= 1 }
+        while n > first && v.keys[n - 1] != ' ' { n -= 1 }
+        v.keys.truncate(n)
+        return true
+    }
+    // Other keys that aren't text don't belong in a pattern.
+    k > 0x110000 || (k < 32 && k != ENTER && k != ctrl('i'))
+}

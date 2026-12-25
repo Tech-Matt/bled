@@ -12,6 +12,9 @@ pub const K_UP: u32 = 0x110003
 pub const K_DOWN: u32 = 0x110004
 pub const K_HOME: u32 = 0x110005
 pub const K_END: u32 = 0x110006
+pub const K_DELETE: u32 = 0x110007
+pub const K_PAGE_UP: u32 = 0x110008
+pub const K_PAGE_DOWN: u32 = 0x110009
 
 pub fn ctrl(c: u8) -> u32 { (c & 0x1f).to_u32() }
 
@@ -33,10 +36,18 @@ pub struct Cmd {
     key: u32 = 0
     /// The character some commands need, like the `x` in `fx`.
     arg: u32 = 0
+    /// Where the text after `/`, `?` or `:` starts in the keys, or 0 if there isn't any.
+    text_at: u64 = 0
 }
 
 @derive(Copy)
-pub enum Parsed { More, Bad, Ready { cmd: Cmd } }
+pub enum Parsed {
+    More
+    /// A line of text is being typed, after the `/`, `?` or `:` at `at`.
+    Typing { at: u64 }
+    Bad
+    Ready { cmd: Cmd }
+}
 
 priv fn operator(k: u32) -> Op {
     match k { 'd' => .Delete, 'c' => .Change, 'y' => .Yank, '>' => .Right, '<' => .Left, _ => .None }
@@ -101,13 +112,18 @@ priv fn parse(keys: [u32], visual: bool, recording: bool) -> Parsed {
     }
     c.key = keys[i]
     i += 1
-    if c.key == 'g' {
+    if c.key == '/' || c.key == '?' || (c.key == ':' && c.op == .None) {
+        if keys[keys.len - 1] != ENTER || keys.len == i { return .Typing { at: i - 1 } }
+        c.text_at = i
+        return .Ready { cmd: c }
+    }
+    if c.key == 'g' || (c.op == .None && (c.key == 'z' || (c.key == 'Z' && !visual))) {
         if i >= keys.len { return .More }
-        c.pre = 'g'
+        c.pre = c.key
         c.key = keys[i]
         i += 1
     }
-    let wants = if c.pre == 'g' { false } else {
+    let wants = if c.pre != 0 { false } else {
         match c.key {
             'f' | 'F' | 't' | 'T' | '`' | '\'' => true
             'r' | 'm' | '@' => c.op == .None

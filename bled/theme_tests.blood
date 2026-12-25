@@ -34,3 +34,17 @@ test "contrast agrees with the two values everyone knows" {
     assert contrast(0x000000, 0xffffff) > 20.99
     assert contrast(0x777777, 0xffffff) < 4.5
 }
+
+test "all text is readable on a selection and on search matches" {
+    let t = bled.theme.Theme {}
+    for back in [t.select, t.found, t.found_now] {
+        for ink in [t.text, t.keyword, t.string, t.function, t.kind, t.number, t.comment, t.punct] {
+            assert contrast(t.raised(ink), back) >= 4.5
+        }
+    }
+    for back in [t.bar, t.bar_insert, t.bar_visual] {
+        assert contrast(t.bar_text, back) >= 4.5
+        assert contrast(t.wordmark, back) >= 4.5
+    }
+    assert contrast(t.under, t.cursor) >= 4.5
+}

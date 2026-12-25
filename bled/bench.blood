@@ -1,9 +1,8 @@
 namespace bled.bench
 
-priv fn drain(mut win: bled.Win, mut a: bled.app.App, wait_ms: u64) needs { ui.WindowHost, std.sys.Clock } {
+priv fn drain(mut win: bled.Win, mut a: bled.app.App, wait_ms: u64) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let evs: [ui.engine.HostEvent; 64] = [none; 64]
-    let quit = false
     // One poll isn't enough. The display saying it's ready for the next frame ends it early, and then
     // the keys come 6 ms apart and each one waits its turn for the screen.
     let end = std.sys.Clock.now() + wait_ms * 1_000_000
@@ -11,7 +10,7 @@ priv fn drain(mut win: bled.Win, mut a: bled.app.App, wait_ms: u64) needs { ui.W
         let now = std.sys.Clock.now()
         let left = if now < end { (end - now + 999_999) / 1_000_000 } else { 0 }
         let n = win.sh.poll(left, mut evs)
-        for i in 0..n { let _ = bled.handle(mut win, mut a, evs[i], mut quit) }
+        for i in 0..n { let _ = bled.handle(mut win, mut a, evs[i]) }
         if left == 0 { break }
     }
 }
@@ -31,16 +30,14 @@ priv fn report(name: str, mut ns: Vec<u64>, allocs: u64) needs { std.sys.Stdio }
 ///
 /// Offscreen, nothing gets shown and there's no refresh to keep up with, so only the typing half
 /// means anything. It's for when the screen is locked, or there isn't one.
-pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     let seen: u64 = 0
     for _i in 0..30u64 { drain(mut win, mut a, 2); if bled.frame(mut win, mut a, false) { seen += 1 } }
     if seen < 20 {
         std.sys.Stdio.eprintln("bled: the window isn't being shown. Is the screen locked, or the window hidden?")
         return
     }
-    let mid = a.lines.len() / 2
-    a.caret = mid
-    a.scroll(mid.to_f32() * a.line_h - a.text_h() / 2.0)
+    keys(mut a, "${a.vim.buf.rope.line_count() / 2}GzzA")
 
     let typed: Vec<u64> = Vec.with_capacity(400)
     let built: Vec<u64> = Vec.with_capacity(400)
@@ -49,8 +46,7 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool) needs { ui.Window
         drain(mut win, mut a, 20)
         let h0 = std.perf.heap_allocs()
         let t0 = std.sys.Clock.now()
-        a.lines[mid].push(if i % 6 == 5 { " " } else { "x" })
-        a.syn.edited(mid)
+        a.key(if i % 6 == 5 { ' ' } else { 'x' })
         a.prepare()
         win.scene.invalidate()
         let kind = win.scene.step_host_with(a, mut win.sh, bled.paint.draw)
@@ -65,7 +61,7 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool) needs { ui.Window
     if !live { return }
 
     let gaps: Vec<u64> = Vec.with_capacity(4000)
-    a.scroll(0.0 - a.top)
+    keys(mut a, "\u{1b}gg")
     let h1 = std.perf.heap_allocs()
     let start = std.sys.Clock.now()
     let last = start
@@ -81,9 +77,15 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool) needs { ui.Window
     report("scrolling: time between frames", mut gaps, std.perf.heap_allocs() - h1)
 }
 
-/// Saves a picture of our own window, at whatever size and scale the compositor gave it.
-pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
+    for c in std.text.chars(s) { let k: u32 = c; a.key(k) }
+}
+
+/// Presses some keys and saves a picture of our own window, at whatever size and scale the compositor gave it.
+pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     for _i in 0..20u64 { drain(mut win, mut a, 10); let _ = bled.frame(mut win, mut a, false) }
+    keys(mut a, press)
+    for _i in 0..3u64 { let _ = bled.frame(mut win, mut a, false); drain(mut win, mut a, 10) }
     let size = win.sh.pixel_size()
     std.sys.Stdio.eprintln("window ${a.w} x ${a.h} pt, ${size.w} x ${size.h} px, cell ${a.cell_w}")
     if !win.sh.screenshot(out) { std.sys.Stdio.eprintln("no screenshot") }

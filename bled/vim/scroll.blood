@@ -1,0 +1,78 @@
+namespace bled.vim
+
+/// The keys that move the view. Vim only knows which line is on top and how many fit. Whoever draws
+/// sets those before each key, and looks afterwards whether `top` changed.
+///
+/// None when `c` isn't one of these keys.
+fn Vim.scroll(mut v: Vim, c: Cmd) -> Option<bool> {
+    let r = v.buf.rope
+    let last = r.line_count() - 1
+    let line = r.line_of(v.sels[0].head)
+    let rows = std.num.max(v.rows, 1)
+    let n = std.num.max(c.count, 1)
+    let half = std.num.max(rows / 2, 1)
+    let page = std.num.max(rows, 3) - 2
+    if c.op != .None { return .None }
+    if c.pre == 'z' {
+        let at = if c.count > 0 { std.num.min(c.count - 1, last) } else { line }
+        let top = match c.key {
+            'z' | '.' => back_by(at, rows / 2), 't' | ENTER => at, 'b' | '-' => back_by(at + 1, rows)
+            _ => { return .Some(false) }
+        }
+        if at != line { v.to_line(at) }
+        v.top = top
+        return .Some(true)
+    }
+    if c.pre != 0 { return .None }
+    if c.key == ctrl('d') { return .Some(v.by_screen(if c.count > 0 { n } else { half }, true)) }
+    if c.key == ctrl('u') { return .Some(v.by_screen(if c.count > 0 { n } else { half }, false)) }
+    if c.key == ctrl('f') || c.key == K_PAGE_DOWN { return .Some(v.by_screen(page * n, true)) }
+    if c.key == ctrl('b') || c.key == K_PAGE_UP { return .Some(v.by_screen(page * n, false)) }
+    if c.key == ctrl('e') {
+        v.top = std.num.min(v.top + n, last)
+        if line < v.top { v.to_line(v.top) }
+        return .Some(true)
+    }
+    if c.key == ctrl('y') {
+        v.top = back_by(v.top, n)
+        if line >= v.top + rows { v.to_line(v.top + rows - 1) }
+        return .Some(true)
+    }
+    let bottom = std.num.min(v.top + rows - 1, last)
+    match c.key {
+        'H' => { v.to_text(std.num.min(v.top + n - 1, bottom)); .Some(true) }
+        'M' => { v.to_text(v.top + (bottom - std.num.min(v.top, bottom)) / 2); .Some(true) }
+        'L' => { v.to_text(std.num.max(back_by(bottom + 1, n), v.top)); .Some(true) }
+        _ => .None
+    }
+}
+
+fn back_by(at: u64, n: u64) -> u64 { if n > at { 0 } else { at - n } }
+
+/// Moves the view and the cursor by the same amount, so the cursor stays where you're looking.
+fn Vim.by_screen(mut v: Vim, n: u64, down: bool) -> bool {
+    let last = v.buf.rope.line_count() - 1
+    let line = v.buf.rope.line_of(v.sels[0].head)
+    if (down && line == last) || (!down && line == 0) { return false }
+    v.top = if down { std.num.min(v.top + n, last) } else { back_by(v.top, n) }
+    v.go(if down { .Down } else { .Up }, n)
+}
+
+/// To a line, staying in the same column.
+fn Vim.to_line(mut v: Vim, line: u64) {
+    let want = v.want(0)
+    let to = at_column(v.buf.rope, line, want, v.is_visual(), v.tab)
+    v.sels[0].head = to
+    v.sels[0].want = want
+    if !v.is_visual() { v.sels[0].anchor = to }
+}
+
+/// To the first letter of a line.
+fn Vim.to_text(mut v: Vim, line: u64) {
+    v.marks[MARK_JUMP] = v.sels[0].head
+    let r = v.buf.rope
+    let to = resting(r, first_text(r, r.line_start(std.num.min(line, r.line_count() - 1))), v.is_visual())
+    v.sels[0].head = to
+    v.sels[0].want = FROM_POS
+    if !v.is_visual() { v.sels[0].anchor = to }
+}

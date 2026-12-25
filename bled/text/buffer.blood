@@ -29,6 +29,41 @@ struct Step {
     after: Vec<Sel>
 }
 
+/// What one change did, for everything that has to keep up with the text: colours, and the journal
+/// that brings unsaved work back after a crash.
+@derive(Copy)
+pub struct Edit {
+    at: u64
+    gone: u64
+    added: u64
+    /// The line it happened on, and whether it changed how many lines there are.
+    line: u64
+    moved_lines: bool
+}
+
+/// The changes since somebody last looked, in the order they happened. The new text of all of them
+/// is in `text`, one after the other.
+pub struct Log {
+    /// Off until someone promises to read it and empty it.
+    on: bool
+    edits: Vec<Edit>
+    text: std.bytes.Bytes
+}
+
+pub fn Log.clear(mut l: Log) { l.edits.clear(); l.text.clear() }
+
+/// The one place that changes the rope, so the log can't miss anything.
+priv fn change(mut r: Rope, mut l: Log, from: u64, to: u64, text: [u8]) {
+    if l.on {
+        let line = r.line_of(from)
+        let moved = r.line_of(to) != line || std.bytes.count_byte(text, '\n') > 0
+        l.edits.push(Edit { at: from, gone: to - from, added: text.len, line, moved_lines: moved })
+        l.text.push_bytes(text)
+    }
+    r.delete(from, to)
+    r.insert(from, text)
+}
+
 /// A text with its history. Everything that edits goes through `replace`, so nothing can change
 /// the text without being undoable.
 ///
@@ -46,11 +81,12 @@ pub struct Buffer {
     saved: u64
     /// Goes up with every change. Background work remembers it, to tell if its result is stale.
     revision: u64
+    log: Log
 }
 
 pub fn Buffer.new(move rope: Rope) -> Buffer {
     let first = Step { parent: 0, next: 0, changes: [], before: [], after: [] }
-    Buffer { rope: move rope, steps: [move first], now: 0, open: [], open_before: [], is_open: false, saved: 0, revision: 0 }
+    Buffer { rope: move rope, steps: [move first], now: 0, open: [], open_before: [], is_open: false, saved: 0, revision: 0, log: Log { on: false, edits: [], text: std.bytes.Bytes.new() } }
 }
 
 pub fn Buffer.from_bytes(b: [u8]) -> Buffer { Buffer.new(Rope.from_bytes(b)) }
@@ -72,15 +108,14 @@ pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, text: [u8]) {
     // Typing a word is one change that grows, not one change per letter.
     if n > 0 && from == to && b.open[n - 1].at + b.open[n - 1].added.len() == from {
         b.open[n - 1].added.push_bytes(text)
-        b.rope.insert(from, text)
+        change(mut b.rope, mut b.log, from, from, text)
         return
     }
     let removed = std.bytes.Bytes.with_capacity(to - from)
     b.rope.read(from, to, mut removed)
     let added = std.bytes.Bytes.with_capacity(std.num.max(text.len, 16))
     added.push_bytes(text)
-    b.rope.delete(from, to)
-    b.rope.insert(from, text)
+    change(mut b.rope, mut b.log, from, to, text)
     b.open.push(Change { at: from, removed: move removed, added: move added })
 }
 
@@ -158,8 +193,7 @@ priv fn Buffer.take_back(mut b: Buffer, id: u64) {
     while k > 0 {
         k -= 1
         let at = b.steps[id].changes[k].at
-        b.rope.delete(at, at + b.steps[id].changes[k].added.len())
-        b.rope.insert(at, b.steps[id].changes[k].removed.view_of())
+        change(mut b.rope, mut b.log, at, at + b.steps[id].changes[k].added.len(), b.steps[id].changes[k].removed.view_of())
     }
 }
 
@@ -167,7 +201,6 @@ priv fn Buffer.put_back(mut b: Buffer, id: u64) {
     b.revision += 1
     for k in 0..b.steps[id].changes.len() {
         let at = b.steps[id].changes[k].at
-        b.rope.delete(at, at + b.steps[id].changes[k].removed.len())
-        b.rope.insert(at, b.steps[id].changes[k].added.view_of())
+        change(mut b.rope, mut b.log, at, at + b.steps[id].changes[k].removed.len(), b.steps[id].changes[k].added.view_of())
     }
 }
