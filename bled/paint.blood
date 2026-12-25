@@ -37,7 +37,81 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             }
             if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: 0.0, w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
         }
+        if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.tabs_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.tabs_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
+        if a.finder.on {
+            let b = a.finder_box()
+            place(mut v, 4, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut v => () })
+            place(mut v, 5, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => finder(mut v, a, b.w) })
+        }
+    }
+}
+
+priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
+    let t = a.theme
+    let f = a.finder
+    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text" }
+    put(mut v, a, bled.pane.PAD, 9.0, sign, t.gutter_now)
+    let x = bled.pane.PAD + 6.0 * a.cell_w
+    put(mut v, a, x, 9.0, f.text, t.text)
+    rect(mut v, x + cells(f.text).to_f32() * a.cell_w, 9.0, 2.0, a.line_h, t.cursor)
+    rect(mut v, 0.0, a.box_head() - 5.0, w, 1.0, t.edge)
+    let fit = ((w - bled.pane.PAD * 2.0) / a.cell_w).to_u64()
+    // In a search the place is on the left. It gets as much as it needs, but at most two fifths.
+    let widest: u64 = 0
+    for r in f.rows { if r.lit_right { widest = std.num.max(widest, cells(r.left)) } }
+    for i in 0..f.rows.len() {
+        let y = a.box_head() + i.to_f32() * a.line_h
+        let here = f.first + i == f.at
+        if here { rect(mut v, 0.0, y, w, a.line_h, t.select) }
+        let r = f.rows[i]
+        let room = if r.lit_right { std.num.min(fit * 2 / 5, widest) } else { fit }
+        letters(mut v, a, bled.pane.PAD, y, r.left, r.lit.view_of(), !r.lit_right, room, true, if r.lit_right { t.raised(t.comment) } else { t.text })
+        if r.lit_right { letters(mut v, a, bled.pane.PAD + (room + 2).to_f32() * a.cell_w, y, r.right, r.lit.view_of(), true, if fit > room + 2 { fit - room - 2 } else { 0 }, false, t.text) }
+    }
+}
+
+/// A line of the finder, with the letters that matched in amber. If it doesn't fit, the beginning goes
+/// for a path and the end for code.
+priv fn letters(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, lit: [u64], shine: bool, room: u64, keep_end: bool, hex: u32) {
+    let all = cells(s)
+    let skip = if keep_end && all > room { all - room } else { 0 }
+    let b: [u8] = s
+    let col: u64 = 0
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < b.len && col < skip + room {
+        let from = i
+        let at = col
+        while n < lit.len && lit[n] < i { n += 1 }
+        let hot = shine && n < lit.len && lit[n] == i
+        // Neighbours that look the same go in one run.
+        while i < b.len && col < skip + room {
+            while n < lit.len && lit[n] < i { n += 1 }
+            if (shine && n < lit.len && lit[n] == i) != hot { break }
+            let k = i + 1
+            while k < b.len && (b[k] & 0xc0) == 0x80 { k += 1 }
+            let wide = b[i] >= 0x7f || b[i] < ' '
+            if wide && i > from { break }
+            col += bled.vim.width_of(bled.vim.first_char(s[i..k]), col, 4)
+            i = k
+            if wide || col <= skip { break }
+        }
+        if at >= skip && b[from] >= ' ' { put(mut v, a, x + (at - skip).to_f32() * a.cell_w, y, s[from..i], if hot { a.theme.number } else { hex }) }
+    }
+}
+
+priv fn tree(mut v: ui.View<u8>, a: bled.app.App) {
+    let t = a.theme
+    let w = a.tree_w() - 1.0
+    let here = a.docs[a.doc()].path
+    for i in a.tree.first..std.num.min(a.tree.first + a.tree.room + 1, a.tree.list.len()) {
+        let n = a.tree.list[i]
+        let y = (i - a.tree.first).to_f32() * a.line_h
+        if i == a.tree.at { rect(mut v, 0.0, y, w, a.line_h, if a.tree.has_keys { t.select } else { t.line }) }
+        let x = bled.pane.PAD + n.depth.to_f32() * a.cell_w * 2.0
+        if n.is_dir { put(mut v, a, x, y, if n.is_open { "▾" } else { "▸" }, t.gutter_now) }
+        put(mut v, a, x + a.cell_w * 2.0, y, n.name, if n.path == here { if i == a.tree.at && a.tree.has_keys { t.raised(t.keyword) } else { t.keyword } } else if n.is_dir { t.function } else { t.text })
     }
 }
 
@@ -141,7 +215,7 @@ priv fn frame(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, hex: 
 }
 
 /// The cursor of the pane with the keys, in the window with the keys.
-priv fn is_live(a: bled.app.App, p: bled.pane.Pane) -> bool { a.focused && p.active && a.docs[p.doc].vim.prompt() is .None }
+priv fn is_live(a: bled.app.App, p: bled.pane.Pane) -> bool { a.focused && p.active && !a.finder.on && !a.tree.has_keys && a.docs[p.doc].vim.prompt() is .None }
 priv fn is_thin(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && (a.docs[p.doc].vim.mode == .Insert || a.docs[p.doc].vim.mode == .Replace) }
 priv fn is_solid(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && !is_thin(a, p) }
 
@@ -286,6 +360,6 @@ priv fn welcome(mut v: ui.View<u8>, a: bled.app.App) {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx, foot - 5.0, w, l + 5.0), fill: bled.theme.ink(red), radius: w / 2.0 })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx - 1.0, foot + l - w, w + 2.0, w + 3.0), fill: bled.theme.ink(red), radius: w / 2.0 + 1.0 })
     }
-    let hints = [":e name   opens a file", "i         starts typing", ":q        leaves"]
-    for i in 0..3u64 { put(mut v, a, (a.w - 26.0 * a.cell_w) / 2.0, foot + 80.0 + i.to_f32() * a.line_h, hints[i], a.theme.comment) }
+    let hints = ["Space f   finds a file", "Space /   finds text in all files", "Space e   shows the folder", "i         starts typing", ":q        leaves"]
+    for i in 0..5u64 { put(mut v, a, (a.w - 34.0 * a.cell_w) / 2.0, foot + 80.0 + i.to_f32() * a.line_h, hints[i], a.theme.comment) }
 }

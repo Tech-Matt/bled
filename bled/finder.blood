@@ -1,0 +1,163 @@
+/// The box that opens over the text, to find a file, an open tab, or some words in any file.
+namespace bled.finder
+
+@derive(Copy, Eq)
+pub enum Kind { Files, Tabs, Grep }
+
+pub struct Finder {
+    on: bool = false
+    kind: Kind = .Files
+    /// What's been typed.
+    text: str = ""
+    /// Every file of the project, or the names of the tabs.
+    names: Vec<str>
+    hits: Vec<bled.scout.Hit>
+    /// Which names are shown, the best first.
+    best: Vec<u64>
+    at: u64 = 0
+    first: u64 = 0
+    /// How many fit, which the app works out from the window.
+    room: u64 = 10
+    /// The scout is still at it.
+    busy: bool = false
+    /// Counts questions, so late answers to old ones can be told apart.
+    turn: u64 = 0
+    /// The results in the list belong to an older question. They stay until the first new ones are
+    /// there, or the list would flash empty with every key.
+    stale: bool = false
+    rows: Vec<Row>
+    m: fuzzy.Matcher
+}
+
+/// One line of the list, ready to draw.
+pub struct Row {
+    left: str
+    right: str
+    /// Which bytes of `left` or `right` matched.
+    lit: Vec<u64>
+    lit_right: bool
+}
+
+/// What a key in the box leads to.
+@derive(Copy, Eq)
+pub enum Pick {
+    None
+    /// The question changed.
+    Asked
+    Close
+    Open { how: How }
+}
+
+@derive(Copy, Eq)
+pub enum How { Here, Right, Below }
+
+priv const KEPT: u64 = 1000
+
+pub fn Finder.new() -> Finder { Finder { names: [], hits: [], best: [], rows: [], m: fuzzy.Matcher.new(.Smart) } }
+
+pub fn Finder.open(mut f: Finder, kind: Kind, text: str) {
+    f.on = true
+    f.kind = kind
+    f.text = text.clone()
+    f.hits.clear()
+    f.at = 0
+    f.first = 0
+    f.stale = false
+}
+
+pub fn Finder.close(mut f: Finder) { f.on = false; f.hits.clear(); f.rows.clear(); f.busy = false; f.turn += 1 }
+
+pub fn Finder.count(f: Finder) -> u64 { if f.kind == .Grep { f.hits.len() } else { f.best.len() } }
+
+/// Sorts the names by how well they fit. `rank_lines` takes the shortest first when nothing is typed,
+/// and the order of the list is more useful then.
+pub fn Finder.rank(mut f: Finder) {
+    f.best.clear()
+    if f.text.is_empty() { for i in 0..std.num.min(f.names.len(), KEPT) { f.best.push(i) } }
+    else { for r in f.m.rank_lines(f.text, f.names.view_of(), KEPT, .Fuzzy) { f.best.push(r.index) } }
+    f.at = 0
+    f.first = 0
+}
+
+pub fn Finder.key(mut f: Finder, k: u32) -> Pick {
+    let n = f.count()
+    match k {
+        bled.vim.ESC | 3 => { return .Close }
+        bled.vim.ENTER => { return if n > 0 { .Open { how: .Here } } else { .None } }
+        // Ctrl-V and Ctrl-S open it beside or under this one.
+        22 => { return if n > 0 { .Open { how: .Right } } else { .None } }
+        19 => { return if n > 0 { .Open { how: .Below } } else { .None } }
+        bled.vim.K_DOWN | 14 | 10 | 9 => { if n > 0 { f.at = (f.at + 1) % n }; f.follow(); return .None }
+        bled.vim.K_UP | 16 | 11 => { if n > 0 { f.at = (f.at + n - 1) % n }; f.follow(); return .None }
+        bled.vim.K_PAGE_DOWN | 4 => { f.at = std.num.min(f.at + f.room, std.num.max(n, 1) - 1); f.follow(); return .None }
+        bled.vim.K_PAGE_UP => { f.at = if f.at > f.room { f.at - f.room } else { 0 }; f.follow(); return .None }
+        _ => ()
+    }
+    let len = f.text.len()
+    let to = len
+    if k == bled.vim.BACK || k == bled.vim.DEL {
+        if len == 0 { return .Close }
+        to -= 1
+        while to > 0 && (f.text.byte(to) & 0xc0) == 0x80 { to -= 1 }
+    } else if k == 21 { to = 0 }
+    else if k == 23 {
+        while to > 0 && f.text.byte(to - 1) == ' ' { to -= 1 }
+        while to > 0 && f.text.byte(to - 1) != ' ' { to -= 1 }
+    } else {
+        if k < 32 || k > 0x10ffff { return .None }
+        f.text.push_scalar(k)
+        return .Asked
+    }
+    if to == len { return .None }
+    f.text = f.text[0..to].clone()
+    .Asked
+}
+
+/// Keeps the chosen one in view.
+priv fn Finder.follow(mut f: Finder) {
+    if f.at < f.first { f.first = f.at }
+    if f.at >= f.first + f.room { f.first = f.at + 1 - f.room }
+}
+
+pub fn Finder.wheel(mut f: Finder, lines: i64) {
+    let n = f.count()
+    let last = if n > f.room { n - f.room } else { 0 }
+    let to = std.num.max(f.first.to_i64() + lines, 0).to_u64()
+    f.first = std.num.min(to, last)
+}
+
+/// More lines from a search. False if they answer an old question.
+pub fn Finder.take_hits(mut f: Finder, turn: u64, move hits: Vec<bled.scout.Hit>, done: bool) -> bool {
+    if turn != f.turn || !f.on || f.kind != .Grep { return false }
+    if f.stale { f.hits.clear(); f.at = 0; f.first = 0; f.stale = false }
+    for h in move hits { f.hits.push(move h) }
+    if done { f.busy = false }
+    true
+}
+
+/// Writes down what the list looks like.
+pub fn Finder.prepare(mut f: Finder, room: u64) {
+    f.room = std.num.max(room, 1)
+    f.follow_in_view()
+    f.rows.clear()
+    for i in f.first..std.num.min(f.first + f.room, f.count()) {
+        if f.kind == .Grep {
+            let h = f.hits[i]
+            let lit: Vec<u64> = []
+            for k in h.text_col..std.num.min(h.text_col + h.len, h.text.len()) { lit.push(k) }
+            f.rows.push(Row { left: "${h.path}:${h.line + 1}", right: h.text.clone(), lit: move lit, lit_right: true })
+            continue
+        }
+        let name = f.names[f.best[i]].clone()
+        let lit: Vec<u64> = []
+        if !f.text.is_empty() { if f.m.match_indices(f.text, name) is .Some(x) { lit = x.positions.clone() } }
+        f.rows.push(Row { left: move name, right: "", lit: move lit, lit_right: false })
+    }
+}
+
+/// After the window got smaller. The wheel can leave the chosen one out of view, and that's fine.
+priv fn Finder.follow_in_view(mut f: Finder) {
+    let n = f.count()
+    if f.first >= n { f.first = if n > f.room { n - f.room } else { 0 } }
+    if f.at >= n { f.at = if n > 0 { n - 1 } else { 0 } }
+}

@@ -1,0 +1,222 @@
+/// The finder, project search, the tree, and files that change behind our back.
+namespace bled.project_tests
+
+priv struct Desk { a: bled.app.App, k: bled.keeper.Keepers, s: bled.scout.Scout }
+
+priv fn put(path: str, text: str) needs { std.sys.Fs, std.test.Asserts } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch { _ => { assert false } }
+}
+
+priv fn folder(path: str) needs { std.sys.Fs, std.test.Asserts } { std.sys.Fs.make_dir_all(path) catch { _ => { assert false } } }
+
+/// A small project: two folders, a file git ignores, and one that isn't text.
+priv fn project(p: str) -> Desk needs { std.sys.Fs, std.test.Asserts } {
+    folder("$p/.git")
+    folder("$p/src/deep")
+    folder("$p/docs")
+    put("$p/.gitignore", "*.log\n")
+    put("$p/main.rs", "fn main() {\n    let heart = 1;\n}\n")
+    put("$p/src/heart.rs", "// one\nfn beat() { heart(); heart(); }\n")
+    put("$p/src/deep/vein.rs", "fn vein() {}\n")
+    put("$p/docs/Heart.md", "# Heart\n\nA heart beats.\n")
+    put("$p/noise.log", "heart\n")
+    put("$p/blob.bin", "heart\u{0}heart\n")
+    let a = bled.app.App.new(.None, 1)
+    a.w = 900.0
+    a.h = 626.0
+    a.set_root(p)
+    a.arrange()
+    Desk { a: move a, k: bled.keeper.Keepers.new(1), s: bled.scout.Scout.new() }
+}
+
+priv fn keys(mut d: Desk, s: str) needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks } {
+    for c in std.text.chars(s) { let x: u32 = c; d.a.key(x); if !d.a.quit { d.a.prepare() } }
+    for _i in 0..3u64 { for o in move d.a.orders() { if d.k.run(move o) is .Some(r) { d.a.done(move r) } } }
+    bled.bench.serve(mut d.a, mut d.s)
+    d.a.prepare()
+}
+
+priv fn list(d: Desk) -> str {
+    let out = ""
+    for r in d.a.finder.rows { if out != "" { out.push(" ") }; out.push(r.left) }
+    out
+}
+
+priv fn text(d: Desk) -> str {
+    let i = d.a.doc()
+    let out = ""
+    d.a.docs[i].vim.buf.rope.to_text(0, d.a.docs[i].vim.buf.rope.len(), mut out)
+    out
+}
+
+/// A second goes by, and the scout looks at the open files.
+priv fn second(mut d: Desk) needs { std.sys.Fs, std.tasks.Tasks } {
+    d.a.now += 1_500_000_000
+    d.a.look_around()
+    bled.bench.serve(mut d.a, mut d.s)
+    d.a.prepare()
+}
+
+test "the finder lists what git doesn't ignore, and opens the best match" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let d = project(dir.path())
+        keys(mut d, " f")
+        assert d.a.finder.on && d.a.finder.count() == 6 && !d.a.finder.busy
+        assert !list(d).contains("noise") && !list(d).contains(".git/")
+        keys(mut d, "vein")
+        assert list(d) == "src/deep/vein.rs"
+        assert d.a.finder.rows[0].lit.len() == 4
+        // Letters typed in the box must not reach the text.
+        keys(mut d, "\r")
+        assert !d.a.finder.on && d.a.docs[d.a.doc()].file == "src/deep/vein.rs" && text(d) == "fn vein() {}"
+        // Nothing fits: Enter does nothing, Backspace brings the list back, Escape closes.
+        keys(mut d, "  zzzz\r")
+        assert d.a.finder.on && d.a.finder.count() == 0
+        keys(mut d, "\u{15}")
+        assert d.a.finder.count() == 6
+        keys(mut d, "\u{1b}")
+        assert !d.a.finder.on && text(d) == "fn vein() {}"
+        // Ctrl-V opens it beside this one.
+        keys(mut d, " fmain\u{16}")
+        assert d.a.panes.len() == 2 && d.a.docs[d.a.doc()].file == "main.rs"
+        keys(mut d, " b")
+        assert list(d) == "src/deep/vein.rs main.rs"
+        keys(mut d, "\r")
+        assert d.a.docs[d.a.doc()].file == "src/deep/vein.rs"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "project search finds every line once and goes to the match" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let d = project(dir.path())
+        keys(mut d, " /")
+        assert d.a.finder.on && d.a.finder.count() == 0
+        keys(mut d, "heart")
+        let places: Vec<str> = []
+        for r in d.a.finder.rows { places.push(r.left.clone()) }
+        places.sort()
+        assert places == ["docs/Heart.md:1", "docs/Heart.md:3", "main.rs:2", "src/heart.rs:2"]
+        assert !d.a.finder.busy
+        // One capital makes it exact, like `/` does.
+        keys(mut d, "\u{15}Heart")
+        assert list(d) == "docs/Heart.md:1"
+        keys(mut d, "\u{15}heart\\(")
+        assert list(d) == "src/heart.rs:2"
+        keys(mut d, "\r")
+        let i = d.a.doc()
+        assert d.a.docs[i].file == "src/heart.rs"
+        assert d.a.docs[i].vim.sels[0].head == 19
+        // `n` goes on with the same search.
+        keys(mut d, "n")
+        assert d.a.docs[i].vim.sels[0].head == 28
+        // The word under the cursor, and the command.
+        keys(mut d, " *")
+        assert d.a.finder.on && d.a.finder.kind == .Grep && d.a.finder.count() == 4
+        keys(mut d, "\u{1b}:grep vein\r")
+        assert list(d) == "src/deep/vein.rs:1"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "answers to an old question are dropped" {
+    let f = bled.finder.Finder.new()
+    f.open(.Grep, "x")
+    f.turn = 5
+    let hit = bled.scout.Hit { path: "a", line: 0, col: 0, len: 1, text: "x", text_col: 0 }
+    assert !f.take_hits(4, [hit.clone()], true)
+    assert f.hits.len() == 0
+    assert f.take_hits(5, [move hit], true)
+    assert f.hits.len() == 1
+}
+
+test "a long line is cut around the match, between letters" {
+    let long = ""
+    for _i in 0..1000u64 { long.push("é") }
+    let text = "$long needle $long"
+    let out: Vec<bled.scout.Hit> = []
+    let .Some(m) = bled.vim.compile("needle") else { assert false; return }
+    bled.scout.in_text("a", std.bytes.of_str(text).view_of(), m, mut out)
+    assert out.len() == 1
+    let h = out[0]
+    assert h.col == 2001 && h.len == 6
+    assert h.text[h.text_col..h.text_col + 6] == "needle"
+    assert !h.text.contains("\u{fffd}")
+}
+
+test "the tree opens folders, files and itself" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let d = project(dir.path())
+        keys(mut d, " e")
+        assert d.a.tree.on && d.a.tree.has_keys
+        let names: Vec<str> = []
+        for n in d.a.tree.list { names.push(n.name.clone()) }
+        assert names == ["docs", "src", ".gitignore", "blob.bin", "main.rs", "noise.log"]
+        // Into src, into deep, and open the file in there.
+        keys(mut d, "jljljl")
+        assert d.a.docs[d.a.doc()].file == "src/deep/vein.rs"
+        assert d.a.tree.on && !d.a.tree.has_keys
+        assert d.a.panes[0].x > 200.0
+        // Back into the tree, and right goes to the text again.
+        keys(mut d, "\u{17}h")
+        assert d.a.tree.has_keys
+        keys(mut d, "\u{17}l")
+        assert !d.a.tree.has_keys && d.a.at == 0
+        // Closing src hides everything inside.
+        keys(mut d, "\u{17}hggjh")
+        assert d.a.tree.list.len() == 6
+        // Opening it by hand finds the file that's being edited.
+        keys(mut d, "\u{1b} e e")
+        assert d.a.tree.on && d.a.tree.list[d.a.tree.at].name == "vein.rs"
+        // With the mouse: the first line is docs.
+        assert !d.a.press(30.0, 5.0)
+        assert d.a.tree.list[1].name == "Heart.md" && d.a.tree.has_keys
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "a file that something else changes is loaded again, but never over your own changes" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = dir.path()
+        let d = project(p)
+        assert d.a.open("$p/main.rs")
+        keys(mut d, "jjA // end\u{1b}")
+        keys(mut d, ":w\r")
+        second(mut d)
+        // Our own save isn't news.
+        assert !d.a.note.contains("changed") && text(d) == "fn main() {\n    let heart = 1;\n} // end"
+        put("$p/main.rs", "// new\nfn main() {\n    let heart = 2;\n} // end\n")
+        second(mut d)
+        assert text(d) == "// new\nfn main() {\n    let heart = 2;\n} // end"
+        assert d.a.note.contains("loaded it again")
+        let i = d.a.doc()
+        assert !d.a.docs[i].vim.buf.is_dirty()
+        // The cursor is still on its line, and undo brings the old text back.
+        assert d.a.docs[i].vim.buf.rope.line_of(d.a.docs[i].vim.sels[0].head) == 3
+        keys(mut d, "u")
+        assert text(d) == "fn main() {\n    let heart = 1;\n} // end" && d.a.docs[i].vim.buf.is_dirty()
+        // Now there are changes of our own, so it only says so, and only once.
+        put("$p/main.rs", "other\n")
+        second(mut d)
+        assert d.a.note.contains("Something else changed") && text(d) != "other"
+        keys(mut d, "l")
+        second(mut d)
+        assert d.a.note == ""
+        keys(mut d, ":w\r")
+        assert (std.sys.Fs.read_text("$p/main.rs") catch { _ => "" }) == "other\n"
+        keys(mut d, ":e!\r")
+        assert text(d) == "other" && !d.a.docs[i].vim.buf.is_dirty()
+        // Gone, and back.
+        std.sys.Fs.remove("$p/main.rs") catch { _ => { assert false } }
+        second(mut d)
+        assert d.a.note.contains("deleted") && text(d) == "other"
+        put("$p/main.rs", "back\n")
+        second(mut d)
+        assert text(d) == "back"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

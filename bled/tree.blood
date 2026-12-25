@@ -1,0 +1,160 @@
+/// The folder on the left.
+namespace bled.tree
+
+pub struct Node { path: str, name: str, depth: u64, is_dir: bool, is_open: bool }
+
+pub struct Tree {
+    on: bool = false
+    /// It has the keys.
+    has_keys: bool = false
+    root: str = ""
+    /// What's in view, folders that are open included, from top to bottom.
+    list: Vec<Node>
+    at: u64 = 0
+    first: u64 = 0
+    room: u64 = 10
+}
+
+@derive(Copy, Eq)
+pub enum Pick { None, Leave, Close, Open { how: bled.finder.How } }
+
+pub const COLS: u64 = 32
+
+pub fn Tree.new() -> Tree { Tree { list: [] } }
+
+/// What's in a folder: folders first, and then by name whatever the case.
+priv fn children(dir: str, depth: u64) -> Vec<Node> needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { _ => [] }
+    let out: Vec<Node> = []
+    for e in all {
+        if e.name == ".git" { continue }
+        let path = if dir == "/" { "/${e.name}" } else { "$dir/${e.name}" }
+        let is_dir = e.kind == .Dir
+        if e.kind == .Symlink { is_dir = (std.sys.Fs.stat(path) catch { _ => { continue } }).kind == .Dir }
+        out.push(Node { path: move path, name: e.name.clone(), depth, is_dir, is_open: false })
+    }
+    out.sort_by({ x, y => order(x, y) })
+    out
+}
+
+priv fn order(x: Node, y: Node) -> std.Ordering {
+    if x.is_dir != y.is_dir { return if x.is_dir { .Less } else { .Greater } }
+    let (a, b) = (std.text.ascii_lower_str(x.name), std.text.ascii_lower_str(y.name))
+    if a == b { x.name.cmp(y.name) } else { a.cmp(b) }
+}
+
+/// Reads everything again that's open, and stays on the same line if it's still there.
+pub fn Tree.refresh(mut t: Tree) needs { std.sys.Fs } {
+    let open: Vec<str> = []
+    for n in t.list { if n.is_dir && n.is_open { open.push(n.path.clone()) } }
+    let here = if t.at < t.list.len() { t.list[t.at].path.clone() } else { "" }
+    t.list = children(t.root, 0)
+    let i: u64 = 0
+    while i < t.list.len() {
+        if t.list[i].is_dir { for p in open { if p == t.list[i].path { t.unfold(i); break } } }
+        i += 1
+    }
+    t.go_to(here)
+}
+
+pub fn Tree.set_root(mut t: Tree, root: str) needs { std.sys.Fs } {
+    t.root = root.clone()
+    t.list.clear()
+    t.at = 0
+    t.first = 0
+    t.refresh()
+}
+
+priv fn Tree.go_to(mut t: Tree, path: str) {
+    for i in 0..t.list.len() { if t.list[i].path == path { t.at = i } }
+    t.at = std.num.min(t.at, std.num.max(t.list.len(), 1) - 1)
+}
+
+priv fn Tree.unfold(mut t: Tree, i: u64) needs { std.sys.Fs } {
+    if t.list[i].is_open { return }
+    t.list[i].is_open = true
+    let inside = children(t.list[i].path, t.list[i].depth + 1)
+    let rest: Vec<Node> = []
+    while t.list.len() > i + 1 { rest.push(t.list.pop() catch { _ => { break } }) }
+    for n in move inside { t.list.push(move n) }
+    while rest.len() > 0 { t.list.push(rest.pop() catch { _ => { break } }) }
+}
+
+priv fn Tree.fold(mut t: Tree, i: u64) {
+    let depth = t.list[i].depth
+    t.list[i].is_open = false
+    let kept: Vec<Node> = []
+    let k: u64 = 0
+    let inside = false
+    for n in move std.mem.take(mut t.list) {
+        if k > i && n.depth <= depth { inside = false } else if k == i + 1 { inside = true }
+        if !inside { kept.push(move n) }
+        k += 1
+    }
+    t.list = move kept
+}
+
+/// Opens the folders on the way to a file and goes to it.
+pub fn Tree.reveal(mut t: Tree, path: str) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < t.list.len() {
+        if t.list[i].path == path { t.at = i; return }
+        if t.list[i].is_dir && path.starts_with("${t.list[i].path}/") { t.unfold(i) }
+        i += 1
+    }
+}
+
+pub fn Tree.key(mut t: Tree, k: u32) -> Pick needs { std.sys.Fs } {
+    let n = t.list.len()
+    if k == bled.vim.ESC || k == 'q' { return .Leave }
+    if n == 0 { return .None }
+    t.at = std.num.min(t.at, n - 1)
+    match k {
+        'j' | bled.vim.K_DOWN | 14 => { t.at = std.num.min(t.at + 1, n - 1) }
+        'k' | bled.vim.K_UP | 16 => { if t.at > 0 { t.at -= 1 } }
+        'g' | bled.vim.K_HOME => { t.at = 0 }, 'G' | bled.vim.K_END => { t.at = n - 1 }
+        4 | bled.vim.K_PAGE_DOWN => { t.at = std.num.min(t.at + t.room / 2, n - 1) }
+        21 | bled.vim.K_PAGE_UP => { t.at = if t.at > t.room / 2 { t.at - t.room / 2 } else { 0 } }
+        'R' => t.refresh()
+        'l' | bled.vim.K_RIGHT => { if t.list[t.at].is_dir { t.unfold(t.at) } else { return .Open { how: .Here } } }
+        'h' | bled.vim.K_LEFT => {
+            if t.list[t.at].is_dir && t.list[t.at].is_open { t.fold(t.at) }
+            else { let d = t.list[t.at].depth; while t.at > 0 && t.list[t.at].depth >= d && d > 0 { t.at -= 1 } }
+        }
+        bled.vim.ENTER | 'o' => t.toggle(t.at)
+        _ => ()
+    }
+    if (k == bled.vim.ENTER || k == 'o') && !t.list[t.at].is_dir { return .Open { how: .Here } }
+    if (k == 22 || k == 's') && !t.list[t.at].is_dir { return .Open { how: if k == 22 { .Right } else { .Below } } }
+    .None
+}
+
+/// Opens a closed folder, or closes an open one.
+pub fn Tree.toggle(mut t: Tree, i: u64) needs { std.sys.Fs } {
+    if !t.list[i].is_dir { return }
+    if t.list[i].is_open { t.fold(i) } else { t.unfold(i) }
+}
+
+pub fn Tree.prepare(mut t: Tree, room: u64) {
+    t.room = std.num.max(room, 1)
+    if t.has_keys {
+        if t.at < t.first { t.first = t.at }
+        if t.at >= t.first + t.room { t.first = t.at + 1 - t.room }
+    }
+    if t.first + t.room > t.list.len() { t.first = if t.list.len() > t.room { t.list.len() - t.room } else { 0 } }
+}
+
+pub fn Tree.wheel(mut t: Tree, lines: i64) { t.first = std.num.max(t.first.to_i64() + lines, 0).to_u64() }
+
+/// Where the project starts: the folder with `.git` around a file, or else the one it's in.
+pub fn root_of(path: str) -> str needs { std.sys.Fs } {
+    let dir = std.path.parent(path) catch { _ => { return "/" } }
+    let up = dir.clone()
+    loop {
+        if std.sys.Fs.exists("$up/.git") catch { _ => false } { return up }
+        let next = std.path.parent(up) catch { _ => { break } }
+        if next == up || next.is_empty() { break }
+        up = move next
+    }
+    dir
+}

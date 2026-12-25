@@ -74,6 +74,11 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
             let code = if ev.kind == 7 { ev.a } else { ev.b }
             // The terminal's keys for copy and paste, since Ctrl-C and Ctrl-V mean something else.
             if ev.kind == 7 && (ev.mods & 3) == 3 && (code == 'c' || code == 'v') {
+                if a.finder.on {
+                    // Only the first line, since that's all the box has.
+                    if code == 'v' { if win.sh.clipboard_read() is .Some(t) { for c in std.text.chars(t) { let k: u32 = c; if k == '\n' { break }; a.key(k) } } }
+                    return true
+                }
                 if code == 'c' { if !a.docs[a.doc()].vim.is_visual() { return false }; presses(mut win, mut a, "\"+y") }
                 else { presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" }) }
                 return true
@@ -95,6 +100,7 @@ priv fn presses(mut win: Win, mut a: bled.app.App, keys: str) needs { ui.WindowH
 
 /// One key for Vim, with the clipboard filled before and passed on after, if the key uses it.
 priv fn press(mut win: Win, mut a: bled.app.App, k: u32) needs { ui.WindowHost, std.sys.Fs } {
+    if a.finder.on || a.tree.has_keys { a.key(k); return }
     let d = a.doc()
     if a.docs[d].vim.wants_clip(k) { if win.sh.clipboard_read() is .Some(t) { a.docs[d].vim.set_clip(t) } }
     a.key(k)
@@ -127,7 +133,7 @@ pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
 /// How long changes may wait before they go to the journal. This is what a crash can cost you.
 priv const HOLD_NS: u64 = 200_000_000
 
-priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let evs: [ui.engine.HostEvent; 64] = [none; 64]
     let dirty = true
@@ -139,7 +145,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
     while !a.quit && win.sh.is_open() {
         // A save answers through a channel, and that can't wake us up. So while one is on its way we
         // look often, and otherwise we sleep until there's something to do.
-        let wait: u64 = if dirty { 0 } else if a.saving() > 0 { 4 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
+        let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
         // Test scripts type like a person in a hurry, through the same queue as the real keys.
         if next < typed.len() {
             let k = typed[next].to_i32()
@@ -161,6 +167,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
             }
         }
         if a.tick(a.now) { dirty = true }
+        while news.try_recv() is .Ok(n) { if a.hear(move n) { dirty = true } }
         while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
         if dirty && !a.quit {
             let shown = frame(mut win, mut a, false)
@@ -175,6 +182,9 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if !a.has_unsent() { held_since = 0 } else if held_since == 0 { held_since = now }
         else if now - held_since >= HOLD_NS { a.flush(); held_since = 0 }
         send(mut a, jobs)
+        // With the window hidden, nobody sees whether a file is up to date.
+        if a.focused { a.look_around() }
+        for q in move std.mem.take(mut a.asks) { let _ = asks.send(move q) }
     }
     if !a.quit { a.flush() }
     send(mut a, jobs)
@@ -217,7 +227,10 @@ pub fn main() -> u8 {
         let a = bled.app.App.new(if bench || shot { .None } else { bled.journal.folder() }, pid.to_u32())
         let mode: ui.SurfaceMode = if offscreen || shot { .Headless {} } else { .Standard {} }
         let name = if args.len() > at { args[at].clone() } else { "" }
-        a.docs[0].file = name.clone()
+        if name != "" && !bled.app.is_folder(name) {
+            a.docs[0].file = name.clone()
+            a.set_root(bled.tree.root_of(std.sys.Fs.resolve(name) catch { _ => name.clone() }))
+        } else if name == "" { a.set_root(std.sys.Fs.resolve(".") catch { _ => "/" }) }
         // Reading 100 MB takes longer than opening a window, so a big file does both at once. A small
         // one is quicker first, and then a mistake in its name doesn't make a window flash by.
         let win = if bled.disk.is_big(name) {
@@ -243,15 +256,22 @@ pub fn main() -> u8 {
         else {
             let jobs: std.sync.Channel<bled.keeper.Order> = std.sync.Channel.unbounded()
             let done: std.sync.Channel<bled.keeper.Answer> = std.sync.Channel.unbounded()
+            let asks: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()
+            let news: std.sync.Channel<bled.scout.News> = std.sync.Channel.unbounded()
             scope {
                 let keeper = fork { bled.keeper.work(jobs, done, pid.to_u32()) }
-                run(mut win, mut a, jobs, done, if drive { args[1].clone() } else { "" })
+                let scout = fork { bled.scout.work(asks, news) }
+                run(mut win, mut a, jobs, done, asks, news, if drive { args[1].clone() } else { "" })
                 // Closing lets the keeper finish what's still in line, and then it stops.
                 std.sync.Channel.close(jobs)
                 std.tasks.Task.join_ok(move keeper)
+                std.sync.Channel.close(asks)
+                std.tasks.Task.join_ok(move scout)
             }
             std.sync.Channel.release(move jobs)
             std.sync.Channel.release(move done)
+            std.sync.Channel.release(move asks)
+            std.sync.Channel.release(move news)
         }
         win.sh.close()
         0

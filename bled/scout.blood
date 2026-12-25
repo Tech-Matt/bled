@@ -1,0 +1,172 @@
+/// The second background task. It goes through the project: which files there are, what's in them,
+/// and whether something else has changed the ones that are open. None of it can hold up a key.
+namespace bled.scout
+
+pub enum Job {
+    /// Every file under `root`, except what git ignores.
+    Files { root: str, turn: u64 }
+    /// Lines that match `text` in those files.
+    Grep { text: str, turn: u64 }
+    /// How open files look on disk right now.
+    Look { paths: Vec<Open> }
+}
+
+pub struct Open { id: u64, path: str }
+@derive(Copy)
+pub struct Seen { id: u64, stamp: bled.disk.Stamp }
+
+pub struct Hit {
+    /// Which file of the last `Files`, and its name again, because that list can be a new one by now.
+    path: str
+    line: u64
+    /// Where the match is, in bytes from the start of the line, and how long it is.
+    col: u64
+    len: u64
+    /// The line without its indentation, cut off if it's long, and where the match is in there.
+    text: str
+    text_col: u64
+}
+
+pub enum News {
+    /// `turn` says which question this answers. By now there may be a newer one.
+    Files { turn: u64, files: Vec<str> }
+    Hits { turn: u64, hits: Vec<Hit>, done: bool }
+    Looked { seen: Vec<Seen> }
+}
+
+/// Nobody scrolls through more than this.
+pub const MOST_HITS: u64 = 2000
+priv const MOST_FILES: u64 = 300_000
+priv const PER_FILE: u64 = 200
+/// Bigger than this and it's data, not code.
+priv const BIG: u64 = 20_000_000
+priv const SHOWN: u64 = 200
+
+pub struct Scout { root: str, files: Vec<str> }
+
+pub fn Scout.new() -> Scout { Scout { root: "", files: [] } }
+
+/// Runs until the channel closes.
+pub fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let s = Scout.new()
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => { break } }
+        s.run(move job, jobs, news)
+    }
+}
+
+pub fn Scout.run(mut s: Scout, move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.tasks.Tasks } {
+    match move job {
+        .Files { root, turn } => {
+            s.files = files_under(root, jobs)
+            s.root = move root
+            let _ = news.send(.Files { turn, files: s.files.clone() })
+        }
+        .Grep { text, turn } => s.grep(text, turn, jobs, news)
+        .Look { paths } => {
+            let seen: Vec<Seen> = []
+            for p in paths { seen.push(Seen { id: p.id, stamp: bled.disk.stamp_of(p.path) }) }
+            let _ = news.send(.Looked { seen: move seen })
+        }
+    }
+}
+
+/// The paths of all files, as seen from `root`. Someone's whole home folder can take a while, so it
+/// stops when Bled is closing.
+pub fn files_under(root: str, jobs: std.sync.Channel<Job>) -> Vec<str> needs { std.sys.Fs } {
+    let o = walk.Options.new([root.clone()])
+    // `.github` and `.gitignore` are files people edit too. `.git` itself stays out.
+    o.hidden = true
+    let w = walk.Walk.new(o)
+    let out: Vec<str> = []
+    while w.next() is .Some(e) {
+        if e.kind == .Dir || e.kind == .Other { continue }
+        if out.len() >= MOST_FILES || (out.len() % 256 == 0 && std.sync.Channel.is_closed(jobs)) { break }
+        out.push(e.rel.clone())
+    }
+    out
+}
+
+priv fn Scout.grep(s: Scout, text: str, turn: u64, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let total: u64 = 0
+    let n = s.files.len()
+    if bled.vim.compile(text) is .None { let _ = news.send(.Hits { turn, hits: [], done: true }); return }
+    let i: u64 = 0
+    // The first ones should be there at once, so it starts with a small helping.
+    let step: u64 = 64
+    while i < n && total < MOST_HITS {
+        // Another key was typed, so nobody is waiting for this any more.
+        if jobs.len() > 0 || std.sync.Channel.is_closed(jobs) { return }
+        let to = std.num.min(i + step, n)
+        let part = s.files.view_of()[i..to]
+        let root = s.root
+        // Each core compiles the pattern once per helping. The matcher has a cache inside, so they
+        // can't share one.
+        let found = std.tasks.par_map_dynamic(halves(part).view_of(), 1, { files => in_files(root, files, text) })
+        let hits: Vec<Hit> = []
+        for some in move found { for h in move some { if total + hits.len() < MOST_HITS { hits.push(move h) } } }
+        total += hits.len()
+        i = to
+        step = std.num.min(step * 4, 4096)
+        if hits.len() > 0 { let _ = news.send(.Hits { turn, hits: move hits, done: false }) }
+    }
+    let _ = news.send(.Hits { turn, hits: [], done: true })
+}
+
+/// Cuts a list into pieces of 16, so a core that gets the big files doesn't keep the others waiting.
+priv fn halves(files: [str]) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let i: u64 = 0
+    while i < files.len { let to = std.num.min(i + 16, files.len); out.push(files[i..to].to_vec()); i = to }
+    out
+}
+
+priv fn in_files(root: str, files: Vec<str>, text: str) -> Vec<Hit> needs { std.sys.Fs } {
+    let out: Vec<Hit> = []
+    let .Some(m) = bled.vim.compile(text) else { return out }
+    let bytes = std.bytes.Bytes.new()
+    for f in files {
+        let path = "$root/$f"
+        let s = std.sys.Fs.stat(path) catch { _ => { continue } }
+        if s.len > BIG || s.kind != .File { continue }
+        bytes.clear()
+        std.sys.Fs.read_into(path, mut bytes) catch { _ => { continue } }
+        in_text(f, bytes.view_of(), m, mut out)
+    }
+    out
+}
+
+/// The matches in one file, at most one for each line.
+pub fn in_text(name: str, b: [u8], m: regex.Matcher, mut out: Vec<Hit>) {
+    // A zero near the start means it isn't text.
+    let head = std.num.min(b.len, 8000)
+    if std.bytes.find_byte(b, 0, head, 0) < head { return }
+    let at: u64 = 0
+    let line: u64 = 0
+    let start: u64 = 0
+    let here: u64 = 0
+    while at < b.len && here < PER_FILE {
+        let .Some(s) = m.find_bytes_at(b, at) else { break }
+        if s.hi == s.lo { at = s.hi + 1; continue }
+        loop {
+            let nl = std.bytes.find_byte(b, start, b.len, '\n')
+            if nl >= s.lo { break }
+            start = nl + 1
+            line += 1
+        }
+        let end = std.num.min(std.bytes.find_byte(b, start, b.len, '\n'), b.len)
+        let from = start
+        while from < s.lo && (b[from] == ' ' || b[from] == '\t') { from += 1 }
+        // In an enormous line, show what's around the match.
+        if s.lo - from > SHOWN / 2 { from = s.lo - SHOWN / 4 }
+        let to = std.num.min(end, from + SHOWN)
+        while from < s.lo && (b[from] & 0xc0) == 0x80 { from += 1 }
+        while to > from && to < end && (b[to] & 0xc0) == 0x80 { to -= 1 }
+        out.push(Hit {
+            path: name.clone(), line, col: s.lo - start, len: std.num.min(s.hi, end) - s.lo
+            text: std.text.from_utf8_lossy(b[from..to]), text_col: s.lo - from
+        })
+        here += 1
+        at = end + 1
+    }
+}

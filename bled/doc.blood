@@ -25,6 +25,8 @@ pub struct Doc {
     leaving: bool = false
     /// What the file looked like when we last said that something else had changed it.
     told: bled.disk.Stamp = bled.disk.Stamp {}
+    /// The file was empty the last time we looked, though it wasn't before.
+    hollow: bool = false
     note: str = ""
     /// Where a pane had scrolled to when it last showed this, and the colours it had worked out.
     /// Without those, coming back to the end of a big file means colouring everything above it again.
@@ -196,5 +198,6 @@ pub fn Doc.reload(mut d: Doc) -> bool needs { std.sys.Fs } {
     d.ends = f.ends
     d.stamp = f.stamp
     d.told = f.stamp
+    d.hollow = false
     true
 }

@@ -85,16 +85,28 @@ priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
 }
 
 /// Presses some keys and saves a picture of our own window, at whatever size and scale the compositor gave it.
-pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     for _i in 0..20u64 { drain(mut win, mut a, 10); let _ = bled.frame(mut win, mut a, false) }
     a.now = std.sys.Clock.now()
     keys(mut a, press)
+    let s = bled.scout.Scout.new()
+    serve(mut a, mut s)
     // As if somebody stopped to think, so the hints are in the picture.
     let _ = a.tick(a.now + bled.app.THINKING)
     for _i in 0..3u64 { let _ = bled.frame(mut win, mut a, false); drain(mut win, mut a, 10) }
     let size = win.sh.pixel_size()
     std.sys.Stdio.eprintln("window ${a.w} x ${a.h} pt, ${size.w} x ${size.h} px, cell ${a.cell_w}")
     if !win.sh.screenshot(out) { std.sys.Stdio.eprintln("no screenshot") }
+}
+
+/// Answers everything the app asked the scout, right here instead of in the background.
+pub fn serve(mut a: bled.app.App, mut s: bled.scout.Scout) needs { std.sys.Fs, std.tasks.Tasks } {
+    let jobs: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<bled.scout.News> = std.sync.Channel.unbounded()
+    for q in move std.mem.take(mut a.asks) { s.run(move q, jobs, news) }
+    while news.try_recv() is .Ok(n) { let _ = a.hear(move n) }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move news)
 }
 
 /// Times the rope on a 100 MB text, with no window.
