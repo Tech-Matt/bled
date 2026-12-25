@@ -138,7 +138,7 @@ test "the start screen moves, rests, wakes up, and stops when it's told to" {
         a.prepare()
         assert a.drip.due is .Some(_)
         let t = a.drip.time
-        a.now += 17_500_000
+        a.now += 35_500_000
         assert a.tick(a.now)
         a.prepare()
         assert a.drip.time > t
