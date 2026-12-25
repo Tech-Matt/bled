@@ -19,6 +19,9 @@ pub struct PaintText {
     pub shift_x: f32 = 0.0
     pub shift_y: f32 = 0.0
     pub fade_y: f32 = 0.0
+    /// `color` as sRGB bytes, for callers who already have them. Working them back out of the
+    /// linear colour takes three `pow` calls per run, and a screen of code has hundreds of runs.
+    pub rgb: Option<[u8; 3]> = .None
 }
 
 priv fn pin_code(p: ui.Pin) -> u8 {
@@ -202,11 +205,13 @@ pub fn View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText) 
         let flags: u8 = pin_code(mark.pin_x)
             | (pin_code(mark.pin_y) << 2u8)
             | (if mark.trim_cap { 16u8 } else { 0u8 })
-        let rgb: [u8; 3] = [
-            ui.linear_to_srgb_u8(mark.color.r),
-            ui.linear_to_srgb_u8(mark.color.g),
-            ui.linear_to_srgb_u8(mark.color.b),
-        ]
+        let rgb: [u8; 3] = if mark.rgb is .Some(known) { known } else {
+            [
+                ui.linear_to_srgb_u8(mark.color.r),
+                ui.linear_to_srgb_u8(mark.color.g),
+                ui.linear_to_srgb_u8(mark.color.b),
+            ]
+        }
         std.buf.push_str(mut v.decl.bytes.items, text)
         v.decl.paint_texts.push(ui.engine.PaintTextAt {
             run_style: mark.font.run_style()

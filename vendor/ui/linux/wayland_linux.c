@@ -1234,6 +1234,7 @@ static void frame_done(void *d, struct wl_callback *cb, uint32_t t) {
     LinuxShell *s = d;
     wl_callback_destroy(cb);
     if (s->frame_cb == cb) s->frame_cb = NULL;
+    ui_gpu_acquire_ahead(s->gpu);
     if (!s->frame_skipped) return;
     s->frame_skipped = false;
     // The host counts a skipped frame as shown; only a resize makes it paint again.

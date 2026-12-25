@@ -25,7 +25,7 @@ pub const BAR_H: f32 = 26.0
 
 pub fn App.new(file: str, text: str) -> App {
     let lines = text.split("\n")
-    if lines.len() > 1 && lines[lines.len() - 1].is_empty() { let _ = lines.pop() catch { _ => "" } }
+    if lines.len() > 1 && lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
     App { file: file.clone(), lines: move lines, syn: bled.syn.Highlighter.new(file), theme: bled.theme.Theme {} }
 }
 

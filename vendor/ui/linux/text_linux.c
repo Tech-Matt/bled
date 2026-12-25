@@ -416,15 +416,19 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t 
 static uint64_t hash_shape_key(uint32_t font_key, uint32_t fb_key, const uint8_t *s, uint32_t len) {
     uint64_t h = 0xcbf29ce484222325uLL;
     uint64_t hdr = ((uint64_t)font_key << 32) | (uint64_t)fb_key;
-    for (uint32_t b = 0; b < 8u; b++) {
-        h = (h ^ ((hdr >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
+    // Eight bytes a step. Every word on screen comes through here every frame, and a byte at a time
+    // was one multiply per letter. A collision only costs a miss: shape() compares the text itself.
+    h = (h ^ hdr) * 0x9e3779b97f4a7c15uLL;
+    h = (h ^ (h >> 32) ^ (uint64_t)len) * 0x9e3779b97f4a7c15uLL;
+    uint32_t i = 0;
+    for (; i + 8u <= len; i += 8u) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        h = (h ^ (h >> 32) ^ w) * 0x9e3779b97f4a7c15uLL;
     }
-    for (uint32_t b = 0; b < 4u; b++) {
-        h = (h ^ (((uint64_t)len >> (b * 8u)) & 0xFFuLL)) * 0x00000100000001b3uLL;
-    }
-    for (uint32_t i = 0; i < len; i++) {
-        h = (h ^ (uint64_t)s[i]) * 0x00000100000001b3uLL;
-    }
+    uint64_t rest = 0;
+    for (uint32_t k = 0; i < len; i++, k += 8u) rest |= (uint64_t)s[i] << k;
+    h = (h ^ (h >> 32) ^ rest) * 0x9e3779b97f4a7c15uLL;
     h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
     h = (h ^ (h >> 27)) * 0x94d049bb133111ebuLL;
     return h ^ (h >> 31);
@@ -679,6 +683,11 @@ uint32_t ui_text_shape_band(
 ) {
     if (!t || !runs || !text_bytes || !out || want_band > (int32_t)UI_MAX_DRAW_BAND) return 0;
     Emit em = { .out = out, .n = start, .cap = cap };
+    // Neighbouring runs nearly always share a font, so keep the last pair instead of searching the
+    // table twice per run. The keys are checked again because making one font can evict another.
+    SizedFont *last_f = NULL, *last_fb = NULL;
+    uint32_t last_f_key = 0u, last_fb_key = 0u;
+    uint32_t last_face = 0u, last_size = 0u;
     for (uint32_t i = 0; i < run_count; i++) {
         const TextRun *tr = &runs[i];
         if (((tr->align & UI_RUN_OVERLAY) != 0) != overlay) continue;
@@ -727,8 +736,21 @@ uint32_t ui_text_shape_band(
         if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
         // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
         if (!clips || !clip_count || *clip_count >= clip_cap) continue;
-        SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
-        SizedFont *f = get_font(t, tr->face, tr->size_milli);
+        SizedFont *fb, *f;
+        if (last_f && last_fb && tr->face == last_face && tr->size_milli == last_size &&
+            last_f->used && last_f->key == last_f_key && last_fb->used && last_fb->key == last_fb_key) {
+            f = last_f;
+            fb = last_fb;
+        } else {
+            fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
+            f = get_font(t, tr->face, tr->size_milli);
+            last_f = f;
+            last_fb = fb;
+            last_f_key = f ? f->key : 0u;
+            last_fb_key = fb ? fb->key : 0u;
+            last_face = tr->face;
+            last_size = tr->size_milli;
+        }
         if (!f) continue;
         uint32_t slot = (*clip_count)++;
         float clip_y = cy, clip_h = ch;

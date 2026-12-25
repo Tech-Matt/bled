@@ -10,7 +10,7 @@ priv fn put(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, hex: u3
     // Twice the room it needs: ui shortens text that doesn't fit, and a fallback glyph can be wide.
     let w = (s.len().to_f32() + 1.0) * a.cell_w * 2.0
     let font = ui.Font { face: a.face, size_pt: a.size_pt, explicit_face: true }
-    let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(x, y, w, a.line_h), color: bled.theme.ink(hex), font })
+    let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(x, y, w, a.line_h), color: bled.theme.ink(hex), font, rgb: .Some(bled.theme.bytes(hex)) })
 }
 
 priv fn digits(n: u64) -> u64 {
@@ -48,7 +48,7 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
                 std.text.push_u64(mut number, i + 1)
                 let nx = gutter - (number.len() + 1).to_f32() * a.cell_w
                 put(mut v, a, nx, y, number, if now { t.gutter_now } else { t.gutter })
-                row(mut v, a, a.lines[i], a.syn.row(i - a.first), left, y, cols)
+                row(mut v, a, a.lines[i], a.syn.row(i), left, y, cols)
                 if now {
                     rect(mut v, left + columns(a.lines[i], a.lines[i].len()).to_f32() * a.cell_w, y + 1.0, 2.0, a.line_h - 2.0, t.cursor)
                 }

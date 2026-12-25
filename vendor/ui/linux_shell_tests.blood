@@ -667,7 +667,7 @@ test "Linux fd watches wake Wayland and headless polls once, preserve overflow a
 #include <assert.h>
 #include <sys/socket.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
 
 static void *writer(void *arg) {
@@ -819,7 +819,7 @@ test "a Linux Wayland poll delivers a nearly full queue of posts before newer co
 #include <assert.h>
 #include <sys/socket.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
 
 static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -899,7 +899,7 @@ static int probe_poll(struct pollfd *fds, nfds_t n, int timeout) {
 #include "vendor/ui/linux/shell_linux.c"
 #include <sys/socket.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
 
 static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .mu = PTHREAD_MUTEX_INITIALIZER, .w_pt = 100, .h_pt = 100 };
@@ -1062,7 +1062,7 @@ test "a pending Linux repaint still arrives when every one-event poll brings fre
 #include <assert.h>
 #include <sys/socket.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
 
 static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .mu = PTHREAD_MUTEX_INITIALIZER, .w_pt = 100, .h_pt = 50 };
@@ -1236,7 +1236,7 @@ test "the last Linux resize delivered carries the newest size, whichever of the 
         let probe: str = r##"#include "vendor/ui/linux/shell_linux.c"
 #include <assert.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
 
 static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .mu = PTHREAD_MUTEX_INITIALIZER, .w_pt = 100, .h_pt = 50 };
@@ -1368,7 +1368,7 @@ static int probe_poll(struct pollfd *fds, nfds_t n, int timeout) {
 #include "vendor/ui/linux/shell_linux.c"
 #include <sys/socket.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
 
 static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -1491,7 +1491,7 @@ uint64_t ui_gpu_render_scene(
     renders++;
     return next_rc;
 }
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 void ui_gpu_set_icon_run_prefix(UiGpu *, uint32_t) {}
 UiText *ui_gpu_text(UiGpu *) { return NULL; }
 float ui_text_measure(UiText *, float, const uint8_t *, uint64_t, float, uint32_t, const uint8_t *, uint64_t) { return 0.0f; }
@@ -2343,7 +2343,7 @@ test "X11 and Wayland snapshot modifiers on pointer down, move, up and scroll" {
 #include <assert.h>
 
 // Drive the real event pump without a display. pump_x11 frees each event.
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 uint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }
 static xcb_generic_event_t *pending;
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
@@ -2454,7 +2454,7 @@ test "Wayland pointer enter and X11 wheel report logical position before scrolli
 #include <assert.h>
 #include <sys/socket.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static xcb_generic_event_t *pending;
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
@@ -3469,7 +3469,7 @@ static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .wake_fds = { -1, -1 } };
 static WaylandRegistry registry = { .shell = &s };
 static int peer;
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
-void ui_gpu_retire_swapchain(UiGpu *) {}
+void ui_gpu_retire_swapchain(UiGpu *) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static uint32_t id(void *proxy) { return wl_proxy_get_id(proxy); }
 
@@ -3592,7 +3592,7 @@ test "X11 cursor shapes cache the core font, handle errors, reset on adopt, and 
 static _Alignas(16) uint8_t fake_xcb_mem;
 static xcb_connection_t *const fake_xcb = (xcb_connection_t *)&fake_xcb_mem;
 bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return false; }
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 enum { OP_NONE = 0, OP_FONT = 1, OP_GLYPH = 2, OP_ATTR = 3 };
 enum { FAIL_OK = 0, FAIL_ERR = 1, FAIL_CONN = 2, FAIL_ERR_AND_CONN = 3 };
@@ -4058,7 +4058,7 @@ static int unmap_guarded(void *base, size_t size) {
 #define munmap unmap_guarded
 #include "vendor/ui/linux/shell_linux.c"
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 } };
 
@@ -4167,7 +4167,7 @@ test "Linux dead keys and Compose sequences type the composed character on Wayla
         let probe: str = r##"#include "vendor/ui/linux/shell_linux.c"
 #include <assert.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 static xcb_generic_event_t *pending;
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
     xcb_generic_event_t *ev = pending;
@@ -4409,7 +4409,7 @@ uint64_t ui_gpu_render_scene(
 }
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
 static int retired = 0;
-void ui_gpu_retire_swapchain(UiGpu *) { retired++; }
+void ui_gpu_retire_swapchain(UiGpu *) { retired++; } void ui_gpu_acquire_ahead(UiGpu *) {}
 void ui_gpu_set_icon_run_prefix(UiGpu *, uint32_t) {}
 UiText *ui_gpu_text(UiGpu *) { return NULL; }
 float ui_text_measure(UiText *, float, const uint8_t *, uint64_t, float, uint32_t, const uint8_t *, uint64_t) { return 0.0f; }
@@ -4567,7 +4567,7 @@ test "a Wayland window shown again gets back its title, app id, minimum size, de
 
 UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t, uint32_t, float) { return (UiGpu *)surf->wl_surface; }
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
-void ui_gpu_retire_swapchain(UiGpu *) {}
+void ui_gpu_retire_swapchain(UiGpu *) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 // How a new toplevel's first commit is answered: with its size and states, without them, or never.
 // REFUSE answers a later fullscreen request with the old state.
@@ -4843,6 +4843,7 @@ static WaylandRegistry registry = { .shell = &s };
 static int peer;
 static int resizes;
 static float gpu_scale;
+void ui_gpu_acquire_ahead(UiGpu *) {}
 void ui_gpu_resize(UiGpu *, uint32_t w, uint32_t h, float scale) {
     assert(w == 600u && h == 400u);
     gpu_scale = scale;
@@ -4985,7 +4986,7 @@ test "Wayland display metrics swap scaled axes for quarter-turn transforms and r
 
 static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .wake_fds = { -1, -1 } };
 static WaylandRegistry registry = { .shell = &s };
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static void send_geom(struct wl_output *o, int32_t x, int32_t y, int32_t tr) {
     out_l.geometry(&s, o, x, y, 600, 340, 0, "m", "d", tr);
@@ -5121,7 +5122,7 @@ test "the Wayland pointer leaving a window, or its mouse being unplugged, moves 
 #include <sys/socket.h>
 
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
-void ui_gpu_retire_swapchain(UiGpu *) {}
+void ui_gpu_retire_swapchain(UiGpu *) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static void window(LinuxShell *s, int fd) {
     pthread_mutex_init(&s->mu, NULL);
@@ -6751,7 +6752,7 @@ test "X11 reads Xft.dpi display scale from RESOURCE_MANAGER and sizes initial wi
         let probe = r##"#include "vendor/ui/linux/shell_linux.c"
 #include <assert.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static const char *g_rm_data = NULL;
 static size_t g_rm_len = 0u;
@@ -6919,7 +6920,7 @@ test "X11 delivers FOCUS and BLUR for WHILE_GRABBED transitions while ignoring t
         let probe = r##"#include "vendor/ui/linux/shell_linux.c"
 #include <assert.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static xcb_generic_event_t *g_ev;
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
@@ -7008,7 +7009,7 @@ test "X11 clears hover on LeaveNotify except while dragging button 1 or during a
         let probe = r##"#include "vendor/ui/linux/shell_linux.c"
 #include <assert.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 static xcb_generic_event_t *g_ev;
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
@@ -7855,7 +7856,7 @@ static bool last_light;
 UiGpu *ui_gpu_create(const UiSurface *, uint32_t, uint32_t, float) { return (UiGpu *)&dummy_gpu; }
 void ui_gpu_destroy(UiGpu *) {}
 void ui_gpu_enable_transparency(UiGpu *) {}
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 bool ui_gpu_save_png(UiGpu *, const char *) { return true; }
 void ui_gpu_set_theme(UiGpu *g, bool light) {
     theme_calls++;
@@ -8048,7 +8049,7 @@ test "Linux Wayland takes the fractional preferred scale of the compositor" {
         let probe: str = r##"#include "vendor/ui/linux/shell_linux.c"
 #include <assert.h>
 
-void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {} void ui_gpu_acquire_ahead(UiGpu *) {}
 
 int main(void) {
     static LinuxShell s = { .kind = UI_SURFACE_WAYLAND, .w_pt = 600u, .h_pt = 400u, .scale = 2.0f, .wake_fds = { -1, -1 } };

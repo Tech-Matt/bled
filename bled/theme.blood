@@ -1,7 +1,6 @@
 namespace bled.theme
 
 /// "Arterial". Colours are plain 0xRRGGBB numbers, so the contrast test can read them too.
-@derive(Copy)
 pub struct Theme {
     bg: u32 = 0x140306
     line: u32 = 0x26070c
@@ -26,6 +25,10 @@ pub struct Theme {
 
 pub fn ink(hex: u32) -> ui.Color {
     ui.Color.srgb((hex >> 16).to_u8(), ((hex >> 8) & 0xff).to_u8(), (hex & 0xff).to_u8(), 1.0)
+}
+
+pub fn bytes(hex: u32) -> [u8; 3] {
+    [(hex >> 16).to_u8(), ((hex >> 8) & 0xff).to_u8(), (hex & 0xff).to_u8()]
 }
 
 pub fn Theme.tone(t: Theme, tone: syntax.Tone) -> u32 {

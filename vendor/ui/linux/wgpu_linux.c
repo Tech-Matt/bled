@@ -92,6 +92,9 @@ struct UiGpu {
     void               *post_ctx;
     WGPUInstance        instance;
     WGPUSurface         surface;
+    // The next frame's swapchain texture, when it was fetched ahead of time.
+    WGPUTexture         ready_tex;
+    WGPUTextureView     ready_view;
     WGPUAdapter         adapter;
     WGPUDevice          device;
     WGPUQueue           queue;
@@ -439,6 +442,18 @@ static bool probe_device_lost(UiGpu *g) {
     return is_device_lost(g);
 }
 
+static void release_unpresented_frame(UiGpu *g, WGPUTextureView view, WGPUTexture frame_tex);
+
+// Hands back a texture fetched ahead of time. wgpu aborts if the swapchain is reconfigured while
+// one of its textures is still out, so a resize has to come through here first.
+static void drop_ready(UiGpu *g) {
+    WGPUTexture tex = g->ready_tex;
+    WGPUTextureView view = g->ready_view;
+    g->ready_tex = NULL;
+    g->ready_view = NULL;
+    if (tex || view) release_unpresented_frame(g, view, tex);
+}
+
 // Sizes the swapchain (windowed) or the offscreen target (headless) to the window in pixels.
 static bool configure_targets(UiGpu *g) {
     if (is_device_lost(g)) return false;
@@ -467,6 +482,7 @@ static bool configure_targets(UiGpu *g) {
         return false;
     }
     if (g->surface_ok && g->px_w == pw && g->px_h == ph) return true;
+    drop_ready(g);
     if (probe_device_lost(g)) return false;
     WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
     cfg.device = g->device;
@@ -1192,6 +1208,13 @@ static WGPUTextureView acquire(UiGpu *g, WGPUTexture *frame_tex) {
     *frame_tex = NULL;
     if (is_device_lost(g)) return NULL;
     if (g->headless) return g->target_view;
+    if (g->ready_view) {
+        WGPUTextureView ready = g->ready_view;
+        *frame_tex = g->ready_tex;
+        g->ready_tex = NULL;
+        g->ready_view = NULL;
+        return ready;
+    }
     for (int attempt = 0; attempt < 2; attempt++) {
         if (is_device_lost(g)) return NULL;
         WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
@@ -1226,6 +1249,20 @@ static WGPUTextureView acquire(UiGpu *g, WGPUTexture *frame_tex) {
         return NULL;
     }
     return NULL;
+}
+
+// Fetches the next frame's texture now, while nobody is waiting. On a CPU that has gone idle this
+// takes about 0.2 ms, which would otherwise land between a key press and its frame.
+//
+// Only call this once the compositor has shown the last frame. For a hidden window it could block.
+void ui_gpu_acquire_ahead(UiGpu *g) {
+    if (!g || g->headless || !g->surface_ok || g->ready_view || is_device_lost(g)) return;
+    g->ready_view = acquire(g, &g->ready_tex);
+    if (!g->ready_view && g->ready_tex) {
+        WGPUTexture tex = g->ready_tex;
+        g->ready_tex = NULL;
+        release_unpresented_frame(g, NULL, tex);
+    }
 }
 
 static uint64_t present_elapsed_us(bool presented, uint64_t t0, uint64_t t1) {
@@ -1944,6 +1981,7 @@ void ui_gpu_destroy(UiGpu *g) {
     if (g->device && !is_device_lost(g)) wgpuDevicePoll(g->device, true, NULL);
     // The swapchain is the device's and the queue's: unconfigure it before either is released, or
     // wgpu destroys a surface that still points at them.
+    drop_ready(g);
     if (g->surface && g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
     for (uint32_t i = 0; i < MAX_IMAGES + UI_MAX_EXTERNAL; i++) drop_image(&g->images[i]);
 #if UI_LINUX_MEASURE_DIRECT_HB
@@ -2004,6 +2042,8 @@ void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale)
 }
 
 void ui_gpu_retire_swapchain(UiGpu *g) { (void)g; }
+
+void ui_gpu_acquire_ahead(UiGpu *g) { (void)g; }
 
 uint64_t ui_gpu_render_scene(
     UiGpu *g,

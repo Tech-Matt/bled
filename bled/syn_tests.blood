@@ -1,0 +1,73 @@
+namespace bled.syn_tests
+
+priv fn same(h: bled.syn.Highlighter, lines: [str], from: u64, to: u64) -> bool {
+    let fresh = bled.syn.Highlighter.new("x.rs")
+    fresh.prepare(lines, from, to)
+    for i in from..to {
+        let a = h.row(i)
+        let b = fresh.row(i)
+        if a.len != b.len { return false }
+        for k in 0..a.len { if a[k] != b[k] { return false } }
+    }
+    true
+}
+
+priv fn source(n: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for i in 0..n { lines.push(if i % 3 == 0 { "fn a() { let x = 1; }" } else { "    // a note" }) }
+    lines
+}
+
+test "typing one letter lexes one line" {
+    let lines = source(400)
+    let h = bled.syn.Highlighter.new("x.rs")
+    h.prepare(lines.view_of(), 200, 250)
+    let before = h.lexed
+    lines[220].push("x")
+    h.edited(220)
+    h.prepare(lines.view_of(), 200, 250)
+    assert h.lexed - before == 1
+    assert same(h, lines.view_of(), 200, 250)
+}
+
+test "opening a comment recolours everything below it, and closing it puts it back" {
+    let lines = source(400)
+    let h = bled.syn.Highlighter.new("x.rs")
+    h.prepare(lines.view_of(), 100, 150)
+    lines[110] = "/*"
+    h.edited(110)
+    h.prepare(lines.view_of(), 100, 150)
+    assert h.row(149)[0].tone == syntax.Tone.Comment
+    assert same(h, lines.view_of(), 100, 150)
+    lines[110] = "/* */"
+    h.edited(110)
+    h.prepare(lines.view_of(), 100, 150)
+    assert same(h, lines.view_of(), 100, 150)
+}
+
+/// Edits and jumps at random, which is how stale rows would show up: change a line, scroll away
+/// before it's drawn, come back later from below.
+test "cached colours always match colours from scratch" {
+    let lines = source(1500)
+    let h = bled.syn.Highlighter.new("x.rs")
+    let seed: u64 = 12345
+    let looked: u64 = 0
+    let wrong: u64 = 0
+    for _step in 0..400u64 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let what = seed / 65536 % 6
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let at = seed / 256 % 1440
+        if what < 4 {
+            lines[at] = if what == 0 { "/*" } else if what == 1 { "*/ let y = 2;" } else if what == 2 { "let s = \"open" } else { "fn b() {}" }
+            h.edited(at)
+        }
+        if what > 1 {
+            h.prepare(lines.view_of(), at, at + 60)
+            if !same(h, lines.view_of(), at, at + 60) { wrong += 1 }
+            looked += 1
+        }
+    }
+    assert looked > 100
+    assert wrong == 0
+}
