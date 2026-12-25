@@ -127,6 +127,58 @@ pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str, later:
     if !win.sh.screenshot(out) { std.sys.Stdio.eprintln("no screenshot") }
 }
 
+/// How much time one picture of a film takes: 25 a second, which is a round number for a GIF.
+priv const STEP: u64 = 40_000_000
+
+/// Makes a film of somebody using Bled: numbered pictures in a folder, and a list of which key came when.
+///
+/// It has its own clock, which goes on by the same bit after every picture. So the film is smooth however long
+/// saving a picture takes, and the same script always gives the same film. `¤` in the script is half a second
+/// without a key, and `¦` switches between typing at an easy pace and at a quick one.
+pub fn film(mut win: bled.Win, mut a: bled.app.App, dir: str, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
+    for _i in 0..20u64 { drain(mut win, mut a, 10); let _ = bled.frame(mut win, mut a, false) }
+    a.now = std.sys.Clock.now()
+    // While it warmed up the start screen went to sleep, because the clock stood still.
+    a.drip.until = a.now + 60_000_000_000
+    let s = bled.scout.Scout.new()
+    let clerk = bled.clerk.Clerk.new()
+    let past = bled.past.Past.new(["PATH=${a.paths}"])
+    let line: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move line)
+    let todo: Vec<u32> = []
+    for c in std.text.chars(script) { let k: u32 = c; todo.push(k) }
+    let list = ""
+    let (next, wait, pace, n): (u64, u64, u64, u64) = (0, 0, 4, 0)
+    while next < todo.len() || wait > 0 {
+        while wait == 0 && next < todo.len() {
+            let k = todo[next]
+            next += 1
+            if k == '¦' { pace = if pace == 4 { 2 } else { 4 }; continue }
+            if k == '¤' { wait = 12; break }
+            list.push("$n $k\n")
+            if k >= 0xF700 && k <= 0xF7FF { let _ = a.chord(0, k.to_i32()) } else { a.typed(k) }
+            wait = pace
+        }
+        if wait > 0 { wait -= 1 }
+        while a.next_key() is .Some(k) { a.key(k) }
+        let _ = a.tick(a.now)
+        // What other threads do for real happens right here, so the answers are always in the next picture.
+        serve(mut a, mut s)
+        a.tell()
+        for o in move std.mem.take(mut a.sense.orders) { if o.0 == bled.app.CLERK { if clerk.take(move o.1, line, []) is .Some(x) { let _ = a.hear_sight(move x) } } }
+        a.look_back()
+        for o in move std.mem.take(mut a.pasts) { for x in move past.take(move o) { let _ = a.hear_past(move x) } }
+        let _ = bled.frame(mut win, mut a, false)
+        let name = "$dir/"
+        std.text.push_u64_pad_start(mut name, n, 5, std.text.Char('0'))
+        name.push(".png")
+        if !win.sh.screenshot(name) { std.sys.Stdio.eprintln("no picture"); return }
+        n += 1
+        a.now += STEP
+    }
+    std.sys.Fs.write_atomic("$dir/keys.txt", std.bytes.of_str(list).view_of()) catch { _ => () }
+}
+
 /// Answers everything the app asked the scout, right here instead of in the background.
 pub fn serve(mut a: bled.app.App, mut s: bled.scout.Scout) needs { std.sys.Fs, std.tasks.Tasks } {
     let jobs: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()

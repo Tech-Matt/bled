@@ -14,9 +14,9 @@ pub struct Win {
     liquid: bled.liquid.Liquid
 }
 
-priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode) -> Win needs { ui.WindowHost } {
-    a.w = 1100.0
-    a.h = 720.0
+priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode, small: bool) -> Win needs { ui.WindowHost } {
+    a.w = if small { 880.0 } else { 1100.0 }
+    a.h = if small { 560.0 } else { 720.0 }
     // ui turns the title a window opens with into its Wayland app id, so it has to open as plain
     // "Bled". Otherwise every file gets its own id, and window rules can't match any of them.
     let sh = ui.Window.open(a.w, a.h, bled.brand.NAME, .Dark, mode)
@@ -333,7 +333,7 @@ priv fn more_paths(paths: str) -> str needs { std.sys.Env } {
     out
 }
 
-priv fn usage() -> str { "usage: bled [FILE]\n       bled --version\n       bled --bench FILE [KEYS] | --bench-offscreen FILE | --bench-text | --bench-find FOLDER | --shot OUT.png FILE [KEYS] | --type KEYS FILE" }
+priv fn usage() -> str { "usage: bled [FILE]\n       bled --version\n       bled --bench FILE [KEYS] | --bench-offscreen FILE | --bench-text | --bench-find FOLDER | --shot OUT.png FILE [KEYS] | --film FOLDER FILE KEYS | --type KEYS FILE" }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks } {
@@ -341,7 +341,9 @@ pub fn main() -> u8 {
         let first = if args.len() > 0 { args[0].clone() } else { "" }
         let offscreen = first == "--bench-offscreen"
         let bench = offscreen || first == "--bench"
-        let shot = first == "--shot"
+        // A film is a lot of pictures, and a smaller window so they fit on a web page.
+        let film = first == "--film"
+        let shot = first == "--shot" || film
         let drive = first == "--type"
         if first == "--version" { std.sys.Stdio.write_out("${bled.brand.NAME} ${bled.brand.VERSION}\n") catch { _ => { return 1 } }; return 0 }
         if first == "--bench-text" { bled.bench.text(); return 0 }
@@ -386,7 +388,7 @@ pub fn main() -> u8 {
         let win = if bled.disk.is_big(name) {
             scope {
                 let reader = fork { bled.disk.load_big(name)? }
-                let win = open_window(mut a, mode)
+                let win = open_window(mut a, mode, film)
                 match std.tasks.Task.join(move reader) {
                     .Ok(f) => a.show_file(name, move f)
                     .Err(e) => { a.note = "Can't open $name: ${e.why}" }
@@ -395,7 +397,7 @@ pub fn main() -> u8 {
             }
         } else {
             if name != "" { if !a.open(name) { std.sys.Stdio.eprintln("bled: ${a.note}"); return 1 } }
-            open_window(mut a, mode)
+            open_window(mut a, mode, film)
         }
         if !win.sh.is_open() {
             std.sys.Stdio.eprintln("bled: couldn't open a window")
@@ -404,6 +406,7 @@ pub fn main() -> u8 {
         if !bench && !shot && !drive { a.greet() }
         if bench && args[1] == "" { if args.len() > 2 { bled.bench.talk(mut win, mut a) } else { bled.bench.drip(mut win, mut a) } }
         else if bench { bled.bench.run(mut win, mut a, !offscreen, if args.len() > 2 { args[2].clone() } else { "" }) }
+        else if film { bled.bench.film(mut win, mut a, args[1], if args.len() > 3 { args[3].clone() } else { "" }) }
         else if shot { bled.bench.shot(mut win, mut a, args[1], if args.len() > 3 { args[3].clone() } else { "" }, if args.len() > 4 { std.num.parse_u64(args[4]) ?? 0 } else { 0 }) }
         else {
             let jobs: std.sync.Channel<bled.keeper.Order> = std.sync.Channel.unbounded()
