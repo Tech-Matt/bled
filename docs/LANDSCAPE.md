@@ -3,6 +3,22 @@
 We look again after every milestone. Blood is only days old in public, so this changes daily.
 "No licence" means all rights reserved: read those projects, but don't copy from them.
 
+## 2026-12-25, before M5
+
+One we'd missed since the start, because its name and description say so little:
+[anartz/Blood-Ide](https://github.com/anartz/Blood-Ide), called **Fleam** (GPL-3.0). It's an IDE for Blood
+with a window of its own on Linux, Windows and Mac, and downloads for all three. It already has
+what M5 is about: errors while you write, completion, go to definition and rename, all from `blood lsp`,
+plus a debugger. It has no Vim keys and is only about Blood. So we aren't the only one with a window on
+Linux any more, only the one with Vim's grammar and the modes on top. The licence means we can't
+copy its code.
+
+Two things its README says about `blood lsp` that matter for M5: it can take 900 MB of memory in a
+big project, and it can't list where a name is used or go into Blood's own library.
+
+hema now has an installer and sessions, and is still for Windows only. typo has releases for Linux and
+macOS, and is still in the terminal.
+
 ## 2026-12-25, after M4
 
 No new code editors. Blood is getting plenty of Mac apps and Markdown editors, but on Linux the ones for

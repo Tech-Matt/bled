@@ -1,6 +1,6 @@
 # Agents and MCP
 
-`Space a`, Ctrl-Shift-A or the speech bubble in the toolbar opens a panel where you can talk to an agent. The
+`Space a`, Ctrl-Shift-A or the robot with fangs in the toolbar opens a panel where you can talk to an agent. The
 first time it asks which one. Bled has no AI of its own and wants no keys: the agent is a separate program
 that uses the account you already have with it. They talk through the
 [Agent Client Protocol](https://agentclientprotocol.com), like in Zed.

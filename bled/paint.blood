@@ -46,7 +46,12 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
         if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.top_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
         if a.chat.on { let b = a.chat_box(); place(mut v, 15, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => chatter(mut v, a, b) }) }
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
-        if a.menu_h() > 0.0 { place(mut v, 6, Spot { x: 0.0, y: 0.0, w: a.w, h: a.menu_h() - 1.0 }, ground, { mut v => menus(mut v, a) }) }
+        if a.menu_h() > 0.0 { place(mut v, 6, Spot { x: 0.0, y: 0.0, w: a.w, h: a.menu_h() - 1.0 }, ground, { mut v =>
+            menus(mut v, a)
+            // Last, because ui forgets whatever a node paints after it got a child.
+            picture(mut v, a, 1, "drop", a.tool_x(4), a.icons.drop)
+            picture(mut v, a, 2, "bot", a.tool_x(5), a.icons.bot)
+        }) }
         if a.options.on {
             let b = a.options_box()
             place(mut v, 7, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
@@ -92,7 +97,7 @@ priv fn menus(mut v: ui.View<u8>, a: bled.app.App) {
         let x = a.tool_x(n)
         if (a.hover == .Tool { n }) { round(mut v, x + 2.0, 3.0, bled.app.TOOL_W - 4.0, bled.app.MENU_H - 7.0, t.select) }
         let on = (n == 0 && a.tree.on) || (n == 1 && a.finder.on && a.finder.kind == .Grep) || (n == 3 && a.finder.on && a.finder.kind == .Commands) || (n == 4 && a.conf.blood) || (n == 5 && a.chat.on) || (n == 6 && a.options.on)
-        icon(mut v, a.px, n, on, x + bled.app.TOOL_W / 2.0 - 8.0, (bled.app.MENU_H - 17.0) / 2.0, if on { t.cursor } else { t.gutter_now })
+        icon(mut v, n, x + bled.app.TOOL_W / 2.0 - 8.0, (bled.app.MENU_H - 17.0) / 2.0, if on { t.cursor } else { t.gutter_now })
     }
     // The project and the file, in the middle if they fit there.
     let project = bled.brand.leaf(a.root)
@@ -116,61 +121,26 @@ priv fn outline(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, r: f32, hex:
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), radius: r, border_w: 1.5, border_color: bled.theme.ink(hex) })
 }
 
+/// Puts one of the drawn icons in the middle of a button. It has to start on a whole pixel, or the screen
+/// smears every edge over two of them.
+priv fn picture(mut v: ui.View<u8>, a: bled.app.App, key: u64, name: str, x: f32, image: ui.ImageId) {
+    if image.is_none() { return }
+    let w = a.icons.size
+    let left = std.f32.floor((x + (bled.app.TOOL_W - w) / 2.0) / a.px + 0.5) * a.px
+    let top = std.f32.floor((bled.app.MENU_H - 1.0 - w) / 2.0 / a.px + 0.5) * a.px
+    v.stack_ix(key, ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v => v.image(name, ui.Size { w, h: w }, image) }
+}
+
 /// The pictures on the buttons, 16 by 16. They're made of rectangles, because a font with icons isn't
 /// something everybody has.
-/// Half the width of a drop of blood, `y` points below its tip. The sides curve inward like a neck that's
-/// about to let go, and run into the round belly without a corner.
-priv fn belly(y: f32) -> f32 {
-    if y <= 0.0 || y >= 15.0 { return 0.0 }
-    if y < 6.7 { let f = y / 6.7; return 3.76 * f * std.f32.sqrt(f) }
-    std.f32.sqrt(std.num.max(25.0 - (y - 10.0) * (y - 10.0), 0.0))
-}
-
-/// The drop, pixel by pixel along its edge. At this size a shape made of a few blocks and a circle looks
-/// like something you'd hang on a Christmas tree.
-priv fn drop(mut v: ui.View<u8>, px: f32, mid: f32, top: f32, hex: u32) {
-    let (cx, y0) = (std.f32.floor(mid / px + 0.5) * px, std.f32.floor(top / px + 0.5) * px)
-    let rgb = bled.theme.bytes(hex)
-    for k in 0..(15.0 / px + 1.0).to_u64() {
-        let at = k.to_f32()
-        let wide: [f32; 4] = [belly((at + 0.125) * px) / px, belly((at + 0.375) * px) / px, belly((at + 0.625) * px) / px, belly((at + 0.875) * px) / px]
-        let (lo, hi): (f32, f32) = (wide[0], wide[0])
-        for w in wide { lo = std.num.min(lo, w); hi = std.num.max(hi, w) }
-        let full = std.f32.floor(lo)
-        let y = y0 + at * px
-        if full > 0.0 { rect(mut v, cx - full * px, y, full * 2.0 * px, px, hex) }
-        // Where the edge goes through a pixel, that one gets as much ink as there's drop in it.
-        let e = full
-        while e < hi {
-            let ink: f32 = 0.0
-            for w in wide { ink += std.num.clamp(w - e, 0.0, 1.0) * 0.25 }
-            let fill = ui.Color.srgb(rgb[0], rgb[1], rgb[2], ink)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cx + e * px, y, px, px), fill })
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cx - (e + 1.0) * px, y, px, px), fill })
-            e += 1.0
-        }
-    }
-}
-
-priv fn icon(mut v: ui.View<u8>, px: f32, n: u64, on: bool, x: f32, y: f32, hex: u32) {
+priv fn icon(mut v: ui.View<u8>, n: u64, x: f32, y: f32, hex: u32) {
     match n {
         0 => { outline(mut v, x, y + 1.0, 16.0, 14.0, 3.0, hex); rect(mut v, x + 2.5, y + 3.5, 3.5, 9.0, hex) }
         1 => { outline(mut v, x + 1.0, y + 1.0, 11.0, 11.0, 5.5, hex); for k in 0..4u64 { let d = 10.0 + k.to_f32() * 1.3; rect(mut v, x + d, y + d, 2.0, 2.0, hex) } }
         2 => { outline(mut v, x, y + 1.0, 16.0, 14.0, 3.0, hex); rect(mut v, x + 7.25, y + 2.0, 1.5, 12.0, hex) }
         3 => { for k in 0..3u64 { let yy = y + 3.0 + k.to_f32() * 4.5; rect(mut v, x + 1.0, yy, 2.0, 2.0, hex); rect(mut v, x + 5.0, yy, 10.0, 2.0, hex) } }
-        4 => {
-            drop(mut v, px, x + 8.0, y + 0.5, hex)
-            // The light on the belly makes it wet.
-            if on { round(mut v, x + 4.9, y + 9.2, 1.7, 3.6, 0xffb3a8) }
-            // Crossed out while there's none.
-            if !on { for k in 0..27u64 { let d = k.to_f32() * 0.6; rect(mut v, x + d - 0.5, y + 15.6 - d, 2.4, 2.4, 0x140306) }; for k in 0..27u64 { let d = k.to_f32() * 0.6; rect(mut v, x + d, y + 15.6 - d, 1.3, 1.3, hex) } }
-        }
-        5 => {
-            // A speech bubble.
-            outline(mut v, x, y + 1.0, 16.0, 11.5, 3.0, hex)
-            for k in 0..4u64 { rect(mut v, x + 3.5, y + 12.0 + k.to_f32(), 4.0 - k.to_f32(), 1.0, hex) }
-            for k in 0..3u64 { rect(mut v, x + 4.0 + k.to_f32() * 3.25, y + 6.0, 1.5, 1.5, hex) }
-        }
+        // These two are pictures, and `draw` puts them there.
+        4 | 5 => ()
         _ => { for k in 0..3u64 { let yy = y + 3.0 + k.to_f32() * 4.5; rect(mut v, x + 1.0, yy, 14.0, 1.5, hex); round(mut v, x + (if k == 1 { 9.0 } else { 3.0 }), yy - 1.75, 4.0, 5.0, hex) } }
     }
 }

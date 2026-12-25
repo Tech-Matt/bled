@@ -21,6 +21,7 @@ pub struct App {
     dot: f32 = 1.0
     /// The size of one pixel in points.
     px: f32 = 1.0
+    icons: bled.icon.Icons = bled.icon.Icons.new()
     face: u8 = ui.FACE_MONO
     w: f32 = 0.0
     h: f32 = 0.0

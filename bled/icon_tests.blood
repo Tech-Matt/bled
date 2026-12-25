@@ -1,0 +1,12 @@
+namespace bled.icon
+
+test "the drop has a tip, a belly and a light, and the robot has fangs" {
+    assert drop_at(8.5, 1.3, true) == 1 && drop_at(6.5, 2.0, true) == 0 && drop_at(4.0, 11.0, true) == 1 && drop_at(6.2, 11.8, true) == 2
+    // Off, there's a line through it with a gap around it, and no light.
+    assert drop_at(8.5, 8.5, false) == 1 && drop_at(9.8, 9.2, false) == 0 && drop_at(10.5, 13.0, false) == 1
+    assert bot_at(8.5, 9.0) == 1 && bot_at(5.5, 7.6) == 0 && bot_at(5.7, 14.0) == 1 && bot_at(11.3, 14.0) == 1 && bot_at(8.5, 14.0) == 0
+    let p = paint(34, 0xff0000, 0xffffff, { x, y => bot_at(x, y) })
+    assert p.len() == 34 * 34 * 4
+    // The picture is as symmetric as the robot.
+    for j in 0..34u64 { for i in 0..17u64 { assert p[(j * 34 + i) * 4 + 3] == p[(j * 34 + 33 - i) * 4 + 3] } }
+}
