@@ -203,7 +203,8 @@ priv fn welcome(mut v: ui.View<u8>, a: bled.app.App) {
     for d in drops {
         let dx = x + big * d[0]
         let (l, w) = (d[1], d[2])
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx, foot, w, l), fill: bled.theme.ink(red), radius: w / 2.0 })
+        // It starts inside the letter, or there'd be a gap where the letter's foot curves up.
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx, foot - 5.0, w, l + 5.0), fill: bled.theme.ink(red), radius: w / 2.0 })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(dx - 1.0, foot + l - w, w + 2.0, w + 3.0), fill: bled.theme.ink(red), radius: w / 2.0 + 1.0 })
     }
     let hints = [":e name   opens a file", "i         starts typing", ":q        leaves"]

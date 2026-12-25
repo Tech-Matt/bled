@@ -116,3 +116,21 @@ test "typing in a warm rope doesn't touch the heap" {
     r.delete(11, 211)
     assert std.perf.heap_allocs() == before
 }
+
+test "a big text built by all cores is the same as one built by one" {
+    provide { std.tasks.PoolTasks } {
+        for unit in ["a", "line one\n", "héllo wörld → 你好\n", "😀"] {
+            let b = std.bytes.Bytes.new()
+            for n in [0u64, 1, 5, 3000, 30_000] {
+                while b.len() < n { b.push_str(unit) }
+                let one = bled.text.Rope.from_bytes(b.view_of())
+                let all = bled.text.Rope.from_big(b.view_of())
+                assert all.is_sound()
+                assert all.line_count() == one.line_count()
+                let got = std.bytes.Bytes.new()
+                all.read(0, all.len(), mut got)
+                assert std.bytes.eq(got.view_of(), b.view_of())
+            }
+        }
+    }
+}

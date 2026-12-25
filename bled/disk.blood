@@ -53,11 +53,37 @@ pub fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
 /// If we can't even tell whether something is there, it's safer to act like it is.
 pub fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => true } }
 
+/// Big enough that reading it takes longer than starting a thread for it.
+pub fn is_big(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { _ => { return false } }
+    stamp_of(real).len > 4 << 20
+}
+
 pub fn load(path: str) -> Loaded needs { std.sys.Fs } fails { Trouble } {
+    let f = read(path)?
+    let text = std.mem.take(mut f.bytes)
+    f.into_loaded(bled.text.Buffer.from_bytes(text.view_of()))
+}
+
+/// The same for a big file, with every core at work.
+pub fn load_big(path: str) -> Loaded needs { std.sys.Fs, std.tasks.Tasks } fails { Trouble } {
+    let f = read(path)?
+    let text = std.mem.take(mut f.bytes)
+    f.into_loaded(bled.text.Buffer.new(bled.text.Rope.from_big(text.view_of())))
+}
+
+/// A file before its text becomes a buffer.
+priv struct Raw { path: str, bytes: Vec<u8>, ends: Ends, stamp: Stamp, exists: bool }
+
+priv fn Raw.into_loaded(move f: Raw, move buf: bled.text.Buffer) -> Loaded {
+    Loaded { path: f.path.clone(), buf: move buf, ends: f.ends, stamp: f.stamp, exists: f.exists }
+}
+
+priv fn read(path: str) -> Raw needs { std.sys.Fs } fails { Trouble } {
     let real = std.sys.Fs.resolve(path) catch { e => { fail Trouble { why: why(e) } } }
     let kind = std.sys.Fs.stat(real) catch { e => {
         if e.kind != .NotFound { fail Trouble { why: why(e) } }
-        return Loaded { path: move real, buf: bled.text.Buffer.from_bytes(""), ends: Ends {}, stamp: Stamp {}, exists: false }
+        return Raw { path: move real, bytes: [], ends: Ends {}, stamp: Stamp {}, exists: false }
     } }
     if kind.kind == .Dir { fail Trouble { why: "that's a folder, and Bled can't open those yet" } }
     if kind.kind != .File { fail Trouble { why: "that's not a normal file" } }
@@ -66,8 +92,8 @@ pub fn load(path: str) -> Loaded needs { std.sys.Fs } fails { Trouble } {
     let stamp = stamp_of(real)
     let bytes = std.sys.Fs.read(real) catch { e => { fail Trouble { why: why(e) } } }
     let ends = Ends {}
-    let buf = bled.text.Buffer.from_bytes(from_disk(bytes, mut ends).view_of())
-    Loaded { path: move real, buf: move buf, ends, stamp, exists: true }
+    let text = from_disk(move bytes, mut ends)
+    Raw { path: move real, bytes: move text, ends, stamp, exists: true }
 }
 
 /// Takes the line endings off.

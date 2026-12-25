@@ -238,6 +238,13 @@ pub fn walk(r: bled.text.Rope, at: u64, end: u64, mut col: u64, want: u64, tab: 
     while i < end {
         let c = r.chunk(i)
         let n = std.num.min(c.len, end - i)
+        // Plain text without tabs is one column for each byte, and checking for that is a lot
+        // faster than going through it.
+        if n >= 64 && want - col >= n && std.bytes.is_ascii(c[0..n]) && std.bytes.find_byte(c, 0, n, '\t') == n {
+            col += n
+            i += n
+            continue
+        }
         let k: u64 = 0
         while k < n {
             if c[k] >= ' ' && c[k] < 0x7f {

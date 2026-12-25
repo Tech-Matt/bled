@@ -1031,6 +1031,32 @@ static void reset_fd_watches(uint64_t host) {
     for (uint32_t i = 0; i < count; i++) close(fds[i]);
 }
 
+// Waits like poll(), but in short naps while somebody is typing.
+//
+// After 0.7 ms with nothing to do, the CPU goes into its deepest sleep and drops its caches. The
+// next key then takes about twice as long to become a frame. Knowing it'll be woken in half a
+// millisecond keeps it in a lighter sleep, which costs next to nothing. That stops half a second
+// after the last frame, so a window nobody touches sleeps as deeply as before.
+//
+// ppoll() because poll() can't wait for less than a whole millisecond. The header only shows it to
+// programs that ask for GNU extensions, and the tests build this file without them.
+extern int ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask);
+static int nap(LinuxShell *s, struct pollfd *fds, nfds_t n, int timeout) {
+    enum { NAP_NS = 500000, WARM_NS = 500000000 };
+    if (timeout > 0 && s->frame_ns) {
+        uint64_t now = mono_ns(), end = now + (uint64_t)timeout * 1000000u;
+        while (now < end && now - s->frame_ns < WARM_NS) {
+            struct timespec t = { .tv_nsec = (long)(end - now < NAP_NS ? end - now : NAP_NS) };
+            int ready = ppoll(fds, n, &t, NULL);
+            if (ready != 0) return ready;
+            now = mono_ns();
+        }
+        if (now >= end) return poll(fds, n, 0);
+        timeout = (int)((end - now + 999999u) / 1000000u);
+    }
+    return poll(fds, n, timeout);
+}
+
 // Wait on the display, wake pipe and this window's armed watches together. A zero
 // host is a Wayland protocol-only wait: it must not consume a wake-only watch.
 UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout) {
@@ -1053,7 +1079,7 @@ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pol
         pthread_mutex_unlock(&g_fd_mu);
     }
 
-    int ready = poll(fds, n, timeout);
+    int ready = nap(s, fds, n, timeout);
     if (host) {
         pthread_mutex_lock(&g_fd_mu);
         s->fd_waiting = false;
@@ -1717,6 +1743,7 @@ static uint64_t present_scene(
     // No frame, no commit: the compositor will never answer this request.
     if (us == 0 && s->kind == UI_SURFACE_WAYLAND) wayland_drop_frame(s);
     if (us > 0) s->wl_scale_pending = false;
+    if (us > 0) s->frame_ns = mono_ns();
     if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
         shell_die(s);
     }

@@ -207,8 +207,25 @@ pub fn main() -> u8 {
         let pid = std.num.parse_u64(me) ?? 0
         // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
         let a = bled.app.App.new(if bench || shot { .None } else { bled.journal.folder() }, pid.to_u32())
-        if args.len() > at { if !a.open(args[at]) { std.sys.Stdio.eprintln("bled: ${a.note}"); return 1 } }
-        let win = open_window(mut a, if offscreen || shot { .Headless {} } else { .Standard {} })
+        let mode: ui.SurfaceMode = if offscreen || shot { .Headless {} } else { .Standard {} }
+        let name = if args.len() > at { args[at].clone() } else { "" }
+        a.file = name.clone()
+        // Reading 100 MB takes longer than opening a window, so a big file does both at once. A small
+        // one is quicker first, and then a mistake in its name doesn't make a window flash by.
+        let win = if bled.disk.is_big(name) {
+            scope {
+                let reader = fork { bled.disk.load_big(name)? }
+                let win = open_window(mut a, mode)
+                match std.tasks.Task.join(move reader) {
+                    .Ok(f) => a.show_file(name, move f)
+                    .Err(e) => { a.note = "Can't open $name: ${e.why}" }
+                }
+                move win
+            }
+        } else {
+            if name != "" { if !a.open(name) { std.sys.Stdio.eprintln("bled: ${a.note}"); return 1 } }
+            open_window(mut a, mode)
+        }
         if !win.sh.is_open() {
             std.sys.Stdio.eprintln("bled: couldn't open a window")
             return 1

@@ -115,18 +115,58 @@ priv fn cut(b: [u8], at: u64) -> u64 {
 /// and the leaves are left a quarter empty so the first edits don't have to split them.
 priv fn Rope.fill(mut r: Rope, b: [u8]) {
     if b.len == 0 { return }
-    let want = r.cap * 3 / 4
-    let ids: Vec<u32> = []
-    let sums: Vec<Sum> = []
+    let some = slice_up(b, r.cap)
+    r.adopt([move some])
+}
+
+/// The same with every core at work, for files so big that you'd have to wait for them.
+pub fn Rope.from_big(b: [u8]) -> Rope needs { std.tasks.Tasks } {
+    let r = Rope.new()
+    let parts: Vec<(u64, u64)> = []
+    let n: u64 = 8
+    let from: u64 = 0
+    for k in 1..n + 1 {
+        let to = cut(b, b.len * k / n)
+        if to > from { parts.push((from, to)) }
+        from = to
+    }
+    if parts.is_empty() { return r }
+    let cap = r.cap
+    let done = std.tasks.par_map(parts, { p => { let (x, y) = p; slice_up(b[x..y], cap) } })
+    r.adopt(move done)
+    r
+}
+
+struct Slices { leaves: Vec<std.bytes.Bytes>, sums: Vec<Sum> }
+
+/// Copies a text into leaves.
+priv fn slice_up(b: [u8], cap: u64) -> Slices {
+    let want = cap * 3 / 4
+    let out = Slices { leaves: Vec.with_capacity(b.len / want + 1), sums: Vec.with_capacity(b.len / want + 1) }
     let at: u64 = 0
     while at < b.len {
         let rest = b[at..b.len]
         let n = cut(rest, want)
-        let id = if at == 0 { r.root } else { r.new_leaf() }
-        r.leaves[id.to_u64()].push_bytes(rest[0..n])
-        ids.push(id)
-        sums.push(Sum.of(rest[0..n]))
+        let leaf = std.bytes.Bytes.with_capacity(cap)
+        leaf.push_bytes(rest[0..n])
+        out.leaves.push(move leaf)
+        out.sums.push(Sum.of(rest[0..n]))
         at += n
+    }
+    out
+}
+
+/// Builds the tree on top of finished leaves. The rope has to be empty.
+priv fn Rope.adopt(mut r: Rope, move parts: Vec<Slices>) {
+    let ids: Vec<u32> = []
+    let sums: Vec<Sum> = []
+    r.leaves.clear()
+    for p in move parts {
+        for s in p.sums { sums.push(s) }
+        for l in move p.leaves {
+            ids.push(r.leaves.len().to_u32())
+            r.leaves.push(move l)
+        }
     }
     while ids.len() > 1 {
         let up: Vec<u32> = []
@@ -460,7 +500,7 @@ pub fn Rope.to_text(r: Rope, from: u64, to: u64, mut out: str) {
         let c = r.chunk(at)
         let n = std.num.min(c.len, to - at)
         if std.bytes.is_valid_utf8(c[0..n]) {
-            out.push_utf8(c[0..n]) catch { std.Malformed { .. } => () }
+            push_pieces(mut out, c[0..n])
         } else {
             let i: u64 = 0
             while i < n {
@@ -471,5 +511,17 @@ pub fn Rope.to_text(r: Rope, from: u64, to: u64, mut out: str) {
             }
         }
         at += n
+    }
+}
+
+/// Adds text we know is valid. `push_utf8` makes a temporary copy of anything over 46 bytes, which
+/// would be an allocation for every key you press, so it gets smaller bites.
+priv fn push_pieces(mut out: str, b: [u8]) {
+    let i: u64 = 0
+    while i < b.len {
+        let end = std.num.min(i + 46, b.len)
+        while end < b.len && (b[end] & 0xc0) == 0x80 { end -= 1 }
+        out.push_utf8(b[i..end]) catch { std.Malformed { .. } => () }
+        i = end
     }
 }

@@ -3,6 +3,12 @@
 We look again after every milestone. Blood is only days old in public, so this changes daily.
 "No licence" means all rights reserved: read those projects, but don't copy from them.
 
+## 2026-12-25, after M2
+
+Still no other GPU-drawn, Vim-style editor on Linux, and no new editors since this afternoon. hema
+(still Windows only) and typo (still a terminal editor) are the ones moving. typo now builds for macOS
+and has live settings and releases. marrow turns out to be older than Blood: it was rewritten from Rust.
+
 ## 2026-12-25, after M1
 
 No new editors since this morning. hema, typo and marrow are all still changing daily: hema got atomic

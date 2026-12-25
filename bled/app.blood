@@ -19,6 +19,9 @@ pub struct Row {
     is_part: bool
 }
 
+@derive(Copy, Eq)
+struct Asked { at: u64 = 0, revision: u64 = 0, tab: u64 = 0 }
+
 /// The editor's whole state. It never touches the window, so tests can run it without one.
 pub struct App {
     vim: bled.vim.Vim
@@ -50,6 +53,9 @@ pub struct App {
     rows: Vec<Row>
     marks: Vec<Mark>
     focused: bool = true
+    /// The last column we worked out, and what it was for.
+    col_for: Asked = Asked {}
+    col_is: u64 = 0
 
     /// Where the search being typed would go, and where the view was before it.
     peek: Option<regex.Span> = .None
@@ -92,6 +98,12 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
 /// ask about unsaved changes first.
 pub fn App.open(mut a: App, name: str) -> bool needs { std.sys.Fs } {
     let f = bled.disk.load(name) catch { e => { a.note = "Can't open $name: ${e.why}"; return false } }
+    a.show_file(name, move f)
+    true
+}
+
+/// The second half of `open`, for a file that's been read already.
+pub fn App.show_file(mut a: App, name: str, move f: bled.disk.Loaded) needs { std.sys.Fs } {
     a.file = name.clone()
     a.path = f.path.clone()
     a.ends = f.ends
@@ -101,10 +113,10 @@ pub fn App.open(mut a: App, name: str) -> bool needs { std.sys.Fs } {
     a.vim.buf.log.on = true
     a.syn = bled.syn.Highlighter.new(name)
     a.unsent.clear()
+    a.col_for = Asked {}
     a.top = 0.0
     a.left = 0
     a.track(true)
-    true
 }
 
 /// Tells the keeper which file our changes belong to from now on.
@@ -237,6 +249,17 @@ priv fn App.look_ahead(mut a: App) {
     if a.peek is .Some(s) { a.show(s.lo) }
 }
 
+/// The column of `at`. Three places ask about the cursor for every frame, and in a file that's a
+/// single line of a megabyte, each answer means going through all of it.
+priv fn App.col(mut a: App, at: u64) -> u64 {
+    let what = Asked { at, revision: a.vim.buf.revision, tab: a.vim.tab }
+    if a.col_for != what {
+        a.col_is = bled.vim.column(a.vim.buf.rope, at, a.vim.tab)
+        a.col_for = what
+    }
+    a.col_is
+}
+
 /// Brings the first cursor into view.
 priv fn App.reveal(mut a: App) { a.show(a.vim.sels[0].head) }
 
@@ -253,7 +276,7 @@ priv fn App.show(mut a: App, at: u64) {
         a.top = 0.0
         a.scroll(to)
     }
-    let col = bled.vim.column(r, at, a.vim.tab)
+    let col = a.col(at)
     let cols = a.cols()
     if col < a.left { a.left = if col < cols { 0 } else { col - cols / 4 } }
     else if col >= a.left + cols { a.left = col + std.num.max(cols / 4, 1) - cols }
@@ -419,7 +442,7 @@ priv fn App.mark(mut a: App, i: u64) {
         if a.vim.lit(c, i) is .Some(s) { a.marks.push(Mark { from: s.lo, to: s.hi, look: .Select }) }
         let head = a.vim.sels[c].head
         if head >= start && head <= end {
-            let col = bled.vim.column(r, head, tab)
+            let col = if c == 0 { a.col(head) } else { bled.vim.column(r, head, tab) }
             a.marks.push(Mark { from: col, to: col + a.vim.cursor_width(c, col), look: .Cursor })
         }
     }
@@ -444,11 +467,11 @@ priv fn App.words(mut a: App) {
         for k in a.vim.keys { if k >= 32 && k < 0x110000 { a.place.push_scalar(k) } }
         if a.vim.keys.len() > 0 { a.place.push("   ") }
     }
-    let r = a.vim.buf.rope
     let head = a.vim.sels[0].head
-    std.text.push_u64(mut a.place, r.line_of(head) + 1)
+    let col = a.col(head)
+    std.text.push_u64(mut a.place, a.vim.buf.rope.line_of(head) + 1)
     a.place.push(":")
-    std.text.push_u64(mut a.place, bled.vim.column(r, head, a.vim.tab) + 1)
+    std.text.push_u64(mut a.place, col + 1)
     if a.pulse_us > 0 {
         a.place.push("   ♥ ")
         std.text.push_u64(mut a.place, a.pulse_us)
