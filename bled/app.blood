@@ -17,6 +17,8 @@ pub struct App {
     caret: u64 = 0
     first: u64 = 0
     last: u64 = 0
+    /// How long the last event took to become a frame. Each frame shows the time of the one before,
+    /// since its own isn't known until it's finished.
     pulse_us: u64 = 0
     pulse: str = ""
 }
@@ -45,6 +47,8 @@ pub fn App.prepare(mut a: App) {
     a.last = std.num.min(a.first + (a.text_h() / a.line_h).to_u64() + 2, n)
     a.syn.prepare(a.lines.view_of(), a.first, a.last)
     a.pulse.clear()
-    std.text.push_u64(mut a.pulse, a.pulse_us)
-    a.pulse.push(" us")
+    if a.pulse_us > 0 {
+        std.text.push_u64(mut a.pulse, a.pulse_us)
+        a.pulse.push(" us")
+    }
 }

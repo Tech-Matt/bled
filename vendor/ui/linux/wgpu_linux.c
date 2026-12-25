@@ -37,6 +37,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
 #include <time.h>
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
+#include <dirent.h>
 
 // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
 #include "shaders_wgsl.h"
@@ -732,6 +733,63 @@ static pthread_mutex_t g_instance_mu = PTHREAD_MUTEX_INITIALIZER;
 static WGPUInstance    g_instance;
 static uint32_t        g_instance_refs;
 
+static bool card_line(const char *path, const char *want) {
+    char buf[32] = { 0 };
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    return n >= strlen(want) && strncmp(buf, want, strlen(want)) == 0;
+}
+
+static bool has_driver(const char *a, const char *b) {
+    static const char *dirs[] = { "/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d" };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        DIR *d = opendir(dirs[i]);
+        if (!d) continue;
+        bool found = false;
+        for (struct dirent *e; !found && (e = readdir(d));) {
+            found = strncmp(e->d_name, a, strlen(a)) == 0 || strncmp(e->d_name, b, strlen(b)) == 0;
+        }
+        closedir(d);
+        if (found) return true;
+    }
+    return false;
+}
+
+// True on a laptop whose NVIDIA card has no screen of its own while another GPU does. Loading
+// NVIDIA's driver there takes 40 ms of our launch, only for us to pick the other GPU anyway.
+//
+// Anyone who asked for a certain GPU through the usual variables gets what they asked for, and
+// BLED_ALL_GPUS=1 turns this off.
+static bool nvidia_is_idle(void) {
+    static const char *asked[] = { "BLED_ALL_GPUS", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_LOADER_DRIVERS_DISABLE",
+        "VK_LOADER_DRIVERS_SELECT", "__NV_PRIME_RENDER_OFFLOAD", "DRI_PRIME", "MESA_VK_DEVICE_SELECT" };
+    for (size_t i = 0; i < sizeof(asked) / sizeof(asked[0]); i++) if (getenv(asked[i])) return false;
+    DIR *d = opendir("/sys/class/drm");
+    if (!d) return false;
+    bool nvidia = false, nvidia_screen = false, other_screen = false;
+    for (struct dirent *e; (e = readdir(d));) {
+        char path[512];
+        if (strncmp(e->d_name, "card", 4) != 0) continue;
+        bool connector = strchr(e->d_name, '-') != NULL;
+        // A connector's "device" is its card, and that card's "device" is the PCI one.
+        snprintf(path, sizeof(path), "/sys/class/drm/%s/device/%svendor", e->d_name, connector ? "device/" : "");
+        bool nv = card_line(path, "0x10de");
+        if (!connector) {
+            nvidia |= nv;
+            continue;
+        }
+        bool usable = nv || (card_line(path, "0x1002") && has_driver("radeon", "amd")) || (card_line(path, "0x8086") && has_driver("intel", "intel"));
+        snprintf(path, sizeof(path), "/sys/class/drm/%s/status", e->d_name);
+        if (!card_line(path, "connected")) continue;
+        nvidia_screen |= nv;
+        other_screen |= usable && !nv;
+    }
+    closedir(d);
+    return nvidia && !nvidia_screen && other_screen;
+}
+
 static WGPUInstance acquire_instance(void) {
     pthread_mutex_lock(&g_instance_mu);
     if (!g_instance) {
@@ -740,7 +798,11 @@ static WGPUInstance acquire_instance(void) {
         // window waits for it.
         WGPUInstanceExtras extras = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan };
         idesc.nextInChain = &extras.chain;
+        bool skip = nvidia_is_idle();
+        if (skip) setenv("VK_LOADER_DRIVERS_DISABLE", "nvidia*", 1);
         g_instance = wgpuCreateInstance(&idesc);
+        // Programs we start later, such as a terminal, shouldn't inherit our choice.
+        if (skip) unsetenv("VK_LOADER_DRIVERS_DISABLE");
     }
     WGPUInstance instance = g_instance;
     if (instance) g_instance_refs++;

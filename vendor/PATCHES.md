@@ -13,6 +13,7 @@ changes. After an upgrade, put back the ones upstream still doesn't have and run
 | Bigger, faster shape cache | `ui/linux/text_linux.c` | 512 text runs is less than one screen of code, and each lookup searched the font table twice | ours |
 | Cheaper text runs | `ui/gpu/paint_text.blood`, `encode.blood` | Hundreds of runs per frame each paid for three `pow` calls and a search | ours |
 | Fetch the next frame early | `ui/linux/wgpu_linux.c`, `wayland_linux.c`, `ui_linux.h`, test stubs | It cost up to 0.2 ms between a key press and its frame | ours |
+| Skip an idle NVIDIA card | `ui/linux/wgpu_linux.c` | Loading its driver took 40 ms of launch on laptops that draw with the other GPU. `BLED_ALL_GPUS=1` turns this off | ours |
 | Vulkan only | `ui/linux/wgpu_linux.c` | wgpu started OpenGL too, which slowed down launch | ours |
 
 We tried the text weight formula from #3937 and dropped it. It made light text 10% heavier than dark
