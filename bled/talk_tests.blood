@@ -89,3 +89,38 @@ test "what's selected goes along with the question" {
         std.test.TempDir.close_quiet(move dir)
     }
 }
+
+test "the panel always has a button for the next step" {
+    provide { std.sys.Host } {
+        let a = App.new(.None, 1)
+        a.w = 1100.0
+        a.h = 720.0
+        a.tools = "/nowhere"
+        a.conf.agent = "claude"
+        a.act(.Agent)
+        a.prepare()
+        // A big download waits for the button.
+        assert a.chat.state == .Off && a.presses().1[0].act == .Connect && a.presses().1[0].label.contains("Download")
+        let b = a.chat_box()
+        let f = a.foot()
+        assert a.spot(b.x + 40.0, b.y + f.press_y + 5.0) == .Talk { what: .Choice { n: 0 } }
+        a.press_chat(b.x + 40.0, b.y + f.press_y + 5.0)
+        assert a.chat.state == .Starting && a.presses().1.is_empty()
+        a.chat.step(.Fetching)
+        assert a.presses().1[0].act == .Cancel
+        hear(mut a, .Ready { embeds: true, logins: [bled.acp.Login { id: "w", name: "Web", command: [] }] })
+        hear(mut a, .Refused { id: 2, why: "no", login: true })
+        assert a.presses().1[0].label == "Log in with Web"
+        a.key('1')
+        assert a.chat.state == .LoggingIn && wish(mut a).contains("authenticate")
+        hear(mut a, .Welcome)
+        hear(mut a, .Opened { session: "s", knobs: [bled.acp.Knob { id: "m", kind: "model", name: "Model", value: "x", options: [bled.acp.Mode { id: "x", name: "X" }, bled.acp.Mode { id: "y", name: "Y" }] }] })
+        // The small buttons: the model opens a list right over it, and a click in there changes it.
+        let strip = a.strip()
+        assert strip.len() == 2 && strip[0].what == .Send && strip[1].what == .Knob { n: 0 }
+        a.press_chat(b.x + strip[1].x + 4.0, b.y + a.foot().strip_y + 8.0)
+        let .Some(k) = a.knob_box() else { assert false; return }
+        a.press_chat(k.0.x + 10.0, k.0.y + 4.0 + a.item_h() * 1.5)
+        assert a.chat.menu is .None && a.chat.knobs[0].value == "y" && wish(mut a).contains("\"value\":\"y\"")
+    }
+}

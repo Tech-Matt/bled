@@ -7,13 +7,22 @@ that uses the account you already have with it. They talk through the
 
 | Name | What it runs |
 |---|---|
-| `claude` | `npx -y @agentclientprotocol/claude-agent-acp@0.119.2` |
-| `codex` | `npx -y @agentclientprotocol/codex-acp@2.18.0` |
+| `claude` | `@agentclientprotocol/claude-agent-acp` 0.119.2 from npm |
+| `codex` | `@agentclientprotocol/codex-acp` 2.18.0 from npm |
 | `gemini` | `gemini --acp` |
 | `opencode` | `opencode acp` |
 | `copilot` | `copilot --acp` |
 
-`npx` downloads its two the first time. If an agent doesn't know you yet, the panel says how to log in.
+Bled downloads the first two when you press the button for it, about 400 MB each, into
+`~/.local/share/bled/agents`. It needs `npm` for that. You can delete that folder whenever you like. The
+others have to be installed already, and the list says which ones are.
+
+If the agent doesn't know you, there's a button to log in, and that opens your browser. Gemini is
+different: with an old login it opens the browser by itself and says nothing until you're done, so after a
+few seconds the panel tells you to look there.
+
+The buttons under the box you type in add the file you're in, and change the mode, the model and whatever
+else the agent lets you change.
 
 ## Keys
 
@@ -21,9 +30,10 @@ that uses the account you already have with it. They talk through the
 |---|---|
 | `Space a` | opens the panel, or goes to it. With lines selected, they go along with your message |
 | Enter | sends. Shift-Enter starts a new line |
-| `1` to `9` | answers a question |
+| `1` to `9` | presses the big button with that number, for example to answer a question |
 | Escape | stops the agent. If nothing is running, goes back to the text |
 | Ctrl-O | goes back to the text while the agent works on |
+| Tab | opens the list of modes, then the one of models, and so on |
 | Shift-Tab | the agent's next mode, like "plan" |
 | Ctrl-N | starts over with an empty conversation |
 | Ctrl-Shift-C, Ctrl-Shift-V | copies its last answer, pastes |

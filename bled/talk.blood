@@ -4,6 +4,11 @@ namespace bled.app
 
 /// The line with the name at the top of the panel.
 pub const TALK_H: f32 = 28.0
+/// One of the big buttons under the conversation, and the line of small ones at the bottom.
+pub const PRESS_H: f32 = 30.0
+pub const STRIP_H: f32 = 34.0
+/// After this many seconds without an answer, the panel says what it's probably waiting for.
+priv const LONG: u64 = 5
 /// The most lines the box you type in grows to.
 priv const BOX: u64 = 8
 
@@ -32,15 +37,136 @@ pub fn App.typing(a: App) -> (Vec<bled.chat.Row>, u64, u64) {
     (move rows, line, col)
 }
 
-/// How many lines there are under the conversation: the answers to choose from, the pieces of files that go
-/// along, and the box.
-pub fn App.foot_rows(a: App) -> (u64, u64, u64) {
-    let choices = if a.chat.asks.is_empty() { 0 } else { a.chat.asks[0].choices.len() + 1 }
-    (choices, if a.chat.scraps.is_empty() { 0 } else { 1 }, std.num.min(a.typing().0.len(), BOX))
+/// What a big button does.
+@derive(Copy, Eq)
+pub enum Do { Allow { n: u64 }, Login { n: u64 }, Connect, Other, Cancel, Link }
+pub struct Press { label: str, act: Do, strong: bool }
+
+priv fn press(label: str, act: Do, strong: bool) -> Press { Press { label: label.clone(), act, strong } }
+
+/// The big buttons and what stands over them. There's always one for the next thing to do, so nobody has
+/// to guess what the panel is waiting for.
+pub fn App.presses(a: App) -> (str, Vec<Press>) {
+    let c = a.chat
+    let out: Vec<Press> = []
+    if !c.asks.is_empty() {
+        for n in 0..c.asks[0].choices.len() { out.push(press(c.asks[0].choices[n].name, .Allow { n }, n == 0)) }
+        return ("Is that all right?", move out)
+    }
+    match c.state {
+        .Idle | .Busy => ("", move out)
+        .Fetching => { out.push(press("Cancel", .Cancel, false)); ("Downloading what Bled needs to talk to ${c.name}. It's about 400 MB and only this once, so it can take a few minutes. ${c.secs} s so far.", move out) }
+        .LoggingIn => {
+            if !c.link.is_empty() { out.push(press("Copy the link", .Link, false)) }
+            out.push(press("Cancel", .Cancel, false))
+            ("There should be a page in your browser now where you can log in. This goes on by itself when you're done there.", move out)
+        }
+        .Starting => {
+            if c.secs < LONG { return ("", move out) }
+            out.push(press("Cancel", .Cancel, false))
+            ("${c.name} hasn't said anything for ${c.secs} s. Have a look at your browser: it may have opened a page there for you to log in.", move out)
+        }
+        .Locked => {
+            for n in 0..c.logins.len() { out.push(press(if c.logins[n].name.contains("og in") { c.logins[n].name.clone() } else { "Log in with ${c.logins[n].name}" }, .Login { n }, n == 0)) }
+            out.push(press("Try again", .Connect, c.logins.is_empty()))
+            out.push(press("Another agent", .Other, false))
+            ("${c.name} doesn't know who you are yet.", move out)
+        }
+        .Off => {
+            let name = a.conf.agent
+            let (title, first) = match a.have(name) {
+                0 => ("$name isn't installed here.${if bled.agent.known(name) is .Some(i) { " This gets it: ${bled.agent.KNOWN[i].get}" } else { "" }}", "Try again")
+                1 => ("To talk to $name, Bled needs to download its connector from npm. That's about 400 MB, and only once.", "Download and connect")
+                _ => ("", "Connect to $name")
+            }
+            out.push(press(first, .Connect, true))
+            out.push(press("Another agent", .Other, false))
+            (title, move out)
+        }
+    }
 }
 
-/// Where that part begins, from the top of the panel.
-pub fn App.foot_y(a: App) -> f32 { let (c, s, t) = a.foot_rows(); a.chat_box().h - (c + s + t).to_f32() * a.line_h - 18.0 }
+/// Everything under the conversation, from the top of the panel: the big buttons, the pieces of files that
+/// go along, the box you type in, and the small buttons.
+pub struct Foot {
+    top: f32
+    says: str
+    lines: Vec<bled.chat.Row>
+    list: Vec<Press>
+    press_y: f32
+    scrap_y: f32
+    type_y: f32
+    strip_y: f32
+    rows: Vec<bled.chat.Row>
+    /// The first line of the box that shows, how many do, and where the cursor is.
+    first: u64
+    room: u64
+    at: u64
+    col: u64
+}
+
+pub fn App.foot(a: App) -> Foot {
+    let (says, list) = a.presses()
+    let lines: Vec<bled.chat.Row> = []
+    if !says.is_empty() { bled.chat.fold(mut lines, says, 0, a.chat_cols(), .Plain) }
+    let (rows, at, col) = a.typing()
+    let room = std.num.min(rows.len(), BOX)
+    let strip_y = a.chat_box().h - STRIP_H
+    let type_y = strip_y - 4.0 - room.to_f32() * a.line_h
+    let scrap_y = type_y - (if a.chat.scraps.is_empty() { 0.0 } else { a.line_h + 2.0 })
+    let press_y = scrap_y - list.len().to_f32() * PRESS_H - (if list.is_empty() { 0.0 } else { 6.0 })
+    let top = press_y - lines.len().to_f32() * a.line_h - (if lines.is_empty() { 6.0 } else { 12.0 })
+    Foot { top, says: move says, lines: move lines, list: move list, press_y, scrap_y, type_y, strip_y, rows: move rows, first: if at >= room { at + 1 - room } else { 0 }, room, at, col }
+}
+
+/// One of the small buttons at the bottom.
+pub struct Small { what: Part, label: str, x: f32, w: f32, strong: bool }
+
+pub fn App.strip(a: App) -> Vec<Small> {
+    let out: Vec<Small> = []
+    let c = a.chat
+    if c.state != .Idle && c.state != .Busy { return out }
+    let end = a.chat_w() - bled.pane.PAD
+    let w = 6.0 * a.cell_w
+    let busy = c.state == .Busy
+    out.push(Small { what: .Send, label: if busy { "Stop" } else { "Send" }, x: end - w, w, strong: busy || !c.input.is_empty() })
+    end -= w + 6.0
+    let x = bled.pane.PAD
+    if a.has_file() { out.push(Small { what: .File, label: "+ File", x, w: 8.0 * a.cell_w, strong: false }); x += 8.0 * a.cell_w + 6.0 }
+    // The narrower the panel, the fewer of these there are. The mode and the model come first.
+    for kind in ["mode", "model", ""] {
+        for n in 0..c.knobs.len() {
+            let k = c.knobs[n]
+            if (kind.is_empty() && (k.kind == "mode" || k.kind == "model")) || (!kind.is_empty() && k.kind != kind) { continue }
+            let label = "${bled.paint.clip(k.options[k.now()].name, 14)} ▾"
+            let w = (bled.vim.cells(label) + 2).to_f32() * a.cell_w
+            if x + w > end { return out }
+            out.push(Small { what: .Knob { n }, label: move label, x, w, strong: false })
+            x += w + 6.0
+        }
+    }
+    out
+}
+
+/// There's a file to show to the agent, and it doesn't come along yet.
+priv fn App.has_file(a: App) -> bool {
+    let path = a.docs[a.doc()].path
+    if a.is_empty() || path.is_empty() { return false }
+    for s in a.chat.scraps { if s.path == path && s.from == 1 { return false } }
+    true
+}
+
+/// The list of a setting, right over its button: where it is in the window, its first line, and how many fit.
+pub fn App.knob_box(a: App) -> Option<(Area, u64, u64)> {
+    let .Some(i) = a.chat.menu else { return .None }
+    if i >= a.chat.knobs.len() || !a.chat.on { return .None }
+    let all = a.chat.knobs[i].options.len()
+    let b = a.chat_box()
+    let bottom = a.foot().strip_y
+    let n = std.num.clamp(((bottom - TALK_H - 8.0) / a.item_h()).to_u64(), 1, all)
+    let h = n.to_f32() * a.item_h() + 8.0
+    .Some((Area { x: b.x + bled.pane.PAD, y: b.y + bottom - h, w: b.w - bled.pane.PAD * 2.0, h }, if a.chat.menu_at >= n { a.chat.menu_at + 1 - n } else { 0 }, n))
+}
 
 /// Everyone who can be picked: your own agents first.
 pub fn App.agent_count(a: App) -> u64 { a.conf.agents.len() + bled.agent.KNOWN.len }
@@ -49,18 +175,34 @@ pub fn App.agent_name(a: App, n: u64) -> (str, str) {
     if n < own { (a.conf.agents[n].name.clone(), "yours") } else { (bled.agent.KNOWN[n - own].name.clone(), bled.agent.KNOWN[n - own].about.clone()) }
 }
 
+/// 0 if an agent isn't installed, 1 if Bled has to download something first, 2 if it's ready.
+pub fn App.have(a: App, name: str) -> u8 {
+    for n in 0..std.num.min(a.agent_count(), a.chat.have.len()) { let (x, _) = a.agent_name(n); if x == name { return a.chat.have[n] } }
+    2
+}
+
+/// Finds out who's here. It looks at the disk, so it only happens when the panel opens or something changed.
+fn App.look_for_agents(mut a: App) needs { std.sys.Fs } {
+    let out: Vec<u8> = []
+    for _h in a.conf.agents { out.push(2) }
+    for k in bled.agent.KNOWN {
+        out.push(if k.pack.is_empty() { if bled.agent.find(k.program, a.paths) { 2 } else { 0 } } else if std.sys.Fs.exists(bled.agent.tool(a.tools, k.pack, k.program)) catch { _ => false } { 2 } else { 1 })
+    }
+    a.chat.have = move out
+}
+
 /// You still have to say who you want to talk to.
 pub fn App.is_picking(a: App) -> bool { a.chat.on && a.conf.agent.is_empty() && a.chat.state == .Off }
 
 fn App.prepare_chat(mut a: App) {
     if !a.chat.on { return }
     let cols = a.chat_cols()
-    let room = std.num.max((a.foot_y() - TALK_H - 6.0) / a.line_h, 1.0).to_u64()
+    let room = std.num.max((a.foot().top - TALK_H - 6.0) / a.line_h, 1.0).to_u64()
     a.chat.prepare(cols, room)
 }
 
 /// Opens the panel, or goes there. With something selected, that comes along.
-fn App.open_chat(mut a: App) {
+fn App.open_chat(mut a: App) needs { std.sys.Fs } {
     let d = a.doc()
     let doc = a.docs[d]
     if !a.is_empty() && doc.vim.is_visual() && !doc.path.is_empty() {
@@ -75,26 +217,39 @@ fn App.open_chat(mut a: App) {
     a.chat.on = true
     a.tree.has_keys = false
     a.chat.has_keys = true
-    if a.chat.state == .Off && a.chat.list.is_empty() && !a.conf.agent.is_empty() { a.start_agent() }
+    a.look_for_agents()
+    // A big download only starts when you press the button for it.
+    if a.chat.state == .Off && a.chat.list.is_empty() && !a.conf.agent.is_empty() && a.have(a.conf.agent) == 2 { a.start_agent([]) }
 }
 
 /// The same key opens it and puts it away.
-fn App.toggle_chat(mut a: App) { if a.chat.on && a.chat.has_keys { a.close_chat() } else { a.open_chat() } }
+fn App.toggle_chat(mut a: App) needs { std.sys.Fs } { if a.chat.on && a.chat.has_keys { a.close_chat() } else { a.open_chat() } }
 pub fn App.close_chat(mut a: App) { a.chat.on = false; a.chat.has_keys = false }
 
-/// The names in `$PATH` belong to the agent's task, so all that's decided here is which program it is.
-fn App.start_agent(mut a: App) {
+/// Puts the file you're in next to your message.
+priv fn App.add_file(mut a: App) {
+    if !a.has_file() { return }
+    let d = a.docs[a.doc()]
+    let r = d.vim.buf.rope
+    if r.len() > 500_000 { a.note = "That's too big to send along. The agent can open it by itself"; return }
+    let text = ""
+    r.to_text(0, r.len(), mut text)
+    a.chat.scraps.push(bled.acp.Scrap { path: d.path.clone(), from: 1, to: r.line_of(r.len()) + 1, text: move text })
+}
+
+/// `login` is a program to run first, for when you have to log in. The names in `$PATH` belong to the agent's task, so all that's decided here is which program it is.
+fn App.start_agent(mut a: App, login: [str]) {
     let name = a.conf.agent.clone()
     a.chat.root = "${a.root}/"
     let folder = if a.root.is_empty() { "." } else { a.root.clone() }
     for h in a.conf.agents {
-        if h.name == name { let how = bled.agent.Launch { name: h.name.clone(), program: h.command.clone(), args: h.args.clone(), env: h.env.clone(), folder: move folder, servers: a.conf.servers.clone() }; a.chat.start(how); return }
+        if h.name == name { let how = bled.agent.Launch { name: h.name.clone(), program: h.command.clone(), args: h.args.clone(), env: h.env.clone(), folder: move folder, servers: a.conf.servers.clone(), login: login.to_vec() }; a.chat.start(how); return }
     }
     let .Some(i) = bled.agent.known(name) else { a.chat.say("There's no agent called $name in the settings"); return }
     let k = bled.agent.KNOWN[i]
     let args: Vec<str> = []
-    for w in std.text.split(k.args, " ") { args.push(w.clone()) }
-    a.chat.start(bled.agent.Launch { name: move name, program: k.program.clone(), args: move args, env: [], folder: move folder, servers: a.conf.servers.clone() })
+    for w in std.text.split(k.args, " ") { if !w.is_empty() { args.push(w.clone()) } }
+    a.chat.start(bled.agent.Launch { name: move name, program: k.program.clone(), args: move args, env: [], folder: move folder, servers: a.conf.servers.clone(), pack: k.pack.clone(), home: a.tools.clone(), state: a.state.clone() ?? "", login: login.to_vec() })
 }
 
 /// Takes the `n`th agent from the list and remembers it.
@@ -103,11 +258,27 @@ pub fn App.pick_agent(mut a: App, n: u64) needs { std.sys.Fs } {
     a.conf.agent = name.clone()
     a.keep(.Set { path: "agent", raw_value: move name, as_string: true })
     a.chat.list.clear()
-    a.start_agent()
+    if a.have(a.conf.agent) > 0 { a.start_agent([]) }
+}
+
+/// One of the big buttons.
+pub fn App.push_button(mut a: App, n: u64) needs { std.sys.Fs } {
+    let (_, list) = a.presses()
+    if n >= list.len() { return }
+    match list[n].act {
+        .Allow { n } => a.chat.choose(n), .Cancel => a.chat.cancel(), .Other => a.other_agent()
+        .Link => { a.clip = a.chat.link.clone() }
+        .Connect => { a.look_for_agents(); if a.have(a.conf.agent) > 0 { a.start_agent([]) } }
+        .Login { n } => {
+            if a.chat.logins[n].command.is_empty() { a.chat.log_in(n); return }
+            let command = a.chat.logins[n].command.clone()
+            a.start_agent(command.view_of())
+        }
+    }
 }
 
 /// Back to the list of agents.
-pub fn App.other_agent(mut a: App) {
+pub fn App.other_agent(mut a: App) needs { std.sys.Fs } {
     a.chat.orders.push(.Stop)
     a.chat.stop()
     let waiting = std.mem.take(mut a.chat.orders)
@@ -121,6 +292,7 @@ pub fn App.other_agent(mut a: App) {
     a.chat.on = true
     a.chat.has_keys = true
     a.conf.agent = ""
+    a.look_for_agents()
 }
 
 fn App.chat_key(mut a: App, k: u32) needs { std.sys.Fs } {
@@ -133,12 +305,25 @@ fn App.chat_key(mut a: App, k: u32) needs { std.sys.Fs } {
         }
         return
     }
-    if !a.chat.asks.is_empty() && a.chat.input.is_empty() && k >= '1' && k <= '9' { a.chat.choose((k - '1').to_u64()); return }
+    if a.chat.menu is .Some(i) {
+        let n = a.chat.knobs[i].options.len()
+        match k {
+            'j' | bled.vim.K_DOWN => { a.chat.menu_at = (a.chat.menu_at + 1) % n }, 'k' | bled.vim.K_UP => { a.chat.menu_at = (a.chat.menu_at + n - 1) % n }
+            bled.vim.ENTER => a.chat.turn_knob(i, a.chat.menu_at), bled.vim.ESC | 'q' => { a.chat.menu = .None }
+            // Tab goes on to the next setting, and after the last one it's over.
+            '\t' => { if i + 1 < a.chat.knobs.len() { a.chat.open_menu(i + 1) } else { a.chat.menu = .None } }
+            _ => ()
+        }
+        return
+    }
+    if k == '\t' { a.chat.open_menu(0); return }
+    if a.chat.input.is_empty() && k >= '1' && k <= '9' { let n = (k - '1').to_u64(); if n < a.presses().1.len() { a.push_button(n); return } }
     match k {
         // First it stops the agent, and once nothing is running it goes back to the text.
         bled.vim.ESC => { if a.chat.state == .Busy { a.chat.stop() } else { a.chat.has_keys = false } }
         bled.vim.ENTER => {
-            if a.chat.state == .Off { a.chat.waiting = !a.chat.input.trim().is_empty(); a.start_agent() }
+            // What you typed gets sent when it's there.
+            if a.chat.state == .Off || a.chat.state == .Locked { a.chat.waiting = !a.chat.input.trim().is_empty(); a.push_button(0) }
             else if a.chat.state == .Busy { a.note = "It's still working. Escape stops it" }
             else { let _ = a.chat.send() }
         }
@@ -154,24 +339,25 @@ fn App.chat_key(mut a: App, k: u32) needs { std.sys.Fs } {
 pub fn App.chat_spot(a: App, x: f32, y: f32) -> Spot {
     let b = a.chat_box()
     let (px, py) = (x - b.x, y - b.y)
+    if a.knob_box() is .Some(k) {
+        let (m, first, n) = k
+        if x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h { return .Talk { what: .Value { n: first + std.num.min((std.num.max(y - m.y - 4.0, 0.0) / a.item_h()).to_u64(), n - 1) } } }
+    }
     if py < TALK_H {
         if px >= b.w - CROSS_W { return .Talk { what: .Close } }
-        if px >= b.w - CROSS_W - 5.0 * a.cell_w { return if a.is_picking() { .None } else { .Talk { what: .New } } }
         if a.is_picking() { return .None }
-        let name = bled.pane.PAD + (a.chat.name.len() + 1).to_f32() * a.cell_w
-        if px < name { return .Talk { what: .Who } }
-        return if a.chat.modes.len() > 1 && px < name + (bled.vim.cells(a.chat.mode_name()) + 1).to_f32() * a.cell_w { .Talk { what: .Mode } } else { .None }
+        if px >= b.w - CROSS_W - 6.0 * a.cell_w { return .Talk { what: .New } }
+        return if px < bled.pane.PAD + (a.conf.agent.len() + 3).to_f32() * a.cell_w { .Talk { what: .Who } } else { .None }
     }
     if a.is_picking() {
         let n = (py - TALK_H - a.line_h * 2.5) / a.item_h()
         return if n >= 0.0 && n.to_u64() < a.agent_count() { .Talk { what: .Pick { n: n.to_u64() } } } else { .None }
     }
-    let foot = a.foot_y() + 6.0
-    if py >= foot {
-        let n = ((py - foot) / a.line_h).to_u64()
-        let (choices, scraps, _) = a.foot_rows()
-        if choices > 0 && n >= 1 && n < choices { return .Talk { what: .Choice { n: n - 1 } } }
-        if scraps > 0 && n == choices { return .Talk { what: .Scraps } }
+    let f = a.foot()
+    if py >= f.top {
+        if py >= f.strip_y { for s in a.strip() { if px >= s.x && px < s.x + s.w { return .Talk { what: s.what } } }; return .None }
+        if !a.chat.scraps.is_empty() && py >= f.scrap_y && py < f.type_y { return .Talk { what: .Scraps } }
+        if py >= f.press_y && !f.list.is_empty() { let n = ((py - f.press_y) / PRESS_H).to_u64(); if n < f.list.len() { return .Talk { what: .Choice { n } } } }
         return .None
     }
     let n = ((py - TALK_H - 6.0) / a.line_h)
@@ -182,10 +368,14 @@ pub fn App.chat_spot(a: App, x: f32, y: f32) -> Spot {
 pub fn App.press_chat(mut a: App, x: f32, y: f32) needs { std.sys.Fs } {
     a.tree.has_keys = false
     a.chat.has_keys = true
-    let .Talk { what } = a.chat_spot(x, y) else { return }
+    let open = a.chat.menu
+    let .Talk { what } = a.chat_spot(x, y) else { a.chat.menu = .None; return }
+    match what { .Knob { .. } | .Value { .. } => (), _ => { a.chat.menu = .None } }
     match what {
-        .Close => a.close_chat(), .New => a.chat.again(), .Who => a.other_agent(), .Mode => a.chat.next_mode()
-        .Pick { n } => a.pick_agent(n), .Choice { n } => a.chat.choose(n), .Scraps => a.chat.scraps.clear()
+        .Close => a.close_chat(), .New => a.chat.again(), .Who => a.other_agent()
+        .Pick { n } => a.pick_agent(n), .Choice { n } => a.push_button(n), .Scraps => a.chat.scraps.clear(), .File => a.add_file()
+        .Send => { if a.chat.state == .Busy { a.chat.stop() } else { let _ = a.chat.send() } }
+        .Knob { n } => a.chat.open_menu(n), .Value { n } => { if open is .Some(i) { a.chat.turn_knob(i, n) } }
         .Entry { n } => { a.chat.list[n].open = !a.chat.list[n].open }
     }
 }
@@ -223,7 +413,8 @@ priv fn App.answer_agent(mut a: App, line: str) { a.chat.orders.push(.Say { line
 pub fn App.hear_agent(mut a: App, move news: bled.agent.News) -> bool needs { std.sys.Fs } {
     if news.run != a.chat.run { return false }
     match move news.what {
-        .Trouble { why } => a.chat.say(why), .Gone { why } => a.chat.gone(why)
+        .Trouble { why } => a.chat.say(why), .Gone { why } => { a.chat.gone(why); a.look_for_agents() }
+        .Now { step } => a.chat.step(step), .Link { url } => { a.chat.link = move url }
         .Heard { heard } => match move heard {
             .Read { id, path, line, limit } => {
                 let .Some(p) = a.inside(path) else { a.answer_agent(bled.acp.refuse(id, -32602, "$path isn't in this project")); return false }

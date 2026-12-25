@@ -2,8 +2,8 @@ namespace bled.acp
 
 test "what an agent says turns into something we can use" {
     assert hear("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[{\"id\":\"x\",\"name\":\"Log in\"}]}}") is .Ready { embeds: true, .. }
-    let .Opened { session, mode, modes, .. } = hear("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}}") else { assert false; return }
-    assert session == "s1" && mode == "ask" && modes.len() == 2 && modes[1].name == "Code"
+    let .Opened { session, knobs } = hear("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}}") else { assert false; return }
+    assert session == "s1" && knobs.len() == 1 && knobs[0].kind == "mode" && knobs[0].value == "ask" && knobs[0].options[1].name == "Code"
     let .Text { who, text } = hear("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ciao \\u00e8\"}}}}") else { assert false; return }
     assert who == .Agent && text == "ciao è"
     let .Finished { id, reason } = hear("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"stopReason\":\"end_turn\"}}") else { assert false; return }
@@ -13,8 +13,24 @@ test "what an agent says turns into something we can use" {
 }
 
 test "modes can also come as a setting" {
-    let .Opened { mode, modes, knob, .. } = hear("{\"id\":2,\"result\":{\"sessionId\":\"s\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"x\",\"options\":[]},{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"Build\"},{\"value\":\"plan\",\"name\":\"Plan\"}]}]}}") else { assert false; return }
-    assert knob == "mode" && mode == "build" && modes.len() == 2 && modes[1].id == "plan"
+    let .Opened { knobs, .. } = hear("{\"id\":2,\"result\":{\"sessionId\":\"s\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"x\",\"options\":[]},{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"Build\"},{\"value\":\"plan\",\"name\":\"Plan\"}]}]}}") else { assert false; return }
+    // A list with nothing to choose from isn't worth a button.
+    assert knobs.len() == 1 && knobs[0].id == "mode" && knobs[0].value == "build" && knobs[0].options[1].id == "plan"
+    assert turn(9, "s", knobs[0], "plan").contains("\"method\":\"session/set_config_option\"") && turn(9, "s", knobs[0], "plan").contains("\"configId\":\"mode\",\"value\":\"plan\"")
+    // Both ways at once, like claude does it, and a list in groups.
+    let .Opened { knobs: both, .. } = hear("{\"id\":2,\"result\":{\"sessionId\":\"s\",\"modes\":{\"currentModeId\":\"a\",\"availableModes\":[{\"id\":\"a\"},{\"id\":\"b\"}]},\"configOptions\":[{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"a\",\"options\":[{\"value\":\"a\"},{\"value\":\"b\"}]},{\"id\":\"m\",\"category\":\"model\",\"currentValue\":\"y\",\"options\":[{\"group\":\"g\",\"options\":[{\"value\":\"x\",\"name\":\"X\"},{\"value\":\"y\",\"name\":\"Y\"}]}]}]}}") else { assert false; return }
+    assert both.len() == 2 && both[0].id == "" && both[1].kind == "model" && both[1].options[1].name == "Y"
+    assert turn(9, "s", both[0], "b").contains("\"method\":\"session/set_mode\"")
+}
+
+test "the logins that work with a click are the ones you get" {
+    let .Ready { logins, .. } = hear("{\"id\":1,\"result\":{\"authMethods\":[{\"id\":\"api-key\",\"name\":\"API Key\",\"_meta\":{\"api-key\":{}}},{\"id\":\"chat-gpt\",\"name\":\"ChatGPT\"},{\"id\":\"v\",\"name\":\"Vertex\",\"description\":\"Use an API key with it\"},{\"id\":\"sub\",\"name\":\"Subscription\",\"type\":\"terminal\",\"_meta\":{\"terminal-auth\":{\"command\":\"node\",\"args\":[\"x\",\"login\"]}}}]}}") else { assert false; return }
+    assert logins.len() == 2 && logins[0].id == "chat-gpt" && logins[0].command.is_empty()
+    assert logins[1].command.len() == 3 && logins[1].command[2] == "login"
+    assert hear("{\"id\":3,\"result\":{}}") is .Welcome
+    assert hear("{\"method\":\"auth/status_update\",\"params\":{\"state\":\"unauthenticated\"}}") is .Account { known: false, .. }
+    let .Account { label, .. } = hear("{\"method\":\"auth/status_update\",\"params\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"Old\"},{\"label\":\"Pro\",\"active\":true}]}}") else { assert false; return }
+    assert label == "Pro"
 }
 
 test "nonsense is nothing, and an unknown question gets told so" {

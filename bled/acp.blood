@@ -5,16 +5,25 @@
 /// runs in the background, because an agent can send a whole file in one line.
 namespace bled.acp
 
-/// The numbers of our first two questions. Every message you send gets a higher one.
+/// The numbers of our first questions. Every message you send gets a higher one.
 pub const HELLO: u64 = 1
 pub const OPEN: u64 = 2
+pub const LOGIN: u64 = 3
+pub const FIRST: u64 = 4
 
 @derive(Copy, Eq)
 pub enum Who { Agent, Thought }
 @derive(Copy, Eq)
 pub enum Status { Waiting, Running, Done, Failed }
 
-pub struct Mode { id: str, name: str }
+/// One of the values a setting can have.
+pub struct Mode { id: str, name: str, about: str = "" }
+/// Something you can change about the agent, like its model or how much it does without asking. `id` is
+/// empty for the two that have messages of their own, from the time before agents had settings.
+pub struct Knob { id: str, kind: str, name: str, value: str, options: Vec<Mode> }
+/// A way to log in. With a `command`, that's a program to run. Without one the agent does it by itself
+/// when it's asked to, and usually that opens the browser.
+pub struct Login { id: str, name: str, command: Vec<str> }
 /// `yes` is true for the kinds that let the agent go on.
 pub struct Choice { id: str, name: str, yes: bool }
 pub struct Step { text: str, status: Status }
@@ -23,11 +32,13 @@ pub struct Step { text: str, status: Status }
 pub struct Tool { id: str, title: Option<str>, kind: Option<str>, status: Option<Status>, detail: Option<str> }
 
 pub enum Heard {
-    Ready { embeds: bool, logins: Vec<str> }
-    /// `knob` is empty if the agent has modes in the old way. In the new way they're one of its settings,
-    /// and that's what the setting is called.
-    Opened { session: str, mode: str, modes: Vec<Mode>, knob: str }
-    Knob { mode: str }
+    Ready { embeds: bool, logins: Vec<Login> }
+    Opened { session: str, knobs: Vec<Knob> }
+    Knobs { knobs: Vec<Knob> }
+    /// Whose account it uses, or that it has none.
+    Account { known: bool, label: str }
+    /// The login worked.
+    Welcome
     Finished { id: u64, reason: str }
     /// It said no to one of our questions.
     Refused { id: u64, why: str, login: bool }
@@ -69,29 +80,30 @@ pub fn hear(line: str) -> Heard {
         if n == HELLO {
             let embeds = false
             if r.get("agentCapabilities") is .Some(c) { if c.get("promptCapabilities") is .Some(p) { if p.get("embeddedContext") is .Some(b) { embeds = b.as_bool() ?? false } } }
-            let logins: Vec<str> = []
-            if r.get("authMethods") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(a) { logins.push(text_at(a, "name")) } } }
+            let logins: Vec<Login> = []
+            if r.get("authMethods") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(a) { if login(a) is .Some(l) { logins.push(move l) } } } }
             return .Ready { embeds, logins: move logins }
         }
         if n == OPEN {
-            let modes: Vec<Mode> = []
-            let mode = ""
-            if r.get("modes") is .Some(all) {
-                mode = text_at(all, "currentModeId")
-                if all.get("availableModes") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { modes.push(Mode { id: text_at(x, "id"), name: text_at(x, "name") }) } } }
-            }
-            let knob = ""
-            if r.get("configOptions") is .Some(all) { if modes.is_empty() { if knob_at(all) is .Some(at) { if all.at(at) is .Some(k) {
-                knob = text_at(k, "id")
-                mode = text_at(k, "currentValue")
-                if k.get("options") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { let id = text_at(x, "value"); if !id.is_empty() { modes.push(Mode { id: move id, name: text_at(x, "name") }) } } } }
-            } } } }
-            return .Opened { session: text_at(r, "sessionId"), mode: move mode, modes: move modes, knob: move knob }
+            let knobs: Vec<Knob> = []
+            old_knob(mut knobs, r, "modes", "mode", "Mode", "currentModeId", "availableModes", "id")
+            if r.get("configOptions") is .Some(all) { settings(mut knobs, all) }
+            old_knob(mut knobs, r, "models", "model", "Model", "currentModelId", "availableModels", "modelId")
+            return .Opened { session: text_at(r, "sessionId"), knobs: move knobs }
         }
+        if n == LOGIN { return .Welcome }
+        // After you changed a setting it sends all of them, because the others can depend on it.
+        if r.get("configOptions") is .Some(all) { let knobs: Vec<Knob> = []; settings(mut knobs, all); return .Knobs { knobs: move knobs } }
         return .Finished { id: n, reason: text_at(r, "stopReason") }
     }
     let Option.Some(p) = m.get("params") else { return if id.is_empty() { .Nothing } else { .Unknown { id: move id } } }
     match method {
+        "auth/status_update" => {
+            if text_at(p, "state") != "authenticated" { return .Account { known: false, label: "" } }
+            let label = ""
+            if p.get("accounts") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { if label.is_empty() || (if x.get("active") is .Some(on) { on.as_bool() ?? false } else { false }) { label = text_at(x, "label") } } } }
+            .Account { known: true, label: move label }
+        }
         "session/update" => if p.get("update") is .Some(u) { update(u) } else { .Nothing }
         "session/request_permission" => {
             let choices: Vec<Choice> = []
@@ -111,7 +123,7 @@ priv fn update(u: std.json.DocNode) -> Heard {
         "agent_thought_chunk" => said(u, .Thought)
         "tool_call" | "tool_call_update" => .Tool { tool: tool_of(u) }
         "config_option_update" => {
-            if u.get("configOptions") is .Some(all) { if knob_at(all) is .Some(at) { if all.at(at) is .Some(k) { return .Knob { mode: text_at(k, "currentValue") } } } }
+            if u.get("configOptions") is .Some(all) { let knobs: Vec<Knob> = []; settings(mut knobs, all); return .Knobs { knobs: move knobs } }
             .Nothing
         }
         "current_mode_update" => .Mode { id: text_at(u, "currentModeId") }
@@ -126,10 +138,56 @@ priv fn update(u: std.json.DocNode) -> Heard {
     }
 }
 
-/// Which of the agent's settings says how much it may do by itself.
-priv fn knob_at(list: std.json.DocNode) -> Option<u64> {
-    for i in 0..list.len() { if list.at(i) is .Some(o) { if text_at(o, "category") == "mode" { return .Some(i) } } }
-    .None
+/// The settings with a list to choose from. Some lists come in groups, and those are put together again.
+priv fn settings(mut out: Vec<Knob>, all: std.json.DocNode) {
+    for i in 0..all.len() {
+        let Option.Some(o) = all.at(i) else { continue }
+        let options: Vec<Mode> = []
+        if o.get("options") is .Some(list) {
+            for k in 0..list.len() {
+                let Option.Some(x) = list.at(k) else { continue }
+                if x.get("options") is .Some(inner) { for m in 0..inner.len() { if inner.at(m) is .Some(y) { option(mut options, y, "value") } } }
+                else { option(mut options, x, "value") }
+            }
+        }
+        let kind = text_at(o, "category")
+        // An agent can send its modes both ways. One button for them is enough.
+        let twice = false
+        for k in out { if k.kind == kind && k.id.is_empty() { twice = true } }
+        if options.len() > 1 && !twice { out.push(Knob { id: text_at(o, "id"), kind: move kind, name: text_at(o, "name"), value: text_at(o, "currentValue"), options: move options }) }
+    }
+}
+
+priv fn option(mut out: Vec<Mode>, x: std.json.DocNode, key: str) {
+    let id = text_at(x, key)
+    if id.is_empty() { return }
+    let name = text_at(x, "name")
+    out.push(Mode { name: if name.is_empty() { id.clone() } else { move name }, id: move id, about: text_at(x, "description") })
+}
+
+/// Modes and models as older agents send them, if there's no setting for that yet.
+priv fn old_knob(mut out: Vec<Knob>, r: std.json.DocNode, key: str, kind: str, name: str, now: str, list: str, id: str) {
+    for k in out { if k.kind == kind { return } }
+    let Option.Some(all) = r.get(key) else { return }
+    let options: Vec<Mode> = []
+    if all.get(list) is .Some(each) { for i in 0..each.len() { if each.at(i) is .Some(x) { option(mut options, x, id) } } }
+    if options.len() > 1 { out.push(Knob { id: "", kind: kind.clone(), name: name.clone(), value: text_at(all, now), options: move options }) }
+}
+
+/// A way to log in that works with a click. The ones that want a key typed in are left out: a key belongs
+/// in the environment or in the settings, and the panel is no place for it.
+priv fn login(a: std.json.DocNode) -> Option<Login> {
+    let command: Vec<str> = []
+    if a.get("_meta") is .Some(m) {
+        if !(m.get("api-key") is .None) || !(m.get("gateway") is .None) { return .None }
+        if m.get("terminal-auth") is .Some(t) {
+            command.push(text_at(t, "command"))
+            if t.get("args") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { command.push(x.as_str() ?? "") } } }
+        }
+    }
+    let kind = text_at(a, "type")
+    if kind == "env_var" || (kind == "terminal" && command.is_empty()) || text_at(a, "description").contains("API key") { return .None }
+    .Some(Login { id: text_at(a, "id"), name: text_at(a, "name"), command: move command })
 }
 
 priv fn said(u: std.json.DocNode, who: Who) -> Heard {
@@ -222,7 +280,7 @@ pub struct Scrap { path: str, from: u64, to: u64, text: str }
 priv fn q(s: str) -> str { std.json.encode(s) }
 
 pub fn hello() -> str {
-    "{\"jsonrpc\":\"2.0\",\"id\":$HELLO,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,\"writeTextFile\":true},\"terminal\":false},\"clientInfo\":{\"name\":\"bled\",\"title\":${q(bled.brand.NAME)},\"version\":${q(bled.brand.VERSION)}}}}"
+    "{\"jsonrpc\":\"2.0\",\"id\":$HELLO,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,\"writeTextFile\":true},\"terminal\":false,\"auth\":{\"terminal\":true},\"_meta\":{\"terminal-auth\":true}},\"clientInfo\":{\"name\":\"bled\",\"title\":${q(bled.brand.NAME)},\"version\":${q(bled.brand.VERSION)}}}}"
 }
 
 pub fn open(folder: str, servers: [Server]) -> str {
@@ -258,9 +316,13 @@ pub fn prompt(id: u64, session: str, text: str, scraps: [Scrap], embeds: bool) -
 }
 
 pub fn cancel(session: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${q(session)}}}" }
-pub fn set_mode(id: u64, session: str, mode: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":${q(session)},\"modeId\":${q(mode)}}}" }
+pub fn log_in(method: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$LOGIN,\"method\":\"authenticate\",\"params\":{\"methodId\":${q(method)}}}" }
 
-pub fn turn_knob(id: u64, session: str, knob: str, value: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":${q(session)},\"configId\":${q(knob)},\"value\":${q(value)}}}" }
+/// Changes one of the agent's settings.
+pub fn turn(id: u64, session: str, knob: Knob, value: str) -> str {
+    let (method, more) = if !knob.id.is_empty() { ("set_config_option", "\"configId\":${q(knob.id)},\"value\":${q(value)}") } else if knob.kind == "mode" { ("set_mode", "\"modeId\":${q(value)}") } else { ("set_model", "\"modelId\":${q(value)}") }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/$method\",\"params\":{\"sessionId\":${q(session)},$more}}"
+}
 
 /// Answers a question about permission. None means the whole turn was stopped.
 pub fn decide(id: str, choice: Option<str>) -> str {

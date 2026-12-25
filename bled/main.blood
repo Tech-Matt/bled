@@ -244,7 +244,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
     while !a.quit && win.sh.is_open() {
         // A save answers through a channel, and that can't wake us up. So while one is on its way we
         // look often, and otherwise we sleep until there's something to do.
-        let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if a.chat.is_busy() { 16 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
+        let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if a.chat.state == .Busy || a.chat.state == .Starting { 16 } else if a.chat.is_busy() { 100 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
         // Test scripts type like a person in a hurry, through the same queue as the real keys.
         if next < typed.len() {
             // Exactly the events a keyboard makes, so a script can't work where a person wouldn't.
@@ -269,9 +269,11 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
             }
         }
         if a.tick(a.now) { dirty = true }
+        if a.chat.tick(a.now) && a.chat.on { dirty = true }
         if a.held.len() > 0 { let n = a.held.len(); pump(mut win, mut a); if a.held.len() != n { dirty = true } }
         while news.try_recv() is .Ok(n) { if a.hear(move n) { dirty = true } }
         while words.try_recv() is .Ok(w) { if a.hear_agent(move w) { dirty = true } }
+        if !a.clip.is_empty() { a.note = if win.sh.clipboard_write(std.mem.replace(mut a.clip, "")) { "Copied" } else { "The clipboard didn't take that" }; dirty = true }
         while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
         if a.new_font { win.take_font(mut a); dirty = true }
         if dirty && !a.quit {
@@ -330,8 +332,11 @@ pub fn main() -> u8 {
         }
         let pid = std.os.current_pid()
         let state = if bench || shot { Option<str>.None } else { bled.home.state() }
+        let (paths, tools) = (std.sys.Env.var_non_empty("PATH") ?? "", "${bled.home.data() ?? "."}/agents")
         // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
         let a = bled.app.App.new(state.clone(), pid)
+        a.paths = move paths
+        a.tools = move tools
         // A benchmark with somebody's own settings couldn't be compared with anything.
         if !bench {
             a.conf_path = bled.config.place()

@@ -10,6 +10,14 @@ pub struct Launch {
     env: Vec<(str, str)>
     folder: str
     servers: Vec<bled.acp.Server>
+    /// The npm package `program` is in, or nothing if you have to have the program already, and the
+    /// folder where Bled keeps those.
+    pack: str = ""
+    home: str = ""
+    /// Where a Bled that runs leaves its mark, see `home.is_running`.
+    state: str = ""
+    /// A program that logs you in, to run before the agent.
+    login: Vec<str>
 }
 
 pub enum Order {
@@ -23,24 +31,47 @@ pub enum Order {
     Stop
 }
 
-pub enum What { Heard { heard: bled.acp.Heard }, Trouble { why: str }, Gone { why: str } }
+/// What it's busy with before there's an agent to talk to.
+@derive(Copy, Eq)
+pub enum Step { Fetching, LoggingIn, Starting }
+
+pub enum What { Heard { heard: bled.acp.Heard }, Trouble { why: str }, Gone { why: str }, Now { step: Step }, Link { url: str } }
 
 /// `run` says which agent this is from. The last words of one that was stopped shouldn't end up in the
 /// conversation with the next.
 pub struct News { run: u64, what: What }
 
-/// `args` has a space between one and the next.
-pub struct Known { name: str, about: str, program: str, args: str, login: str }
+/// `args` has a space between one and the next. `get` says how you'd install it, if Bled can't.
+pub struct Known { name: str, about: str, program: str, args: str, pack: str, get: str, login: str }
 
-/// The agents you can pick without any settings. The ones from npm have a fixed version, so what runs on
-/// your computer doesn't change by itself.
+/// The agents you can pick without any settings. The packages have a fixed version, so what runs on your
+/// computer doesn't change by itself.
 pub const KNOWN: [Known; 5] = [
-    Known { name: "claude", about: "Claude Code", program: "npx", args: "-y @agentclientprotocol/claude-agent-acp@0.119.2", login: "claude" },
-    Known { name: "codex", about: "Codex", program: "npx", args: "-y @agentclientprotocol/codex-acp@2.18.0", login: "codex login" },
-    Known { name: "gemini", about: "Gemini CLI", program: "gemini", args: "--acp", login: "gemini" },
-    Known { name: "opencode", about: "OpenCode", program: "opencode", args: "acp", login: "opencode auth login" },
-    Known { name: "copilot", about: "GitHub Copilot", program: "copilot", args: "--acp", login: "copilot login" },
+    Known { name: "claude", about: "Claude Code", program: "claude-agent-acp", args: "", pack: "@agentclientprotocol/claude-agent-acp@0.119.2", get: "", login: "claude" },
+    Known { name: "codex", about: "Codex", program: "codex-acp", args: "", pack: "@agentclientprotocol/codex-acp@2.18.0", get: "", login: "codex login" },
+    Known { name: "gemini", about: "Gemini CLI", program: "gemini", args: "--acp", pack: "", get: "npm install -g @google/gemini-cli", login: "gemini" },
+    Known { name: "opencode", about: "OpenCode", program: "opencode", args: "acp", pack: "", get: "npm install -g opencode-ai", login: "opencode auth login" },
+    Known { name: "copilot", about: "GitHub Copilot", program: "copilot", args: "--acp", pack: "", get: "npm install -g @github/copilot", login: "copilot login" },
 ]
+
+/// Where a package goes. Every version has a folder of its own.
+pub fn slot(home: str, pack: str) -> str {
+    let from: u64 = if pack.starts_with("@") { 1 } else { 0 }
+    "$home/${pack[from..pack.len()].clone().replace("@", "-").replace("/", "-")}"
+}
+/// The program in it.
+pub fn tool(home: str, pack: str, program: str) -> str { "${slot(home, pack)}/node_modules/.bin/$program${if std.os.target() is .Windows { ".cmd" } else { "" }}" }
+
+/// Looks for a program the way a shell does. `path` is what's in `$PATH`.
+pub fn find(program: str, path: str) -> bool needs { std.sys.Fs } {
+    let windows = std.os.target() is .Windows
+    for d in std.text.split(path, if windows { ";" } else { ":" }) {
+        if d.is_empty() { continue }
+        if windows { for e in [".exe", ".cmd", ".bat"] { if std.sys.Fs.exists("$d/$program$e") catch { _ => false } { return true } } }
+        else if std.sys.Fs.exists("$d/$program") catch { _ => false } { return true }
+    }
+    false
+}
 
 pub fn known(name: str) -> Option<u64> { for i in 0..KNOWN.len { if KNOWN[i].name == name { return .Some(i) } }; .None }
 
@@ -57,34 +88,135 @@ pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, vars:
 
 priv fn tell(news: std.sync.Channel<News>, run: u64, move what: What) { let _ = news.send(News { run, what: move what }) }
 
+/// A program with everything it needs to start.
+priv fn command(words: [str], folder: str, env: Vec<str>) -> std.sys.Command {
+    let program = words[0].clone()
+    let args: Vec<str> = []
+    if std.os.target() is .Windows {
+        // npm and friends are scripts there, and only the shell can start those.
+        program = "cmd.exe"
+        args.push("/d")
+        args.push("/c")
+        args.push(words[0].replace("/", "\\"))
+    }
+    for i in 1..words.len { args.push(words[i].clone()) }
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.cwd = folder.clone()
+    cmd.env = .Some(env.clone())
+    cmd
+}
+
+priv fn options() -> std.sys.SpawnOptions { std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true } }
+
+/// How something ended that has to be over before the agent can start.
+priv enum After { Fine, Bad { why: str }, Else { next: Option<(u64, Launch)> } }
+
+/// Runs a program to its end, unless you change your mind. If it prints an address on the way, the panel
+/// gets to know, for when the browser doesn't open by itself.
+priv fn finish(run: u64, words: [str], folder: str, env: Vec<str>, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>) -> After needs { std.sys.Process, std.os.Libc } {
+    let child = std.sys.spawn_io(command(words, folder, env), options()) catch { e => { return .Bad { why: if e.kind == .NotFound { "there's no program called ${words[0]}" } else { bled.disk.why(e) } } } }
+    let out = std.bytes.Bytes.new()
+    let grumble = std.bytes.Bytes.new()
+    let linked = false
+    let after: Option<After> = .None
+    while after.is_none() {
+        while orders.try_recv() is .Ok(o) {
+            match move o { .Start { run: r, how: h } => { after = .Some(.Else { next: .Some((r, move h)) }) }, .Stop => { after = .Some(.Else { next: .None }) }, _ => () }
+            if !after.is_none() { break }
+        }
+        if std.sync.Channel.is_closed(orders) { after = .Some(.Else { next: .None }) }
+        if !after.is_none() { break }
+        let _ = child.read_stdout_within(mut out, 50_000_000) catch { _ => 0 }
+        hush(mut child, mut grumble)
+        if !linked { if address(std.text.from_utf8_lossy(out.view_of())) is .Some(url) { linked = true; tell(news, run, .Link { url: move url }) } }
+        let ended = child.wait_within(50_000_000) catch { _ => .None }
+        if ended is .Some(exit) {
+            hush(mut child, mut grumble)
+            after = .Some(if exit == (.Code { code: 0 }) { .Fine } else { .Bad { why: complaint(std.text.from_utf8_lossy(grumble.view_of())) } })
+        }
+    }
+    child.abort()
+    after ?? .Fine
+}
+
+/// The first web address in some output, once all of it has arrived.
+pub fn address(s: str) -> Option<str> {
+    let from = s.find("https://") catch { _ => { return .None } }
+    let to = from
+    // Terminals get links wrapped in codes that begin with these.
+    while to < s.len() && s.byte(to) > ' ' && s.byte(to) != 0x7f { to += 1 }
+    if to == s.len() { .None } else { .Some(s[from..to].clone()) }
+}
+
+/// Gets the package from npm.
+///
+/// `npx` would do this by itself, but if it's interrupted halfway it leaves a broken folder behind, and
+/// from then on it fails every time. So this downloads into a folder with another name, and that one only
+/// gets its real name when everything is there.
+priv fn fetch_tool(run: u64, how: Launch, env: Vec<str>, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>) -> After needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    tell(news, run, .Now { step: .Fetching })
+    let to = slot(how.home, how.pack)
+    let part = "$to.${std.os.current_pid()}.part"
+    // What a Bled that crashed or got killed in the middle of this has left here.
+    for f in std.sys.Fs.list(how.home) catch { _ => [] } {
+        let name = f.name
+        if !name.ends_with(".part") { continue }
+        let stem = name[0..name.len() - 5]
+        let from = stem.len()
+        while from > 0 && stem.byte(from - 1) != '.' { from -= 1 }
+        let pid = stem[from..stem.len()].parse_u64() catch { _ => { continue } }
+        if !bled.home.is_running(how.state, pid.to_u32()) { std.sys.Fs.remove_tree("${how.home}/$name") catch { _ => () } }
+    }
+    std.sys.Fs.make_dir_all(part) catch { e => { return .Bad { why: "can't make the folder $part: ${bled.disk.why(e)}" } } }
+    let after = finish(run, ["npm", "install", "--prefix", part.clone(), "--no-audit", "--no-fund", "--loglevel=error", how.pack.clone()], part, env, orders, news)
+    if after is .Fine { std.sys.Fs.rename(part, to) catch { _ => () } }
+    // It's only still there if something went wrong, or if another Bled was faster.
+    std.sys.Fs.remove_tree(part) catch { _ => () }
+    after
+}
+
 /// Everything with one agent, from its start to its end. Gives back the next one if somebody asked for it.
 priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, vars: [(str, str)]) -> Option<(u64, Launch)> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
     let env: Vec<str> = []
+    // If Bled was started from inside Claude Code, these would make the agent think it's part of that session.
+    let nested = false
+    for v in vars { if v.0 == "CLAUDECODE" { nested = true } }
     for v in vars {
-        let ours = false
-        for e in how.env { if e.0 == v.0 { ours = true } }
-        if !ours { env.push("${v.0}=${v.1}") }
+        let skip = nested && (v.0 == "CLAUDECODE" || v.0 == "CLAUDE_PID" || v.0 == "CLAUDE_CODE_ENTRYPOINT" || v.0.starts_with("CLAUDE_CODE_SESSION") || v.0.starts_with("CLAUDE_CODE_CHILD") || v.0.starts_with("CLAUDE_CODE_MESSAGING") || v.0.starts_with("CLAUDE_CODE_BRIDGE"))
+        for e in how.env { if e.0 == v.0 { skip = true } }
+        if !skip { env.push("${v.0}=${v.1}") }
     }
     for e in how.env {
         let value = filled(e.1, vars) catch { Missing { name } => { tell(news, run, .Gone { why: "${how.name} needs $$$name, and that isn't set" }); return .None } }
         env.push("${e.0}=$value")
     }
+    let words: Vec<str> = []
+    if how.pack.is_empty() { words.push(how.program.clone()) } else {
+        let path = tool(how.home, how.pack, how.program)
+        if !(std.sys.Fs.exists(path) catch { _ => false }) {
+            match fetch_tool(run, how, env, orders, news) {
+                .Fine => ()
+                .Bad { why } => { tell(news, run, .Gone { why: "The download didn't work: $why" }); return .None }
+                .Else { next } => { return next.clone() }
+            }
+        }
+        words.push(move path)
+    }
+    if !how.login.is_empty() {
+        tell(news, run, .Now { step: .LoggingIn })
+        match finish(run, how.login.view_of(), how.folder, env, orders, news) {
+            .Fine => ()
+            .Bad { why } => { tell(news, run, .Gone { why: "Logging in didn't work: $why" }); return .None }
+            .Else { next } => { return next.clone() }
+        }
+    }
+    tell(news, run, .Now { step: .Starting })
+    for x in how.args { words.push(x.clone()) }
     let servers: Vec<bled.acp.Server> = []
     for s in how.servers { if ready(s, vars) is .Ok(r) { servers.push(move r) } else { tell(news, run, .Trouble { why: "The tools from ${s.name} are missing, because its settings use a variable that isn't set" }) } }
 
-    let (program, args) = (how.program.clone(), how.args.clone())
-    if std.os.target() is .Windows {
-        // npx and friends are scripts there, and only the shell can start those.
-        args.insert(0, "/d") catch { _ => () }
-        args.insert(1, "/c") catch { _ => () }
-        args.insert(2, program.clone()) catch { _ => () }
-        program = "cmd.exe"
-    }
-    let cmd = std.sys.command(program)
-    cmd.args = move args
-    cmd.cwd = how.folder.clone()
-    cmd.env = .Some(move env)
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { e => {
+    let child = std.sys.spawn_io(command(words.view_of(), how.folder, env), options()) catch { e => {
         tell(news, run, .Gone { why: if e.kind == .NotFound { "There's no program called ${how.program} here. Is ${how.name} installed?" } else { "Can't start ${how.name}: ${bled.disk.why(e)}" } })
         return .None
     } }
@@ -135,7 +267,7 @@ priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.
     }
     if !stop && !std.sync.Channel.is_closed(orders) {
         hush(mut child, mut grumble)
-        if why.is_empty() { why = last_line(std.text.from_utf8_lossy(grumble.view_of())) }
+        if why.is_empty() { why = complaint(std.text.from_utf8_lossy(grumble.view_of())) }
         tell(news, run, .Gone { why: move why })
     }
     // Nicely first. Most agents leave when nobody's there to talk to, and whoever doesn't gets thrown out,
@@ -167,6 +299,21 @@ pub fn last_line(s: str) -> str {
         while from > 0 && s.byte(from - 1) != '\n' { from -= 1 }
         return s[from..end].clone()
     }
+}
+
+/// The line that says what went wrong. npm ends with where its log is and Node with its version, and
+/// neither helps anybody.
+pub fn complaint(s: str) -> str {
+    for l in std.text.split(s, "\n") {
+        let line = l.trim()
+        if line.starts_with("npm error ") {
+            let rest = line[10..line.len()].trim()
+            let dull = rest.is_empty()
+            for w in ["code ", "errno ", "syscall ", "path ", "A complete log"] { if rest.starts_with(w) { dull = true } }
+            if !dull { return rest.clone() }
+        } else if line.contains("Error: ") { return line.clone() }
+    }
+    last_line(s)
 }
 
 /// A variable in the settings that doesn't exist.

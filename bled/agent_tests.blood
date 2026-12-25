@@ -13,3 +13,19 @@ test "an agent can ask for some of the lines" {
     assert some_lines(t, 0, 0) == t && some_lines(t, 2, 2) == "2\n3\n" && some_lines(t, 4, 9) == "4" && some_lines(t, 9, 1) == ""
     assert last_line("a\nb\n\n") == "b" && last_line("") == ""
 }
+
+test "of all the complaints, you get to see the one that says something" {
+    assert complaint("npm error code ENOENT\nnpm error path /x\nnpm error enoent Could not read package.json\nnpm error A complete log of this run can be found in: /y") == "enoent Could not read package.json"
+    assert complaint("at x\nTypeError: no\n  at y\n\nNode.js v26.1.0\n") == "TypeError: no"
+    assert complaint("just this\n") == "just this"
+}
+
+test "the address in a login is found, without the codes around it" {
+    assert address("Opening\n\u{1b}]8;;https://a.b/c?d=1\u{7}https://a.b/c?d=1\u{1b}]8;;\u{7}\n") == .Some("https://a.b/c?d=1")
+    // The rest of it can still be on its way.
+    assert address("see https://a.b/c") is .None && address("nothing\n") is .None
+}
+
+test "every package has a folder of its own" {
+    assert slot("/d", "@a/b-c@1.2") == "/d/a-b-c-1.2"
+}

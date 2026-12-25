@@ -215,7 +215,7 @@ pub fn App.tip(a: App) -> Option<str> {
         .Tool { n } => TOOLS[n]
         .Tab { n } => { return .Some(if a.docs[n].path.is_empty() { "no name" } else { a.docs[n].path.clone() }) }
         .Cross { .. } => { return .Some("Close this file   Space x, or a click with the middle button") }
-        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Who => "Talk to another agent", .Mode => "How much it may do by itself. Click for the next mode, or Shift-Tab", .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
+        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Who => "Talk to another agent", .File => "Show it the file you're in", .Send => if a.chat.state == .Busy { "Stop it   Escape" } else { "Send it   Enter. Shift-Enter makes a new line" }, .Knob { n } => if n < a.chat.knobs.len() && a.chat.knobs[n].kind == "mode" { "How much it may do by itself   Tab, or Shift-Tab for the next one" } else { "Change this for the conversation   Tab" }, .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
         .PaneCross { .. } => { return .Some("Close this pane   Ctrl-W c") }
         .Chip { n } => { return .Some(match n { 0 => "How this file is indented. Click for options", 1 => "The language. Click for all commands", _ => "Click to go to a line" }) }
         _ => { return .None }

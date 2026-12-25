@@ -11,14 +11,17 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     let hot: Option<bled.app.Part> = if a.hover is .Talk { what } { .Some(what) } else { .None }
     cross(mut v, b.w - bled.app.CROSS_W, 0.0, bled.app.CROSS_W, bled.app.TALK_H - 1.0, hot == .Some(.Close), t.gutter_now, t)
     if a.is_picking() { put(mut v, a, pad, y0, "Agent", t.text); pick(mut v, a, b, hot); return }
-    put(mut v, a, pad, y0, c.name, if c.has_keys { t.keyword } else if hot == .Some(.Who) { t.text } else { t.comment })
-    let x = pad + (cells(c.name) + 1).to_f32() * a.cell_w
-    let what = match c.state { .Starting => "starting…", .Off => "not running", _ => c.mode_name() }
-    put(mut v, a, x, y0, what, if hot == .Some(.Mode) { t.text } else { t.comment })
-    put(mut v, a, b.w - bled.app.CROSS_W - 4.0 * a.cell_w, y0, "New", if hot == .Some(.New) { t.text } else { t.comment })
+    // The name opens the list of agents, and after it comes whose account this is.
+    put(mut v, a, pad, y0, "${a.conf.agent} ▾", if hot == .Some(.Who) { t.text } else { t.keyword })
+    let what = match c.state { .Fetching => "downloading", .LoggingIn => "logging in", .Starting => "connecting", .Locked => "logged out", .Off => "not connected", _ => c.account.clone() }
+    let x = pad + (cells(a.conf.agent) + 3).to_f32() * a.cell_w
+    let new = b.w - bled.app.CROSS_W - 6.0 * a.cell_w
+    if new > x { put(mut v, a, x, y0, clip(what, ((new - x) / a.cell_w).to_u64()), t.comment) }
+    button(mut v, a, new, 4.0, 5.0 * a.cell_w, bled.app.TALK_H - 9.0, "New", hot == .Some(.New), false)
 
     // The conversation. Only the entries that show get painted.
-    let foot = a.foot_y()
+    let f = a.foot()
+    let foot = f.top
     let top = c.top()
     let y: u64 = 0
     for i in 0..c.list.len() {
@@ -28,42 +31,57 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
         if y + h > top && y < top + c.room { entry(mut v, a, g, i, y.to_i64() - top.to_i64(), h, all > h) }
         y += h + 1
     }
-    if c.list.is_empty() { put(mut v, a, pad, bled.app.TALK_H + 6.0, "It works in ${bled.brand.leaf(a.root)}", t.comment) }
+    if c.list.is_empty() && (c.state == .Idle || c.state == .Busy) { put(mut v, a, pad, bled.app.TALK_H + 6.0, "It works in ${bled.brand.leaf(a.root)}", t.comment) }
     if c.up > 0 { let s = "${c.up} more below"; put(mut v, a, b.w - pad - cells(s).to_f32() * a.cell_w, foot - a.line_h, s, t.gutter_now) }
 
     // The part at the bottom. The line over it runs with blood while the agent is at work.
     rect(mut v, 0.0, foot, b.w, 1.0, if c.has_keys { t.gutter } else { t.edge })
-    if c.is_busy() { if a.conf.blood { stroke(mut v, g, c.turn + 11, pad, foot - 2.0, b.w - pad * 2.0, t.ink) } else { rect(mut v, 0.0, foot, b.w, 2.0, t.ink) } }
-    let line = foot + 6.0
-    if !c.asks.is_empty() {
-        put(mut v, a, pad, line, "Is that all right?", t.number)
-        line += a.line_h
-        for n in 0..c.asks[0].choices.len() {
-            let ch = c.asks[0].choices[n]
-            if hot == .Some(.Choice { n }) { rect(mut v, 0.0, line, b.w, a.line_h, t.select) }
-            put(mut v, a, pad, line, "${n + 1}", t.number)
-            put(mut v, a, pad + a.cell_w * 3.0, line, clip(ch.name, a.chat_cols() - 3), if ch.yes { t.text } else { t.keyword })
-            line += a.line_h
-        }
+    if c.is_busy() { if a.conf.blood { stroke(mut v, g, c.turn + c.secs + 11, pad, foot - 2.0, b.w - pad * 2.0, t.ink) } else { rect(mut v, 0.0, foot, b.w, 2.0, t.ink) } }
+    for k in 0..f.lines.len() { put(mut v, a, pad, foot + 6.0 + k.to_f32() * a.line_h, f.says[f.lines[k].from..f.lines[k].to], if c.asks.is_empty() { t.text } else { t.number }) }
+    for n in 0..f.list.len() {
+        // With a number, because that key presses it.
+        button(mut v, a, pad, f.press_y + n.to_f32() * bled.app.PRESS_H, b.w - pad * 2.0, bled.app.PRESS_H - 4.0, "${n + 1}  ${clip(f.list[n].label, a.chat_cols() - 5)}", hot == .Some(.Choice { n }), f.list[n].strong)
     }
     if !c.scraps.is_empty() {
         let s = ""
         for p in c.scraps { if !s.is_empty() { s.push("  ") }; s.push("${bled.brand.leaf(p.path)}:${p.from}-${p.to}") }
-        put(mut v, a, pad, line, clip(s, a.chat_cols()), if hot == .Some(.Scraps) { t.text } else { t.string })
-        line += a.line_h
+        put(mut v, a, pad, f.scrap_y, clip(s, a.chat_cols()), if hot == .Some(.Scraps) { t.text } else { t.string })
     }
-    let (rows, at, col) = a.typing()
-    let (_, _, room) = a.foot_rows()
-    let first = if at >= room { at + 1 - room } else { 0 }
     if c.input.is_empty() {
-        let s = if !c.asks.is_empty() { "Press the number, or Escape to stop" } else if c.state == .Busy { "Escape stops it" } else if c.state == .Off { "Enter starts it" } else { "What should it do?" }
-        put(mut v, a, pad + a.cell_w * 1.5, line, s, t.comment)
+        let s = if !c.asks.is_empty() { "Press the number, or Escape to stop" } else { match c.state { .Busy => "Escape stops it", .Off | .Locked | .Fetching | .LoggingIn | .Starting => "You can write already", _ => "What should it do?" } }
+        put(mut v, a, pad + a.cell_w * 1.5, f.type_y, s, t.comment)
     }
-    for n in first..std.num.min(first + room, rows.len()) { put(mut v, a, pad, line + (n - first).to_f32() * a.line_h, c.input[rows[n].from..rows[n].to], t.text) }
-    if c.has_keys && a.focused { rect(mut v, pad + col.to_f32() * a.cell_w, line + (at - first).to_f32() * a.line_h, 2.0, a.line_h, t.cursor) }
+    for n in f.first..f.first + f.room { put(mut v, a, pad, f.type_y + (n - f.first).to_f32() * a.line_h, c.input[f.rows[n].from..f.rows[n].to], t.text) }
+    if c.has_keys && a.focused { rect(mut v, pad + f.col.to_f32() * a.cell_w, f.type_y + (f.at - f.first).to_f32() * a.line_h, 2.0, a.line_h, t.cursor) }
+    for s in a.strip() { button(mut v, a, s.x, f.strip_y + 4.0, s.w, bled.app.STRIP_H - 10.0, s.label, hot == .Some(s.what) || (if s.what is .Knob { n } { c.menu == .Some(n) } else { false }), s.strong) }
 }
 
-priv fn clip(s: str, room: u64) -> str {
+/// Something to press. The strong one is what you most likely want.
+priv fn button(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, h: f32, label: str, hot: bool, strong: bool) {
+    let t = a.theme
+    round(mut v, x, y, w, h, if strong { if hot { t.wet } else { t.ink } } else if hot { bled.theme.mix(t.ink, t.select, 40) } else { t.select })
+    put(mut v, a, x + a.cell_w, y + (h - a.line_h) / 2.0, label, if strong { t.black } else { t.text })
+}
+
+/// The list of a setting.
+fn knob_list(mut v: ui.View<u8>, a: bled.app.App, first: u64, count: u64, w: f32) {
+    let t = a.theme
+    let .Some(i) = a.chat.menu else { return }
+    let k = a.chat.knobs[i]
+    for n in first..std.num.min(first + count, k.options.len()) {
+        let y = 4.0 + (n - first).to_f32() * a.item_h()
+        let o = k.options[n]
+        let here = n == a.chat.menu_at || (a.hover == .Talk { what: .Value { n } })
+        if here { rect(mut v, 0.0, y, w, a.item_h(), t.select) }
+        if o.id == k.value { rect(mut v, 0.0, y, 3.0, a.item_h(), t.ink) }
+        put(mut v, a, a.cell_w, y + 3.0, o.name, if here { t.raised(t.keyword) } else { t.keyword })
+        let x = (std.num.max(cells(o.name), 16) + 2).to_f32() * a.cell_w
+        let room = (std.num.max(w - x, 0.0) / a.cell_w).to_u64()
+        if room > 8 { put(mut v, a, x, y + 3.0, clip(o.about, room - 1), if here { t.raised(t.comment) } else { t.comment }) }
+    }
+}
+
+pub fn clip(s: str, room: u64) -> str {
     if cells(s) <= room || room < 2 { return s.clone() }
     let out = ""
     let n: u64 = 0
@@ -110,10 +128,13 @@ priv fn pick(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area, hot: Option<
         if n == a.chat.pick || hot == .Some(.Pick { n }) { rect(mut v, 0.0, y, b.w, a.item_h(), if n == a.chat.pick { t.select } else { t.line }) }
         put(mut v, a, pad, y + 3.0, name, t.keyword)
         put(mut v, a, pad + a.cell_w * 12.0, y + 3.0, about, if n == a.chat.pick { t.raised(t.comment) } else { t.comment })
+        let have = a.have(name)
+        if have == 0 { put(mut v, a, b.w - pad - 13.0 * a.cell_w, y + 3.0, "not installed", if n == a.chat.pick { t.raised(t.comment) } else { t.comment }) }
+        else { let s = if have == 1 { "Download" } else { "Connect" }; let w = (s.len() + 2).to_f32() * a.cell_w; button(mut v, a, b.w - pad - w, y + 2.0, w, a.item_h() - 4.0, s, hot == .Some(.Pick { n }), n == a.chat.pick) }
     }
     let y = top + a.agent_count().to_f32() * a.item_h() + a.line_h
     let rows: Vec<bled.chat.Row> = []
-    let s = "The agent is a program of its own, and it uses the account you have with it. claude and codex get downloaded by npx the first time. Servers for more tools go under [mcp] in the settings."
+    let s = "It uses the account you already have, and if you aren't logged in there's a button for it. claude and codex need a connector that's about 400 MB, and Bled downloads it once. Servers with more tools go under [mcp] in the settings."
     bled.chat.fold(mut rows, s, 0, a.chat_cols(), .Plain)
     for k in 0..rows.len() { put(mut v, a, pad, y + k.to_f32() * a.line_h, s[rows[k].from..rows[k].to], t.comment) }
 }

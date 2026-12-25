@@ -4,10 +4,10 @@ priv fn talk() -> Chat {
     let c = Chat.new()
     c.on = true
     c.root = "/p/"
-    c.start(bled.agent.Launch { name: "x", program: "x", args: [], env: [], folder: "/p", servers: [] })
+    c.start(bled.agent.Launch { name: "x", program: "x", args: [], env: [], folder: "/p", servers: [], login: [] })
     c
 }
-priv fn opened(mut c: Chat) { let _ = c.hear(.Opened { session: "s", mode: "a", modes: [bled.acp.Mode { id: "a", name: "Ask" }, bled.acp.Mode { id: "b", name: "Plan" }], knob: "" }) }
+priv fn opened(mut c: Chat) { let _ = c.hear(.Opened { session: "s", knobs: [bled.acp.Knob { id: "", kind: "mode", name: "Mode", value: "a", options: [bled.acp.Mode { id: "a", name: "Ask" }, bled.acp.Mode { id: "b", name: "Plan" }] }] }) }
 priv fn words(mut c: Chat, s: str) { for x in std.text.chars(s) { let k: u32 = x; c.edit(k) } }
 priv fn said(mut c: Chat) -> str { let out = ""; for o in std.mem.take(mut c.orders) { out.push(match o { .Say { line } => line.clone(), .Start { .. } => "start", .Stop => "stop", .Again => "again", _ => "file" }); out.push("\n") }; out }
 priv fn tool(id: str, detail: Option<str>, status: Option<bled.acp.Status>) -> bled.acp.Tool { bled.acp.Tool { id: id.clone(), title: .Some("Run it"), kind: .None, status, detail: detail.clone() } }
@@ -68,9 +68,9 @@ test "a tool call stays one entry however often it's updated" {
 test "an agent that dies or wants a login says how to go on" {
     let c = talk()
     let _ = c.hear(.Refused { id: 2, why: "Authentication required", login: true })
-    assert c.state == .Off && c.list.len() == 2 && c.list[0].text.contains("doesn't know who you are")
+    assert c.state == .Locked && c.list.len() == 1 && c.list[0].text.contains("Log in")
     c.gone("boom")
-    assert c.list[2].text.contains("boom") && !c.is_busy()
+    assert c.list[1].text.contains("boom") && !c.is_busy()
 }
 
 test "lines break at spaces, and in the middle only when they have to" {
@@ -131,4 +131,45 @@ test "typing: letters, arrows, words and lines" {
     assert c.at == 6
     c.edit(21)
     assert c.input == "x" && c.at == 0
+}
+
+test "a login: your message waits, and goes out once the agent knows you" {
+    let c = talk()
+    let _ = c.hear(.Ready { embeds: false, logins: [bled.acp.Login { id: "w", name: "Web", command: [] }] })
+    opened(mut c)
+    words(mut c, "hi")
+    assert c.send()
+    let _ = said(mut c)
+    // Some only find out at the first message that they don't know you.
+    let _ = c.hear(.Refused { id: c.turn, why: "Authentication required", login: true })
+    assert c.state == .Locked && c.input == "hi" && c.waiting
+    c.log_in(0)
+    assert c.state == .LoggingIn && said(mut c).contains("\"methodId\":\"w\"")
+    let _ = c.hear(.Welcome)
+    assert c.state == .Starting && said(mut c) == "again\n"
+    opened(mut c)
+    assert c.state == .Busy && said(mut c).contains("\"text\":\"hi\"")
+}
+
+test "while it's on its way there's a clock, and you can give up on it" {
+    let c = talk()
+    assert !c.tick(1_000_000_000) && c.tick(2_500_000_000) && !c.tick(2_600_000_000) && c.secs == 1
+    let run = c.run
+    c.cancel()
+    assert c.state == .Off && c.run != run && said(mut c).contains("stop")
+}
+
+test "a setting changes with a click, and the agent's word is final" {
+    let c = talk()
+    opened(mut c)
+    let _ = said(mut c)
+    c.next_mode()
+    assert c.knobs[0].value == "b" && said(mut c).contains("\"modeId\":\"b\"")
+    c.open_menu(0)
+    assert c.menu == .Some(0) && c.menu_at == 1
+    c.turn_knob(0, 1)
+    assert c.menu is .None && said(mut c) == ""
+    let _ = c.hear(.Mode { id: "a" })
+    let _ = c.hear(.Knobs { knobs: [bled.acp.Knob { id: "m", kind: "model", name: "Model", value: "x", options: [bled.acp.Mode { id: "x", name: "X" }] }] })
+    assert c.knobs.len() == 2 && c.knobs[0].value == "a" && c.knobs[1].kind == "model"
 }

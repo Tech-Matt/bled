@@ -35,6 +35,14 @@ pub fn state() -> Option<str> needs { std.sys.Env } {
     .Some(if std.os.target() is .MacOs { "$h/Library/Application Support/Bled" } else { "$h/.local/state/bled" })
 }
 
+/// The folder for things Bled downloads. They're big, but you can always throw them away.
+pub fn data() -> Option<str> needs { std.sys.Env } {
+    if var("XDG_DATA_HOME") is .Some(d) { return .Some("$d/bled") }
+    if std.os.target() is .Windows { if var("LOCALAPPDATA") is .Some(d) { return .Some("$d/Bled/data") } }
+    let .Some(h) = var("HOME") else { return .None }
+    .Some(if std.os.target() is .MacOs { "$h/Library/Application Support/Bled/data" } else { "$h/.local/share/bled" })
+}
+
 /// Makes the folder for the journals. Your unsaved text can be a password file, so nobody else gets to
 /// look in there.
 pub fn make_private(folder: str) needs { std.sys.Fs, std.os.Libc } {

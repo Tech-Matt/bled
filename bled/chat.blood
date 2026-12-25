@@ -3,8 +3,10 @@
 /// All of this is only state, so the tests can hold a whole conversation without an agent or a window.
 namespace bled.chat
 
+/// `Fetching`, `LoggingIn` and `Starting` are the way to an agent. `Locked` means it's there, but it wants
+/// to know who you are first.
 @derive(Copy, Eq)
-pub enum State { Off, Starting, Idle, Busy }
+pub enum State { Off, Fetching, LoggingIn, Starting, Locked, Idle, Busy }
 @derive(Copy, Eq)
 pub enum Kind { You, Agent, Thought, Tool, Plan, Note }
 @derive(Copy, Eq)
@@ -48,9 +50,20 @@ pub struct Chat {
     run: u64 = 0
     session: str = ""
     embeds: bool = false
-    mode: str = ""
-    modes: Vec<bled.acp.Mode>
-    knob: str = ""
+    /// Its settings, like the mode and the model. `menu` is the one whose list is open, and `menu_at` the
+    /// line in it.
+    knobs: Vec<bled.acp.Knob>
+    menu: Option<u64> = .None
+    menu_at: u64 = 0
+    /// Ways to log in, whose account it is, and whether it said that there's none.
+    logins: Vec<bled.acp.Login>
+    account: str = ""
+    is_out: bool = false
+    /// The page to log in, in case the browser doesn't open it.
+    link: str = ""
+    /// When the current step on the way to the agent began, and how many seconds ago that was.
+    since: u64 = 0
+    secs: u64 = 0
     list: Vec<Entry>
     /// What's being typed, and where in it the cursor is.
     input: str = ""
@@ -59,7 +72,7 @@ pub struct Chat {
     before: str = ""
     scraps: Vec<bled.acp.Scrap>
     asks: Vec<Ask>
-    next_id: u64 = 3
+    next_id: u64 = bled.acp.FIRST
     turn: u64 = 0
     /// The project with a slash after it. Paths in there are shown from there.
     root: str = ""
@@ -70,14 +83,30 @@ pub struct Chat {
     cols: u64 = 40
     /// While you pick an agent: which line of the list.
     pick: u64 = 0
+    /// For every line of that list: 0 if the program isn't here, 1 if Bled has to download it, 2 if it's ready.
+    have: Vec<u8>
     /// Typed before the agent was ready.
     waiting: bool = false
     orders: Vec<bled.agent.Order>
 }
 
-pub fn Chat.new() -> Chat { Chat { modes: [], list: [], scraps: [], asks: [], orders: [] } }
+pub fn Chat.new() -> Chat { Chat { knobs: [], logins: [], have: [], list: [], scraps: [], asks: [], orders: [] } }
 
-pub fn Chat.is_busy(c: Chat) -> bool { c.state == .Busy || c.state == .Starting }
+pub fn Chat.is_busy(c: Chat) -> bool { c.state == .Busy || c.is_coming() }
+/// It isn't there yet, but it's on its way.
+pub fn Chat.is_coming(c: Chat) -> bool { c.state == .Fetching || c.state == .LoggingIn || c.state == .Starting }
+
+priv fn Chat.go(mut c: Chat, state: State) { c.state = state; c.since = 0; c.secs = 0 }
+
+/// Counts the seconds while you wait. True if there's another one to show.
+pub fn Chat.tick(mut c: Chat, now: u64) -> bool {
+    if !c.is_coming() { return false }
+    if c.since == 0 { c.since = now }
+    let secs = (now - std.num.min(c.since, now)) / 1_000_000_000
+    if secs == c.secs { return false }
+    c.secs = secs
+    true
+}
 
 priv fn Chat.push(mut c: Chat, kind: Kind, text: str) { c.list.push(Entry { kind, text: text.clone(), rows: [] }) }
 pub fn Chat.say(mut c: Chat, text: str) { c.push(.Note, text) }
@@ -86,10 +115,14 @@ pub fn Chat.say(mut c: Chat, text: str) { c.push(.Note, text) }
 pub fn Chat.start(mut c: Chat, how: bled.agent.Launch) {
     c.run += 1
     c.name = how.name.clone()
-    c.state = .Starting
+    c.go(.Starting)
     c.session = ""
-    c.mode = ""
-    c.modes.clear()
+    c.knobs.clear()
+    c.menu = .None
+    c.logins.clear()
+    c.account = ""
+    c.is_out = false
+    c.link = ""
     c.asks.clear()
     c.orders.push(.Start { run: c.run, how: how.clone() })
 }
@@ -101,7 +134,25 @@ pub fn Chat.again(mut c: Chat) {
     c.up = 0
     c.asks.clear()
     c.turn = 0
-    if c.state != .Off { c.state = .Starting; c.session = ""; c.orders.push(.Again) }
+    if c.state == .Idle || c.state == .Busy { c.go(.Starting); c.session = ""; c.orders.push(.Again) }
+}
+
+/// The background task got to the next step.
+pub fn Chat.step(mut c: Chat, s: bled.agent.Step) { c.go(match s { .Fetching => .Fetching, .LoggingIn => .LoggingIn, .Starting => .Starting }) }
+
+/// Gives up on whatever is on its way. What still comes in from there doesn't count any more.
+pub fn Chat.cancel(mut c: Chat) {
+    if !c.is_coming() { return }
+    c.orders.push(.Stop)
+    c.run += 1
+    c.waiting = false
+    c.go(.Off)
+}
+
+/// Asks the agent to log you in by itself. Only for a login without a program of its own.
+pub fn Chat.log_in(mut c: Chat, n: u64) {
+    c.go(.LoggingIn)
+    c.orders.push(.Say { line: bled.acp.log_in(c.logins[n].id) })
 }
 
 /// Sends what's in the box. False if there's nothing to send, or if the agent is still at it.
@@ -144,15 +195,30 @@ pub fn Chat.choose(mut c: Chat, n: u64) {
 
 /// Goes to the next mode the agent has, like "plan" or "ask first".
 pub fn Chat.next_mode(mut c: Chat) {
-    if c.modes.len() < 2 || c.session.is_empty() { return }
-    let i: u64 = 0
-    while i < c.modes.len() && c.modes[i].id != c.mode { i += 1 }
-    c.mode = c.modes[(i + 1) % c.modes.len()].id.clone()
-    c.orders.push(.Say { line: if c.knob.is_empty() { bled.acp.set_mode(c.next_id, c.session, c.mode) } else { bled.acp.turn_knob(c.next_id, c.session, c.knob, c.mode) } })
-    c.next_id += 1
+    for i in 0..c.knobs.len() { if c.knobs[i].kind == "mode" { c.turn_knob(i, (c.knobs[i].now() + 1) % c.knobs[i].options.len()); return } }
 }
 
-pub fn Chat.mode_name(c: Chat) -> str { for m in c.modes { if m.id == c.mode { return m.name.clone() } }; "" }
+/// Which of the options a setting has now.
+pub fn bled.acp.Knob.now(k: bled.acp.Knob) -> u64 { for i in 0..k.options.len() { if k.options[i].id == k.value { return i } }; 0 }
+
+/// Gives a setting the value of its `n`th option.
+pub fn Chat.turn_knob(mut c: Chat, i: u64, n: u64) {
+    c.menu = .None
+    if c.session.is_empty() || i >= c.knobs.len() { return }
+    if n >= c.knobs[i].options.len() { return }
+    let value = c.knobs[i].options[n].id.clone()
+    if value == c.knobs[i].value { return }
+    c.orders.push(.Say { line: bled.acp.turn(c.next_id, c.session, c.knobs[i], value) })
+    c.next_id += 1
+    c.knobs[i].value = move value
+}
+
+/// Opens the list of a setting, or closes it.
+pub fn Chat.open_menu(mut c: Chat, i: u64) {
+    if c.menu == .Some(i) || i >= c.knobs.len() { c.menu = .None; return }
+    c.menu = .Some(i)
+    c.menu_at = c.knobs[i].now()
+}
 
 /// The last thing the agent said, for the clipboard.
 pub fn Chat.answer(c: Chat) -> str { for i in 0..c.list.len() { let e = c.list[c.list.len() - 1 - i]; if e.kind == .Agent { return e.text.clone() } }; "" }
@@ -160,12 +226,19 @@ pub fn Chat.answer(c: Chat) -> str { for i in 0..c.list.len() { let e = c.list[c
 /// Takes in what the agent said. True if a turn is over, because then files can look different.
 pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
     match move h {
-        .Ready { embeds, .. } => { c.embeds = embeds }
-        .Opened { session, mode, modes, knob } => {
-            c.knob = move knob
+        .Ready { embeds, logins } => { c.embeds = embeds; c.logins = move logins }
+        .Account { known, label } => {
+            c.account = move label
+            c.is_out = !known
+            if !known && c.state == .Idle { c.state = .Locked }
+            if known && c.state == .Locked && !c.session.is_empty() { c.state = .Idle; if c.waiting { let _ = c.send() } }
+        }
+        .Welcome => { c.is_out = false; c.session = ""; c.go(.Starting); c.orders.push(.Again) }
+        .Opened { session, knobs } => {
             c.session = move session
-            c.mode = move mode
-            c.modes = move modes
+            c.knobs = move knobs
+            // Some start a conversation with anybody, and only say no to the first message.
+            if c.is_out && !c.logins.is_empty() { c.state = .Locked; return false }
             c.state = .Idle
             if c.waiting { let _ = c.send() }
         }
@@ -179,8 +252,16 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
             return true
         }
         .Refused { id, why, login } => {
-            if id == c.turn && c.state == .Busy { c.push(.Note, why); c.log_in(login); c.finish(); return true }
-            if id == bled.acp.HELLO || id == bled.acp.OPEN { c.push(.Note, if login { "${c.name} doesn't know who you are yet" } else { why }); c.log_in(login); c.state = .Off; c.waiting = false; c.orders.push(.Stop) }
+            if id == c.turn && c.state == .Busy {
+                c.finish()
+                if !login { c.push(.Note, why); return true }
+                // Your message goes back to where you wrote it, and gets sent as soon as you're logged in.
+                if c.input.is_empty() { c.input = c.before.clone(); c.at = c.input.len(); c.waiting = true }
+                c.lock()
+                return true
+            }
+            if id == bled.acp.LOGIN { c.push(.Note, "Logging in didn't work: $why"); c.state = .Locked }
+            if id == bled.acp.HELLO || id == bled.acp.OPEN { if login { c.lock() } else { c.push(.Note, why); c.state = .Off; c.waiting = false; c.orders.push(.Stop) } }
         }
         .Text { who, text } => {
             let kind: Kind = if who == .Agent { .Agent } else { .Thought }
@@ -200,7 +281,15 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
             }
             c.push(.Plan, text)
         }
-        .Mode { id } => { c.mode = move id }, .Knob { mode } => { c.mode = move mode }
+        .Mode { id } => { for k in mut c.knobs { if k.kind == "mode" { k.value = id.clone() } } }
+        .Knobs { knobs } => {
+            // The ones with messages of their own aren't among the settings, so they stay.
+            let all: Vec<bled.acp.Knob> = []
+            for k in c.knobs { if k.id.is_empty() { all.push(k.clone()) } }
+            for k in knobs { let twice = false; for o in all { if o.kind == k.kind { twice = true } }; if !twice { all.push(k.clone()) } }
+            c.knobs = move all
+            c.menu = .None
+        }
         .Permission { id, tool, choices } => {
             // If the turn is over already, nobody is left who could answer.
             if c.state != .Busy { c.orders.push(.Say { line: bled.acp.decide(id, .None) }); return false }
@@ -225,10 +314,11 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
     false
 }
 
-priv fn Chat.log_in(mut c: Chat, needed: bool) {
-    if !needed { return }
-    let how = if bled.agent.known(c.name) is .Some(i) { "Run `${bled.agent.KNOWN[i].login}` in a terminal and log in there. Then press Enter here to try again" } else { "Log in with the agent's own program first, and then press Enter here to try again" }
-    c.push(.Note, how)
+/// It wants to know who you are. If it has no login that works with a click, you get told how to do it.
+priv fn Chat.lock(mut c: Chat) {
+    c.state = .Locked
+    if !c.logins.is_empty() { return }
+    c.push(.Note, if bled.agent.known(c.name) is .Some(i) { "Run `${bled.agent.KNOWN[i].login}` in a terminal and log in there. Then come back and try again" } else { "Log in with the agent's own program first, and then try again" })
 }
 
 priv fn Chat.finish(mut c: Chat) {
@@ -243,7 +333,7 @@ pub fn Chat.gone(mut c: Chat, why: str) {
     c.state = .Off
     c.session = ""
     c.waiting = false
-    c.push(.Note, if why.is_empty() { "${c.name} has stopped. Press Enter to start it again" } else { "${c.name} has stopped: $why" })
+    c.push(.Note, if why.is_empty() { "${c.name} has stopped" } else { "${c.name} has stopped: $why" })
 }
 
 priv fn Chat.tool(mut c: Chat, t: bled.acp.Tool) -> u64 {

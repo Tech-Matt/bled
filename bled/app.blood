@@ -36,6 +36,11 @@ pub struct App {
     chat: bled.chat.Chat
     /// Files the agent wrote that are still on their way to the disk, and which question each of them answers.
     chat_saves: Vec<(u64, str)>
+    /// What's in `$PATH`, and the folder for agents that Bled downloads.
+    paths: str = ""
+    tools: str = ""
+    /// Something for the clipboard, which only the window can reach.
+    clip: str = ""
     /// Questions for the scout.
     asks: Vec<bled.scout.Job>
     /// Every file of the project, as of the last time somebody looked.
@@ -114,7 +119,7 @@ priv const FRAME: u64 = 35_500_000
 pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 }, Talk { what: Part } }
 /// The parts of the panel with the agent.
 @derive(Copy, Eq)
-pub enum Part { Close, New, Who, Mode, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 } }
+pub enum Part { Close, New, Who, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 }, File, Send, Knob { n: u64 }, Value { n: u64 } }
 
 pub const BAR_H: f32 = 26.0
 pub const TABS_H: f32 = 28.0
@@ -698,7 +703,10 @@ pub fn App.wheel(mut a: App, x: f32, y: f32, dy: f64) {
     if a.menu is .Some(_) || a.options.on { return }
     if a.finder.on { a.finder.wheel(lines); return }
     if x < a.tree_w() && y >= a.top_h() { a.tree.wheel(lines); return }
-    if a.chat.on && x >= a.w - a.chat_w() && y >= a.top_h() { a.chat.scroll(lines); return }
+    if a.chat.on && x >= a.w - a.chat_w() && y >= a.top_h() {
+        if a.chat.menu is .Some(i) { a.chat.menu_at = std.num.clamp(a.chat.menu_at.to_i64() + lines, 0, a.chat.knobs[i].options.len().to_i64() - 1).to_u64() } else { a.chat.scroll(lines) }
+        return
+    }
     let p = a.pane_at(x, y) ?? a.at
     a.panes[p].scroll(a.docs[a.panes[p].doc], dy)
 }

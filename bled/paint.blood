@@ -45,6 +45,11 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
         }
         if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.top_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
         if a.chat.on { let b = a.chat_box(); place(mut v, 15, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => chatter(mut v, a, b) }) }
+        if a.knob_box() is .Some(k) {
+            let (b, first, n) = k
+            place(mut v, 16, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+            place(mut v, 17, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => knob_list(mut v, a, first, n, b.w) })
+        }
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
         if a.menu_h() > 0.0 { place(mut v, 6, Spot { x: 0.0, y: 0.0, w: a.w, h: a.menu_h() - 1.0 }, ground, { mut v =>
             menus(mut v, a)
