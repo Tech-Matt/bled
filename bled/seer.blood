@@ -1,0 +1,407 @@
+/// Runs a language server, which is a program that finds mistakes and knows what names mean. Each one has a
+/// background task of its own, so a server that thinks for ten seconds holds up nothing but itself.
+///
+/// The task has its own copy of every file you have open, and it only hears what changed. That way the
+/// editor never has to copy a whole text while you type.
+namespace bled.seer
+
+/// A language, and the program that knows it.
+pub struct Kit { lang: str, program: str, args: Vec<str> }
+
+/// The servers Bled tries without any settings, if you have them. `args` has spaces between them.
+pub struct Known { lang: str, program: str, args: str }
+pub const KNOWN: [Known; 7] = [
+    Known { lang: "blood", program: "blood", args: "lsp" }
+    Known { lang: "rust", program: "rust-analyzer", args: "" }
+    Known { lang: "c", program: "clangd", args: "" }
+    Known { lang: "python", program: "pyright-langserver", args: "--stdio" }
+    Known { lang: "typescript", program: "typescript-language-server", args: "--stdio" }
+    Known { lang: "go", program: "gopls", args: "" }
+    Known { lang: "zig", program: "zls", args: "" }
+]
+
+/// Which language a file is in, by its ending, or nothing. Languages that share a server count as one.
+pub fn lang_of(path: str) -> str {
+    let name = bled.brand.leaf(path)
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    match if dot == 0 { "" } else { name[dot..name.len()].clone() } {
+        "blood" => "blood", "rs" => "rust", "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "hh" => "c", "py" | "pyi" => "python"
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => "typescript", "go" => "go", "zig" => "zig"
+        "java" | "kt" | "lua" | "rb" | "sh" | "bash" | "swift" | "cs" | "php" | "ml" | "hs" | "ex" | "nim" | "odin" | "css" | "scss" | "html" | "toml" | "yml" | "yaml" | "json" => "other"
+        _ => ""
+    }
+}
+
+/// What the protocol calls the language of one file.
+priv fn proper(path: str, lang: str) -> str {
+    for e in [(".cc", "cpp"), (".cpp", "cpp"), (".cxx", "cpp"), (".hpp", "cpp"), (".hh", "cpp"), (".js", "javascript"), (".mjs", "javascript"), (".cjs", "javascript"), (".jsx", "javascriptreact"), (".tsx", "typescriptreact")] { if path.ends_with(e.0) { return e.1.clone() } }
+    lang.clone()
+}
+
+pub enum Want {
+    Hover, Define, Uses
+    /// What could be typed here.
+    Offers
+    Rename { to: str }
+}
+
+pub enum Order {
+    /// Starts a server, instead of the one that's running if there is one.
+    Begin { kit: Kit, root: str }
+    Open { id: u64, path: str, revision: u64, text: std.bytes.Bytes }
+    /// The new text of all the changes is in `text`, one after the other.
+    Edit { id: u64, revision: u64, edits: Vec<bled.text.Edit>, text: std.bytes.Bytes }
+    Saved { id: u64 }
+    Shut { id: u64 }
+    Ask { turn: u64, id: u64, at: u64, want: Want }
+    Stop
+}
+
+pub enum State {
+    Starting, Ready
+    /// It does something that takes a while, like reading the whole project.
+    Busy { text: str }
+    Gone { why: str }
+}
+
+/// A mistake. `line` and `col` are always right. The bytes are only known for files that are open.
+pub struct Issue { from: u64, to: u64, line: u64, col: u64, grave: bled.lsp.Grave, text: str }
+
+pub struct Offer { name: str, text: str, match_on: str, order: str, detail: str, about: str, kind: u64, from: u64, to: u64 }
+
+/// One change of a rename. `old` is what has to be there, or the file isn't what we think it is.
+pub struct Swap { from: u64, to: u64, old: str, text: str }
+pub struct Rewrite { path: str, swaps: Vec<Swap> }
+
+pub enum Sight {
+    Now { lang: str, state: State, skills: Option<bled.lsp.Skills> }
+    Issues { path: str, revision: Option<u64>, list: Vec<Issue> }
+    /// What a name means. Empty if there's nothing to say.
+    About { turn: u64, text: str }
+    Places { turn: u64, list: Vec<bled.scout.Hit> }
+    Offers { turn: u64, list: Vec<Offer>, more: bool }
+    /// `unsure` are places with the same name that nobody could say anything about.
+    Changes { turn: u64, files: Vec<Rewrite>, unsure: Vec<bled.scout.Hit> }
+    Sorry { turn: u64, why: str }
+}
+
+/// Our copy of a file that's open.
+pub struct Page {
+    id: u64
+    path: str
+    rope: bled.text.Rope
+    revision: u64
+    /// Changes the server doesn't know about yet, written the way it wants them.
+    pieces: str = ""
+    count: u64 = 0
+    since: u64 = 0
+}
+
+pub fn Page.new(id: u64, path: str, revision: u64, text: [u8]) -> Page { Page { id, path: path.clone(), rope: bled.text.Rope.from_bytes(text), revision } }
+
+/// Follows the changes the editor made. With `write_down`, they're also kept for the server.
+pub fn Page.follow(mut p: Page, revision: u64, edits: [bled.text.Edit], text: [u8], write_down: bool, bytes: bool) {
+    let i: u64 = 0
+    for e in edits {
+        let new = text[i..i + e.added]
+        i += e.added
+        // A replace in the whole file can be a hundred thousand of these. Then it's the whole text again.
+        if write_down && p.count < MANY {
+            if p.count > 0 { p.pieces.push(",") }
+            p.pieces.push(bled.lsp.piece(bled.lsp.spot_of(p.rope, e.at, bytes), bled.lsp.spot_of(p.rope, e.at + e.gone, bytes), std.text.from_utf8_lossy(new)))
+        }
+        p.rope.delete(e.at, e.at + e.gone)
+        p.rope.insert(e.at, new)
+        p.count += 1
+    }
+    p.revision = revision
+}
+
+pub fn Page.text(p: Page) -> str { let s = ""; p.rope.to_text(0, p.rope.len(), mut s); s }
+
+priv const MANY: u64 = 500
+/// How long you have to stop typing before the server hears about it. One that wants the whole text every
+/// time gets it less often.
+priv const SOON: u64 = 30_000_000
+priv const LATER: u64 = 150_000_000
+
+/// A question that hasn't been answered yet.
+priv struct Open { id: u64, turn: u64, want: Want, page: u64, revision: u64, at: u64 }
+
+/// Runs until the channel closes. `env` is for the servers.
+pub fn work(orders: std.sync.Channel<Order>, sights: std.sync.Channel<Sight>, env: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    let next: Option<(Kit, str)> = .None
+    loop {
+        if std.mem.take(mut next) is .Some(n) { next = serve(n.0, n.1, orders, sights, env); continue }
+        let o = orders.recv() catch { std.sync.ChannelClosed { .. } => { return } }
+        match move o {
+            .Begin { kit, root } => { next = .Some((move kit, move root)) }
+            .Ask { turn, .. } => { let _ = sights.send(.Sorry { turn, why: "" }) }
+            _ => ()
+        }
+    }
+}
+
+priv struct Talk { skills: bled.lsp.Skills, ready: bool, pages: Vec<Page>, asked: Vec<Open>, next: u64, busy: Vec<(str, str)>, bytes: bool }
+
+priv fn say(mut child: std.sys.IoChild, line: str) -> bool {
+    let ok = true
+    child.write_all(std.bytes.of_str(bled.lsp.framed(line)).view_of()) catch { _ => { ok = false } }
+    ok
+}
+
+/// Everything with one server, from its start to its end. Gives back the next one if somebody asked for it.
+priv fn serve(kit: Kit, root: str, orders: std.sync.Channel<Order>, sights: std.sync.Channel<Sight>, env: Vec<str>) -> Option<(Kit, str)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    let words: Vec<str> = [kit.program.clone()]
+    for a in kit.args { words.push(a.clone()) }
+    let child = std.sys.spawn_io(bled.agent.command(words.view_of(), root, env), bled.agent.options()) catch { e => {
+        let _ = sights.send(.Now { lang: kit.lang.clone(), state: .Gone { why: if e.kind == .NotFound { "there's no program called ${kit.program}" } else { bled.disk.why(e) } }, skills: .None })
+        return .None
+    } }
+    let _ = sights.send(.Now { lang: kit.lang.clone(), state: .Starting, skills: .None })
+    let t = Talk { skills: bled.lsp.Skills {}, ready: false, pages: [], asked: [], next: bled.lsp.FIRST, busy: [], bytes: false }
+    let next: Option<(Kit, str)> = .None
+    let grumble = std.bytes.Bytes.new()
+    let got = std.bytes.Bytes.new()
+    let alive = say(mut child, bled.lsp.hello(std.os.current_pid(), root))
+    let stop = false
+    let last = std.sys.Clock.now()
+    while alive && !stop {
+        let now = std.sys.Clock.now()
+        while alive && !stop && orders.try_recv() is .Ok(o) {
+            last = now
+            match move o {
+                .Begin { kit: k, root: r } => { next = .Some((move k, move r)); stop = true }
+                .Stop => { stop = true }
+                o => { for m in t.take(move o, kit.lang, now, sights) { alive = alive && say(mut child, m) } }
+            }
+        }
+        if !alive || stop || std.sync.Channel.is_closed(orders) { break }
+        for m in t.due(now) { alive = alive && say(mut child, m) }
+        // It looks often while something's going on, and otherwise twenty times a second.
+        let wait: u64 = if now < last + 5_000_000_000 || t.asked.len() > 0 { 3_000_000 } else { 50_000_000 }
+        let n = child.read_stdout_within(mut got, wait) catch { e => { if e.kind == .TimedOut { bled.agent.hush(mut child, mut grumble); continue }; break } }
+        if n == 0 { break }
+        bled.agent.hush(mut child, mut grumble)
+        let at: u64 = 0
+        while alive && bled.lsp.message(got.view_of(), mut at) is .Some(m) { for back in t.hear(m, kit.lang, sights) { alive = alive && say(mut child, back) } }
+        if at > 0 { let rest = std.bytes.Bytes.new(); rest.push_bytes(got.view_range(at, got.len())); got = move rest }
+        if got.len() > 256 << 20 { break }
+    }
+    let leaving = stop || std.sync.Channel.is_closed(orders)
+    for q in t.asked { let _ = sights.send(.Sorry { turn: q.turn, why: "" }) }
+    if !leaving {
+        bled.agent.hush(mut child, mut grumble)
+        let why = bled.agent.complaint(std.text.from_utf8_lossy(grumble.view_of()))
+        let _ = sights.send(.Now { lang: kit.lang.clone(), state: .Gone { why: if why.is_empty() { "it stopped" } else { move why } }, skills: .None })
+    } else if alive {
+        let _ = say(mut child, bled.lsp.bye(t.next))
+        let _ = say(mut child, bled.lsp.exit())
+    }
+    child.close_stdin()
+    let _ = child.wait_within(150_000_000) catch { _ => .None }
+    // Whoever is still there gets thrown out, together with everything it started.
+    child.abort()
+    move next
+}
+
+priv fn Talk.page(t: Talk, id: u64) -> Option<u64> { for i in 0..t.pages.len() { if t.pages[i].id == id { return .Some(i) } }; .None }
+
+/// Something the editor wants. Gives back what the server has to hear.
+priv fn Talk.take(mut t: Talk, move o: Order, lang: str, now: u64, sights: std.sync.Channel<Sight>) -> Vec<str> {
+    let out: Vec<str> = []
+    match move o {
+        .Open { id, path, revision, text } => {
+            if t.page(id) is .Some(i) { let old = t.pages.remove(i) catch { _ => { return out } }; if t.ready { out.push(bled.lsp.shut(old.path)) } }
+            let p = Page.new(id, path, revision, text.view_of())
+            if t.ready { out.push(bled.lsp.open(path, proper(path, lang), revision, p.text())) }
+            t.pages.push(move p)
+        }
+        .Edit { id, revision, edits, text } => {
+            let .Some(i) = t.page(id) else { return out }
+            let (keep, bytes) = (t.ready && t.skills.pieces, t.bytes)
+            t.pages[i].follow(revision, edits.view_of(), text.view_of(), keep, bytes)
+            t.pages[i].since = now
+        }
+        .Saved { id } => {
+            let .Some(i) = t.page(id) else { return out }
+            if !t.ready { return out }
+            t.flush(i, mut out)
+            out.push(bled.lsp.saved(t.pages[i].path))
+        }
+        .Shut { id } => {
+            let .Some(i) = t.page(id) else { return out }
+            let p = t.pages.remove(i) catch { _ => { return out } }
+            if t.ready { out.push(bled.lsp.shut(p.path)) }
+        }
+        .Ask { turn, id, at, want } => {
+            let .Some(i) = t.page(id) else { let _ = sights.send(.Sorry { turn, why: "" }); return out }
+            if !t.ready { let _ = sights.send(.Sorry { turn, why: "it's still starting" }); return out }
+            // The answer has to be about the text as it is now, and that can be in any of the files.
+            for k in 0..t.pages.len() { t.flush(k, mut out) }
+            // A new list of suggestions makes the one before pointless.
+            if want is .Offers { let k: u64 = 0; while k < t.asked.len() { if t.asked[k].want is .Offers { out.push(bled.lsp.never_mind(t.asked[k].id)); let old = t.asked.remove(k) catch { _ => { break } }; let _ = sights.send(.Sorry { turn: old.turn, why: "" }) } else { k += 1 } } }
+            let (method, more) = match want {
+                .Hover => ("hover", ""), .Define => ("definition", ""), .Uses => ("references", ",\"context\":{\"includeDeclaration\":true}")
+                .Offers => ("completion", ""), .Rename { to } => ("rename", bled.lsp.to_name(to))
+            }
+            t.next += 1
+            out.push(bled.lsp.ask(t.next, method, t.pages[i].path, bled.lsp.spot_of(t.pages[i].rope, std.num.min(at, t.pages[i].rope.len()), t.bytes), more))
+            t.asked.push(Open { id: t.next, turn, want: move want, page: id, revision: t.pages[i].revision, at })
+        }
+        _ => ()
+    }
+    out
+}
+
+/// Sends what changed in a file, if anything did.
+priv fn Talk.flush(mut t: Talk, i: u64, mut out: Vec<str>) {
+    if t.pages[i].count == 0 { return }
+    let what = if t.skills.pieces && t.pages[i].count <= MANY && !t.pages[i].pieces.is_empty() { t.pages[i].pieces.clone() } else { bled.lsp.whole(t.pages[i].text()) }
+    out.push(bled.lsp.change(t.pages[i].path, t.pages[i].revision, what))
+    t.pages[i].count = 0
+    t.pages[i].pieces.clear()
+}
+
+/// What the server should hear about by now, because you've stopped typing for a moment.
+priv fn Talk.due(mut t: Talk, now: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if !t.ready { return out }
+    let wait = if t.skills.pieces { SOON } else { LATER }
+    for i in 0..t.pages.len() { if t.pages[i].count > 0 && now >= t.pages[i].since + wait { t.flush(i, mut out) } }
+    out
+}
+
+/// Something the server said. Gives back what we answer.
+priv fn Talk.hear(mut t: Talk, m: str, lang: str, sights: std.sync.Channel<Sight>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match bled.lsp.hear(m) {
+        .Ready { skills } => {
+            t.ready = true
+            t.bytes = skills.bytes
+            t.skills = skills.clone()
+            out.push(bled.lsp.hello_back())
+            for i in 0..t.pages.len() {
+                out.push(bled.lsp.open(t.pages[i].path, proper(t.pages[i].path, lang), t.pages[i].revision, t.pages[i].text()))
+                t.pages[i].count = 0
+                t.pages[i].pieces.clear()
+            }
+            let _ = sights.send(.Now { lang: lang.clone(), state: .Ready, skills: .Some(skills.clone()) })
+        }
+        .Asked { id, answer } => { out.push(bled.lsp.answer(id, answer)) }
+        .Busy { token, text } => {
+            let i: u64 = 0
+            while i < t.busy.len() { if t.busy[i].0 == token { let _ = t.busy.remove(i) catch { _ => { break } } } else { i += 1 } }
+            if !text.is_empty() { t.busy.push((token.clone(), text.clone())) }
+            let _ = sights.send(.Now { lang: lang.clone(), state: if t.busy.is_empty() { .Ready } else { .Busy { text: t.busy[t.busy.len() - 1].1.clone() } }, skills: .None })
+        }
+        .Issues { path, version, list } => {
+            if path.is_empty() { return out }
+            for p in t.pages {
+                if p.path != path { continue }
+                // It's about an older text, and one about the new text is on its way.
+                if p.count > 0 || (version ?? p.revision) != p.revision { return out }
+                let all: Vec<Issue> = []
+                for x in list { let (from, to) = (bled.lsp.byte_at(p.rope, x.at.from, t.bytes), bled.lsp.byte_at(p.rope, x.at.to, t.bytes)); let line = p.rope.line_of(from); all.push(Issue { from, to: std.num.max(from, to), line, col: from - p.rope.line_start(line), grave: x.grave, text: x.text.clone() }) }
+                let _ = sights.send(.Issues { path: path.clone(), revision: .Some(p.revision), list: move all })
+                return out
+            }
+            let all: Vec<Issue> = []
+            for x in list { all.push(Issue { from: 0, to: 0, line: x.at.from.line, col: x.at.from.col, grave: x.grave, text: x.text.clone() }) }
+            let _ = sights.send(.Issues { path: path.clone(), revision: .None, list: move all })
+        }
+        .Refused { id, code, why } => {
+            for i in 0..t.asked.len() {
+                if t.asked[i].id != id { continue }
+                let q = t.asked.remove(i) catch { _ => { return out } }
+                // Those two only mean that the text has changed, or that we don't need it any more.
+                let _ = sights.send(.Sorry { turn: q.turn, why: if code == -32800 || code == -32801 || q.want is .Offers { "" } else { why.clone() } })
+                break
+            }
+        }
+        .Answer { id, body } => {
+            for i in 0..t.asked.len() {
+                if t.asked[i].id != id { continue }
+                let q = t.asked.remove(i) catch { _ => { return out } }
+                let _ = sights.send(t.told(q, body))
+                break
+            }
+        }
+        .Nothing => ()
+    }
+    out
+}
+
+/// Turns an answer into something the editor can use, with bytes instead of columns.
+priv fn Talk.told(t: Talk, q: Open, body: str) -> Sight needs { std.sys.Fs } {
+    let .Some(i) = t.page(q.page) else { return .Sorry { turn: q.turn, why: "" } }
+    match q.want {
+        .Hover => .About { turn: q.turn, text: bled.lsp.about(body) }
+        .Define | .Uses => {
+            let list: Vec<bled.scout.Hit> = []
+            let held: Option<(str, bled.text.Rope)> = .None
+            for p in bled.lsp.places(body) {
+                if list.len() >= bled.scout.MOST_HITS { break }
+                if p.path.is_empty() { continue }
+                let same = if held is .Some(h) { h.0 == p.path } else { false }
+                if !same { held = if rope_of(t.pages.view_of(), p.path) is .Some(r) { .Some((p.path.clone(), move r)) } else { .None } }
+                if held is .Some(h) { list.push(hit(h.0, h.1, bled.lsp.byte_at(h.1, p.at.from, t.bytes), bled.lsp.byte_at(h.1, p.at.to, t.bytes))) }
+            }
+            .Places { turn: q.turn, list: move list }
+        }
+        .Offers => {
+            let r = t.pages[i].rope
+            // Typing went on while it was thinking, so its places are off. The next answer is on its way.
+            if t.pages[i].revision != q.revision { return .Sorry { turn: q.turn, why: "" } }
+            let (all, more) = bled.lsp.offers(body)
+            let from = word_start(r, q.at)
+            let list: Vec<Offer> = Vec.with_capacity(all.len())
+            for x in move all {
+                let (a, b) = if x.at is .Some(at) { (bled.lsp.byte_at(r, at.from, t.bytes), bled.lsp.byte_at(r, at.to, t.bytes)) } else { (from, q.at) }
+                list.push(Offer { name: x.name.clone(), text: x.text.clone(), match_on: x.match_on.clone(), order: x.order.clone(), detail: x.detail.clone(), about: x.about.clone(), kind: x.kind, from: a, to: std.num.max(b, a) })
+            }
+            .Offers { turn: q.turn, list: move list, more }
+        }
+        .Rename { .. } => {
+            let .Some(files) = bled.lsp.changes(body) else { return .Sorry { turn: q.turn, why: "it would have to move files, and Bled can't do that yet" } }
+            let out: Vec<Rewrite> = []
+            for f in files {
+                let .Some(r) = rope_of(t.pages.view_of(), f.path) else { return .Sorry { turn: q.turn, why: "can't read ${f.path}" } }
+                let swaps: Vec<Swap> = []
+                for s in f.swaps {
+                    let (from, to) = (bled.lsp.byte_at(r, s.at.from, t.bytes), bled.lsp.byte_at(r, s.at.to, t.bytes))
+                    let old = ""
+                    r.to_text(from, to, mut old)
+                    swaps.push(Swap { from, to, old: move old, text: s.text.clone() })
+                }
+                if !swaps.is_empty() { out.push(Rewrite { path: f.path.clone(), swaps: move swaps }) }
+            }
+            .Changes { turn: q.turn, files: move out, unsure: [] }
+        }
+    }
+}
+
+/// A file as it is in the editor, or on the disk if it isn't open.
+pub fn rope_of(pages: [Page], path: str) -> Option<bled.text.Rope> needs { std.sys.Fs } {
+    for p in pages { if p.path == path { return .Some(p.rope.clone()) } }
+    let bytes = std.sys.Fs.read(path) catch { _ => { return .None } }
+    let ends = bled.disk.Ends {}
+    .Some(bled.text.Rope.from_bytes(bled.disk.from_disk(move bytes, mut ends).view_of()))
+}
+
+pub fn word_start(r: bled.text.Rope, at: u64) -> u64 { let i = std.num.min(at, r.len()); while i > 0 && bled.lsp.is_word(r.byte(i - 1)) { i -= 1 }; i }
+
+/// A place as a line in a list, with the code that's there.
+pub fn hit(path: str, r: bled.text.Rope, from: u64, to: u64) -> bled.scout.Hit {
+    let line = r.line_of(from)
+    let (a, end) = (r.line_start(line), r.line_end(line))
+    let at = a
+    while at < from && bled.vim.is_blank(r.byte(at)) { at += 1 }
+    if from - at > 100 { at = from - 50; while at < from && (r.byte(at) & 0xc0) == 0x80 { at += 1 } }
+    let b = std.num.min(end, at + 200)
+    while b > at && b < end && (r.byte(b) & 0xc0) == 0x80 { b -= 1 }
+    let text = ""
+    r.to_text(at, b, mut text)
+    bled.scout.Hit { path: path.clone(), line, col: from - a, len: std.num.min(to, end) - std.num.min(from, end), text: move text, text_col: from - at }
+}

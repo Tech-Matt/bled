@@ -1,0 +1,395 @@
+/// What Bled and a language server say to each other. That's a program that knows one language: it finds
+/// the mistakes, and it can tell what a name means. The protocol is the same one VS Code speaks.
+///
+/// Nothing in this file touches a process or the screen. It only turns bytes into values and back.
+namespace bled.lsp
+
+pub const HELLO: u64 = 1
+pub const FIRST: u64 = 2
+
+@derive(Copy, Eq, Show)
+pub enum Grave { Error, Warning, Info, Hint }
+
+/// A place the way servers count: lines from 0, and columns in whatever unit we agreed on.
+@derive(Copy, Eq, Show)
+pub struct Spot { line: u64 = 0, col: u64 = 0 }
+@derive(Copy, Eq, Show)
+pub struct Reach { from: Spot, to: Spot }
+
+pub struct Issue { at: Reach, grave: Grave, text: str }
+pub struct Place { path: str, at: Reach }
+pub struct Swap { at: Reach, text: str }
+pub struct File { path: str, swaps: Vec<Swap> }
+
+/// Something that could be typed here. `name` is what you see, and `text` is what goes into the file.
+pub struct Offer {
+    name: str
+    text: str
+    /// What typed letters are compared with. Often that's just the name.
+    match_on: str
+    /// Servers know best what fits, and they say so with a text to sort by.
+    order: str
+    detail: str
+    about: str
+    kind: u64
+    /// Which part of the line it replaces. Without it, that's the word at the cursor.
+    at: Option<Reach>
+}
+
+/// What a server can do, as far as we care.
+pub struct Skills {
+    /// Columns are bytes. If not, they're the units of UTF-16.
+    bytes: bool = false
+    /// It wants only what changed, instead of the whole text every time.
+    pieces: bool = false
+    offers: bool = false
+    hover: bool = false
+    define: bool = false
+    uses: bool = false
+    rename: bool = false
+    /// Letters that are worth asking after, like the dot.
+    triggers: str = ""
+}
+
+pub enum Heard {
+    Ready { skills: Skills }
+    Answer { id: u64, body: str }
+    Refused { id: u64, code: i64, why: str }
+    /// All mistakes of one file. The ones it sent before don't count any more.
+    Issues { path: str, version: Option<u64>, list: Vec<Issue> }
+    /// How far it is with something that takes a while. Empty when it's done.
+    Busy { token: str, text: str }
+    /// It wants to know something. `id` goes back the way it came, and `answer` is what we say.
+    Asked { id: str, answer: str }
+    Nothing
+}
+
+/// Takes one whole message out of `got`, starting at byte `at`, and moves `at` past it. None if the rest
+/// of it hasn't arrived yet.
+pub fn message(got: [u8], mut at: u64) -> Option<str> {
+    let i = at
+    let size: Option<u64> = .None
+    loop {
+        let end = std.bytes.find_byte(got, i, got.len, '\n')
+        if end >= got.len { return .None }
+        let line = std.text.from_utf8_lossy(got[i..end]).trim().clone()
+        i = end + 1
+        if line.is_empty() { if size.is_none() { continue }; break }
+        if line.lower().starts_with("content-length:") { size = .Some(std.num.parse_u64(line[15..line.len()].trim()) ?? 0) }
+    }
+    let n = size ?? 0
+    if i + n > got.len { return .None }
+    at = i + n
+    .Some(std.text.from_utf8_lossy(got[i..i + n]))
+}
+
+pub fn hear(text: str) -> Heard {
+    let doc = std.json.Doc.parse(text) catch { _ => { return .Nothing } }
+    let m = doc.root()
+    let method = text_at(m, "method")
+    if method.is_empty() {
+        let id = number_at(m, "id")
+        if id == 0 { return .Nothing }
+        if m.get("error") is .Some(e) { return .Refused { id, code: if e.get("code") is .Some(c) { c.as_i64() ?? 0 } else { 0 }, why: text_at(e, "message") } }
+        let Option.Some(r) = m.get("result") else { return .Nothing }
+        if id == HELLO { return .Ready { skills: if r.get("capabilities") is .Some(c) { skills(c) } else { Skills {} } } }
+        return .Answer { id, body: std.text.from_utf8_lossy(r.raw_bytes()) }
+    }
+    if m.get("id") is .Some(id) {
+        let raw = std.text.from_utf8_lossy(id.raw_bytes())
+        // Every setting it asks for gets a "nothing special", and it wants one answer for each.
+        let answer = "null"
+        if method == "workspace/configuration" {
+            answer = "["
+            if m.get("params") is .Some(p) { if p.get("items") is .Some(list) { for i in 0..list.len() { answer.push(if i == 0 { "null" } else { ",null" }) } } }
+            answer.push("]")
+        } else if method == "workspace/applyEdit" { answer = "{\"applied\":false}" }
+        return .Asked { id: move raw, answer: move answer }
+    }
+    let Option.Some(p) = m.get("params") else { return .Nothing }
+    match method {
+        "textDocument/publishDiagnostics" => {
+            let list: Vec<Issue> = []
+            if p.get("diagnostics") is .Some(all) { let each = all.elems(); while each.next(all) is .Some(x) { if issue(x) is .Some(s) { list.push(move s) } } }
+            .Issues { path: path_of(text_at(p, "uri")), version: if p.get("version") is .Some(v) { v.as_u64() } else { .None }, list: move list }
+        }
+        "$$/progress" => {
+            let token = if p.get("token") is .Some(t) { std.text.from_utf8_lossy(t.raw_bytes()) } else { "" }
+            let Option.Some(v) = p.get("value") else { return .Nothing }
+            if text_at(v, "kind") == "end" { return .Busy { token: move token, text: "" } }
+            let words = text_at(v, "title")
+            if words.is_empty() { words = text_at(v, "message") }
+            if words.is_empty() { words = "working" }
+            if v.get("percentage") is .Some(n) { if n.as_u64() is .Some(k) { words.push(" $k%") } }
+            .Busy { token: move token, text: move words }
+        }
+        _ => .Nothing
+    }
+}
+
+priv fn skills(c: std.json.DocNode) -> Skills {
+    let s = Skills {}
+    s.bytes = text_at(c, "positionEncoding") == "utf-8" || text_at(c, "offsetEncoding") == "utf-8"
+    if c.get("textDocumentSync") is .Some(k) { s.pieces = (k.as_u64() ?? number_at(k, "change")) == 2 }
+    if c.get("completionProvider") is .Some(o) {
+        s.offers = has(c, "completionProvider")
+        if o.get("triggerCharacters") is .Some(all) { let each = all.elems(); while each.next(all) is .Some(x) { s.triggers.push(x.as_str() ?? "") } }
+    }
+    s.hover = has(c, "hoverProvider")
+    s.define = has(c, "definitionProvider")
+    s.uses = has(c, "referencesProvider")
+    s.rename = has(c, "renameProvider")
+    s
+}
+
+/// Providers are either true or an object with details, and both mean yes.
+priv fn has(c: std.json.DocNode, key: str) -> bool {
+    let Option.Some(x) = c.get(key) else { return false }
+    let raw = std.text.from_utf8_lossy(x.raw_bytes())
+    raw != "false" && raw != "null"
+}
+
+priv fn issue(x: std.json.DocNode) -> Option<Issue> {
+    let Option.Some(r) = x.get("range") else { return .None }
+    let grave: Grave = match number_at(x, "severity") { 2 => .Warning, 3 => .Info, 4 => .Hint, _ => .Error }
+    let text = text_at(x, "message")
+    // The Blood compiler starts with its own name for the mistake, which reads better with a space less.
+    if text.starts_with("rejected ") { text = text[9..text.len()].clone() }
+    .Some(Issue { at: reach(r), grave, text: move text })
+}
+
+priv fn spot(x: std.json.DocNode, key: str) -> Spot { if x.get(key) is .Some(p) { Spot { line: number_at(p, "line"), col: number_at(p, "character") } } else { Spot {} } }
+priv fn reach(x: std.json.DocNode) -> Reach { Reach { from: spot(x, "start"), to: spot(x, "end") } }
+
+/// The answer to "where is this from?" or "where is this used?". It can be one place, a list, or null.
+pub fn places(body: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let doc = std.json.Doc.parse(body) catch { _ => { return out } }
+    let r = doc.root()
+    if place(r) is .Some(p) { out.push(move p); return out }
+    let each = r.elems()
+    while each.next(r) is .Some(x) { if place(x) is .Some(p) { out.push(move p) } }
+    out
+}
+
+priv fn place(x: std.json.DocNode) -> Option<Place> {
+    let uri = text_at(x, "uri")
+    if !uri.is_empty() { if x.get("range") is .Some(r) { return .Some(Place { path: path_of(uri), at: reach(r) }) } }
+    uri = text_at(x, "targetUri")
+    if !uri.is_empty() { if x.get("targetSelectionRange") is .Some(r) { return .Some(Place { path: path_of(uri), at: reach(r) }) } }
+    .None
+}
+
+/// Changes to several files, for a rename. None if it wants something we can't do, like moving a file.
+/// Doing only half of that would break the program.
+pub fn changes(body: str) -> Option<Vec<File>> {
+    let out: Vec<File> = []
+    let doc = std.json.Doc.parse(body) catch { _ => { return .None } }
+    let r = doc.root()
+    if r.get("documentChanges") is .Some(list) {
+        let each = list.elems()
+        while each.next(list) is .Some(x) {
+            let Option.Some(d) = x.get("textDocument") else { return .None }
+            if x.get("edits") is .Some(all) { out.push(File { path: path_of(text_at(d, "uri")), swaps: swaps(all) }) }
+        }
+        return .Some(move out)
+    }
+    if r.get("changes") is .Some(all) {
+        let each = all.fields()
+        while each.next(all) is .Some(e) { out.push(File { path: path_of(e.key_str()), swaps: swaps(e.value) }) }
+    }
+    .Some(move out)
+}
+
+priv fn swaps(all: std.json.DocNode) -> Vec<Swap> {
+    let out: Vec<Swap> = []
+    let each = all.elems()
+    while each.next(all) is .Some(x) { if x.get("range") is .Some(r) { out.push(Swap { at: reach(r), text: text_at(x, "newText") }) } }
+    out
+}
+
+/// The most suggestions we keep. rust-analyzer can send thousands, and nobody looks past the first few.
+priv const MOST: u64 = 2000
+
+/// What could go here, and whether there's more once another letter is typed.
+pub fn offers(body: str) -> (Vec<Offer>, bool) {
+    let out: Vec<Offer> = []
+    let doc = std.json.Doc.parse(body) catch { _ => { return (out, false) } }
+    let r = doc.root()
+    let more = if r.get("isIncomplete") is .Some(b) { b.as_bool() ?? false } else { false }
+    let list = if r.get("items") is .Some(l) { l } else { r }
+    let each = list.elems()
+    while each.next(list) is .Some(x) {
+        if out.len() >= MOST { break }
+        let name = text_at(x, "label").trim().clone()
+        if name.is_empty() { continue }
+        let o = Offer { text: text_at(x, "insertText"), match_on: text_at(x, "filterText"), order: text_at(x, "sortText"), detail: one_line(text_at(x, "detail")), about: "", kind: number_at(x, "kind"), at: .None, name: move name }
+        if x.get("labelDetails") is .Some(d) { if o.detail.is_empty() { o.detail = one_line(text_at(d, "description")) } }
+        if x.get("documentation") is .Some(d) { o.about = plain(d.as_str() ?? text_at(d, "value")) }
+        if x.get("textEdit") is .Some(e) {
+            o.text = text_at(e, "newText")
+            if e.get("range") is .Some(at) { o.at = .Some(reach(at)) } else if e.get("replace") is .Some(at) { o.at = .Some(reach(at)) }
+        }
+        if o.text.is_empty() { o.text = o.name.clone() }
+        // We say we don't understand templates, but some servers send them anyway.
+        if number_at(x, "insertTextFormat") == 2 { o.text = without_holes(o.text) }
+        if o.match_on.is_empty() { o.match_on = o.name.clone() }
+        if o.order.is_empty() { o.order = o.name.clone() }
+        out.push(move o)
+    }
+    (out, more)
+}
+
+/// `for ${1:x} in $0` without the holes: up to the first one, because that's where the cursor would be.
+priv fn without_holes(s: str) -> str {
+    for i in 0..s.len() { if s.byte(i) == '$' { return s[0..i].clone() } }
+    s.clone()
+}
+
+priv fn one_line(s: str) -> str {
+    let out = ""
+    for w in std.text.split_whitespace(s) { if !out.is_empty() { out.push(" ") }; out.push(w) }
+    out
+}
+
+/// What a server says about a name. It's Markdown, a list of texts, or nothing.
+pub fn about(body: str) -> str {
+    let doc = std.json.Doc.parse(body) catch { _ => { return "" } }
+    let Option.Some(c) = doc.root().get("contents") else { return "" }
+    if c.as_str() is .Some(s) { return plain(s) }
+    let v = text_at(c, "value")
+    if !v.is_empty() { return plain(v) }
+    let all = ""
+    let each = c.elems()
+    while each.next(c) is .Some(x) { let s = x.as_str() ?? text_at(x, "value"); if !s.is_empty() { if !all.is_empty() { all.push("\n\n") }; all.push(s) } }
+    plain(all)
+}
+
+/// Markdown without its decorations, since the box it's shown in has one kind of letters. Blank lines never
+/// come in pairs, and there are none at the ends.
+pub fn plain(s: str) -> str {
+    let out = ""
+    let blank = false
+    let code = false
+    for l in std.text.split(s, "\n") {
+        let line = l.trim_end()
+        if line.trim_start().starts_with("```") { code = !code; blank = true; continue }
+        if line.is_empty() || (!code && (line == "---" || line == "___" || line == "***")) { blank = true; continue }
+        if !out.is_empty() { out.push(if blank { "\n\n" } else { "\n" }) }
+        blank = false
+        if code { out.push(line); continue }
+        let i: u64 = 0
+        while i < line.len() && line.byte(i) == '#' { i += 1 }
+        if i > 0 && i < line.len() && line.byte(i) == ' ' { i += 1 } else { i = 0 }
+        while i < line.len() {
+            let b = line.byte(i)
+            // A backslash in front of a sign means the sign itself.
+            if b == '\\' && i + 1 < line.len() && line.byte(i + 1) > ' ' && line.byte(i + 1) < 0x7f && !is_word(line.byte(i + 1)) { out.push(line[i + 1..i + 2]); i += 2; continue }
+            if b == '`' || (b == '*' && i + 1 < line.len() && line.byte(i + 1) == '*') { i += if b == '`' { 1 } else { 2 }; continue }
+            // Of a link only the words stay.
+            if b == '[' { if link(line, i) is .Some(k) { out.push(line[i + 1..k.0].clone().replace("`", "")); i = k.1; continue } }
+            let from = i
+            i += 1
+            while i < line.len() && (line.byte(i) & 0xc0) == 0x80 { i += 1 }
+            out.push(line[from..i])
+        }
+    }
+    out
+}
+
+/// Where the words of a link end, and where the whole thing does.
+priv fn link(s: str, at: u64) -> Option<(u64, u64)> {
+    let i = at + 1
+    while i < s.len() && s.byte(i) != ']' { i += 1 }
+    if i + 1 >= s.len() || (s.byte(i + 1) != '(' && s.byte(i + 1) != '[') { return .None }
+    let close = if s.byte(i + 1) == '(' { ')' } else { ']' }
+    let k = i + 2
+    while k < s.len() && s.byte(k) != close { k += 1 }
+    if k >= s.len() { .None } else { .Some((i, k + 1)) }
+}
+
+pub fn is_word(b: u8) -> bool { b == '_' || b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn text_at(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn number_at(n: std.json.DocNode, key: str) -> u64 { if n.get(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+
+/// The path in a `file:` address. Empty for anything else.
+pub fn path_of(uri: str) -> str {
+    if !uri.starts_with("file://") { return "" }
+    let out: Vec<u8> = []
+    let i: u64 = 7
+    while i < uri.len() {
+        if uri.byte(i) == '%' && i + 2 < uri.len() {
+            if hex(uri.byte(i + 1)) is .Some(hi) { if hex(uri.byte(i + 2)) is .Some(lo) { out.push(hi * 16 + lo); i += 3; continue } }
+        }
+        out.push(uri.byte(i))
+        i += 1
+    }
+    let s = std.text.from_utf8_lossy(out.view_of())
+    // `/C:/work` is only `C:/work` in reality.
+    if s.len() > 2 && s.byte(0) == '/' && s.byte(2) == ':' { s[1..s.len()].clone() } else { s }
+}
+
+priv fn hex(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if (b | 32) >= 'a' && (b | 32) <= 'f' { .Some((b | 32) - 'a' + 10) } else { .None } }
+
+// Places in a text.
+
+/// The byte a place stands for. Servers may count past the end of a line, and then it's the end.
+pub fn byte_at(r: bled.text.Rope, s: Spot, bytes: bool) -> u64 {
+    if s.line >= r.line_count() { return r.len() }
+    let (from, to) = (r.line_start(s.line), r.line_end(s.line))
+    if bytes { return std.num.min(from + s.col, to) }
+    let at = from
+    let units: u64 = 0
+    while at < to && units < s.col { units += if r.byte(at) >= 0xf0 { 2 } else { 1 }; at = bled.vim.next(r, at) }
+    std.num.min(at, to)
+}
+
+pub fn spot_of(r: bled.text.Rope, at: u64, bytes: bool) -> Spot {
+    let line = r.line_of(at)
+    let from = r.line_start(line)
+    if bytes { return Spot { line, col: at - from } }
+    let i = from
+    let units: u64 = 0
+    // Every character is one unit, except those that take four bytes, which are two.
+    while i < at { units += if r.byte(i) >= 0xf0 { 2 } else { 1 }; i = bled.vim.next(r, i) }
+    Spot { line, col: units }
+}
+
+// What we say.
+
+priv fn q(s: str) -> str { std.json.encode(s) }
+priv fn at_json(s: Spot) -> str { "{\"line\":${s.line},\"character\":${s.col}}" }
+
+/// A message with the line in front that says how long it is.
+pub fn framed(body: str) -> str { "Content-Length: ${body.len()}\r\n\r\n$body" }
+
+pub fn hello(pid: u32, root: str) -> str {
+    let uri = q(bled.acp.uri(root))
+    let kinds = "{\"valueSet\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]}"
+    let item = "{\"snippetSupport\":false,\"documentationFormat\":[\"markdown\",\"plaintext\"],\"labelDetailsSupport\":true}"
+    let text = "{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"versionSupport\":true},\"completion\":{\"completionItem\":$item,\"completionItemKind\":$kinds},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"references\":{},\"rename\":{\"prepareSupport\":false}}"
+    let space = "{\"workspaceFolders\":true,\"configuration\":true,\"workspaceEdit\":{\"documentChanges\":true}}"
+    "{\"jsonrpc\":\"2.0\",\"id\":$HELLO,\"method\":\"initialize\",\"params\":{\"processId\":$pid,\"clientInfo\":{\"name\":\"bled\",\"version\":${q(bled.brand.VERSION)}},\"rootPath\":${q(root)},\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":${q(bled.brand.leaf(root))}}],\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"offsetEncoding\":[\"utf-8\",\"utf-16\"],\"window\":{\"workDoneProgress\":true},\"workspace\":$space,\"textDocument\":$text}}}"
+}
+
+priv fn note(method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}" }
+pub fn hello_back() -> str { note("initialized", "{}") }
+pub fn bye(id: u64) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"shutdown\"}" }
+pub fn exit() -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}" }
+pub fn open(path: str, lang: str, version: u64, text: str) -> str { note("textDocument/didOpen", "{\"textDocument\":{\"uri\":${q(bled.acp.uri(path))},\"languageId\":\"$lang\",\"version\":$version,\"text\":${q(text)}}}") }
+/// One of the changes since the last time, as the text was just before it.
+pub fn piece(from: Spot, to: Spot, text: str) -> str { "{\"range\":{\"start\":${at_json(from)},\"end\":${at_json(to)}},\"text\":${q(text)}}" }
+pub fn whole(text: str) -> str { "{\"text\":${q(text)}}" }
+pub fn change(path: str, version: u64, pieces: str) -> str { note("textDocument/didChange", "{\"textDocument\":{\"uri\":${q(bled.acp.uri(path))},\"version\":$version},\"contentChanges\":[$pieces]}") }
+pub fn saved(path: str) -> str { note("textDocument/didSave", "{\"textDocument\":{\"uri\":${q(bled.acp.uri(path))}}}") }
+pub fn shut(path: str) -> str { note("textDocument/didClose", "{\"textDocument\":{\"uri\":${q(bled.acp.uri(path))}}}") }
+pub fn answer(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+/// It doesn't have to finish that any more.
+pub fn never_mind(id: u64) -> str { note("$$/cancelRequest", "{\"id\":$id}") }
+
+/// A question about one place. `more` is what some of them need besides, starting with a comma.
+pub fn ask(id: u64, method: str, path: str, at: Spot, more: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"textDocument/$method\",\"params\":{\"textDocument\":{\"uri\":${q(bled.acp.uri(path))}},\"position\":${at_json(at)}$more}}"
+}
+pub fn to_name(name: str) -> str { ",\"newName\":${q(name)}" }

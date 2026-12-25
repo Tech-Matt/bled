@@ -1,0 +1,196 @@
+namespace bled.names_tests
+
+/// Two small files that use each other. `|` marks the place a question is about.
+priv const ONE: str = "namespace app.one
+
+/// A dog.
+/// It barks.
+pub struct Dog {
+    age: u64 = 3, name: str
+    friends: Vec<Dog>
+}
+
+pub enum Mood { Happy, Hungry { since: u64 } }
+
+pub const MOST: u64 = 9
+
+pub fn Dog.new(name: str) -> Dog { Dog { name: name.clone(), friends: [] } }
+pub fn Dog.bark(mut d: Dog, times: u64) -> str needs { std.sys.Fs } fails { std.NotFound } {
+    d.age += times
+    d.name.clone()
+}
+priv fn helper(x: u64) -> Option<Dog> { .None }
+"
+
+priv const TWO: str = "namespace app.two
+
+pub struct House { dogs: Vec<app.one.Dog>, mood: app.one.Mood, age: u64 }
+
+fn all(mut h: House, times: u64) {
+    let first = h.dogs[0]
+    let n = first.age
+    for dog in h.dogs { dog.bark(times) }
+    if app.one.helper(n) is .Some(found) { found.friends[1].age = n }
+    // age and times don't matter in here
+    let name = \"age $${first.age} $$times\"
+    let made = app.one.Dog { age: n, name, friends: [] }
+    match h.mood { .Hungry { since } => since, _ => h.age }
+}
+"
+
+priv fn both() -> bled.names.Names {
+    let n = bled.names.Names.new()
+    n.put("one", ONE)
+    n.put("two", TWO)
+    n.link()
+    move n
+}
+
+priv fn spot(s: str, near: str, word: str) -> u64 { let at = s.find(near) catch { _ => 0 }; at + (s[at..s.len()].find(word) catch { _ => 0 }) }
+
+/// Which lines the uses of a word are on, those of the first file before those of the second.
+priv fn lines(n: bled.names.Names, f: u64, near: str, word: str) -> str {
+    let s = n.files[f].text
+    let t = n.word_at(f, spot(s, near, word)) ?? 0
+    let out = ""
+    for u in n.uses(f, t) {
+        let x = n.files[u.file].text
+        let line: u64 = 1
+        for i in 0..u.at { if x.byte(i) == '\n' { line += 1 } }
+        if !out.is_empty() { out.push(" ") }
+        out.push("${if u.file == 0 { "a" } else { "b" }}$line${if u.sure { "" } else { "?" }}")
+    }
+    out
+}
+
+priv fn gives(n: bled.names.Names, path: str) -> str { if n.find(path) is .Some(x) { x.gives.clone() } else { "nothing" } }
+
+test "every declaration is found, with what it's inside of" {
+    let n = both()
+    assert gives(n, "app.one.Dog.age") == "u64"
+    assert gives(n, "app.one.Dog.friends") == "Vec<Dog>"
+    assert gives(n, "app.one.Mood.Hungry.since") == "u64"
+    let .Some(bark) = n.find("app.one.Dog.bark") else { assert false; return }
+    assert bark.gives == "str" && bark.sig.ends_with("fails { std.NotFound }") && bark.sig.starts_with("pub fn Dog.bark(")
+    assert n.about("app.one.Dog") == "A dog.\nIt barks."
+    assert n.find("app.one.MOST") is .Some(_)
+}
+
+test "a field is only the field of its own struct" {
+    let n = both()
+    assert lines(n, 0, "age: u64 = 3", "age") == "a6 a16 b7 b9 b11 b12"
+    assert lines(n, 1, "mood: app.one.Mood, age", "age") == "b3 b13"
+}
+
+test "methods, functions and types" {
+    let n = both()
+    assert lines(n, 0, "fn Dog.bark", "bark") == "a15 b8"
+    assert lines(n, 1, "app.one.helper", "helper") == "a19 b9"
+    assert lines(n, 0, "struct Dog", "Dog") == "a5 a7 a14 a14 a14 a15 a15 a19 b3 b12"
+    assert lines(n, 0, "enum Mood", "Mood") == "a10 b3"
+}
+
+test "variables stay in their function, and inside of texts they count too" {
+    let n = both()
+    assert lines(n, 1, "times: u64", "times") == "b5 b8 b11"
+    assert lines(n, 1, "let first", "first") == "b6 b7 b11"
+    assert lines(n, 1, "let name", "name") == "b11 b12"
+    assert lines(n, 1, "{ since }", "since") == "b13 b13"
+}
+
+test "one word that's a field and a variable gets written out" {
+    let n = both()
+    let t = n.word_at(1, spot(TWO, "name, friends", "name")) ?? 0
+    let v = n.uses(1, n.word_at(1, spot(TWO, "let name", "name")) ?? 0)
+    assert v[1].lone && v[1].written("name", "x") == "name: x"
+    let f = n.uses(0, n.word_at(0, spot(ONE, "name: str\n", "name")) ?? 0)
+    assert f[f.len() - 1].written("name", "x") == "x: name"
+    assert n.is_both(n.files[1], t) ?? false
+}
+
+priv fn words(n: bled.names.Names, f: u64, at: u64) -> str { let out = ""; for i in n.ideas(f, at) { out.push(i.word); out.push(" ") }; out }
+
+test "suggestions after a dot are what's really there" {
+    let n = both()
+    let with: str = TWO.replace("let n = first.age", "let n = first.")
+    n.put("two", with)
+    n.link()
+    assert words(n, 1, spot(with, "first.\n", "\n")) == "age name friends bark clone "
+    let far: str = TWO.replace("let n = first.age", "let n = h.dogs[2].friends[0].")
+    n.put("two", far)
+    n.link()
+    assert words(n, 1, spot(far, "[0].\n", "\n")) == "age name friends bark clone "
+    let path: str = TWO.replace("let n = first.age", "let n = app.one.")
+    n.put("two", path)
+    n.link()
+    assert words(n, 1, spot(path, "app.one.\n", "\n")) == "Dog Mood MOST "
+}
+
+test "suggestions for a new word begin with what's close" {
+    let n = both()
+    let with: str = TWO.replace("let n = first.age", "let n = fi")
+    n.put("two", with)
+    n.link()
+    let w = words(n, 1, spot(with, "= fi\n", "\n"))
+    assert w.starts_with("h times first ")
+    assert w.contains(" House ") && w.contains(" app ") && w.contains(" match ")
+    // Nothing in a comment, and nothing in a text.
+    assert words(n, 1, spot(TWO, "times don't", "'")) == ""
+    let text: str = TWO.replace("let n = first.age", "let n = \"fi\"")
+    n.put("two", text)
+    n.link()
+    assert words(n, 1, spot(text, "fi\"", "\"")) == ""
+}
+
+test "the library's functions know what's inside" {
+    let n = both()
+    n.take_std("{\"sigs\":[{\"name\":\"std.Vec.first\",\"kind\":\"fn\",\"sig\":\"pub fn std.Vec.first<T>(v: Vec<T>) -> Option<T>\"},{\"name\":\"std.Vec.len\",\"kind\":\"fn\",\"sig\":\"pub fn std.Vec.len<T>(v: Vec<T>) -> u64\"},{\"name\":\"std.text.trim\",\"kind\":\"fn\",\"sig\":\"pub fn std.text.trim(s: str) -> str\"}]}")
+    let with: str = TWO.replace("let n = first.age", "if h.dogs.first() is .Some(d) { d.")
+    n.put("two", with)
+    n.link()
+    assert words(n, 1, spot(with, "{ d.\n", "\n")) == "age name friends bark clone "
+    let text: str = TWO.replace("let n = first.age", "first.name.")
+    n.put("two", text)
+    n.link()
+    assert words(n, 1, spot(text, "first.name.\n", "\n")) == "trim clone "
+}
+
+test "a file that changes takes its old names with it" {
+    let n = both()
+    n.put("one", ONE.replace("bark", "howl"))
+    assert n.find("app.one.Dog.bark") is .None && n.find("app.one.Dog.howl") is .Some(_)
+    assert lines(n, 0, "struct Dog", "Dog") == "a5 a7 a14 a14 a14 a15 a15 a19 b3 b12"
+    n.forget("one")
+    assert n.find("app.one.Dog") is .None && n.find("app.two.House.dogs") is .Some(_)
+}
+
+test "half a program doesn't break anything" {
+    for i in 0..TWO.len() {
+        if (TWO.byte(i) & 0xc0) == 0x80 { continue }
+        let n = bled.names.Names.new()
+        n.put("two", TWO[0..i].clone())
+        n.link()
+        let _ = n.ideas(0, i)
+    }
+}
+
+test "a field nobody can place is never taken for a variable" {
+    let n = bled.names.Names.new()
+    n.put("one", "namespace app.one
+
+pub enum Back { Good { path: str }, Bad { path: str, why: str } }
+pub enum Other { Good, Bad }
+pub enum Third { Bad { path: str } }
+
+fn go(path: str) -> Option<Back> {
+    if path.is_empty() { return .Some(.Bad { path: path.clone(), why: \"\" }) }
+    let odd = strange(.Bad { path: path.clone() })
+    let short = strange(.Bad { path })
+    if path is .None { path }
+    .None
+}
+")
+    n.link()
+    assert lines(n, 0, "Bad {", "path") == "a3 a8 a9? a10?"
+    assert lines(n, 0, "fn go(", "path") == "a7 a8 a8 a9 a10? a11 a11"
+}

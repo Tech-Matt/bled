@@ -1,0 +1,252 @@
+/// The background task that answers when no language server can. For Blood it knows every name in the
+/// project, see `names`. For any other language it suggests words that are already in your files, which is
+/// better than nothing and needs nothing installed.
+namespace bled.clerk
+
+pub struct Clerk {
+    pages: Vec<bled.seer.Page>
+    names: bled.names.Names
+    root: str
+    /// How the Blood files that aren't open looked when they were read.
+    seen: Vec<(str, bled.disk.Stamp)>
+    looked: u64
+    loaded: bool
+    /// The compiler, which has the list of what's in the standard library.
+    blood: str
+}
+
+/// Looking at every file of the project takes a moment, so it doesn't happen more often than this.
+priv const OFTEN: u64 = 5_000_000_000
+/// A source file isn't bigger than this. What is, was made by a program.
+priv const BIG: u64 = 4_000_000
+
+pub fn Clerk.new() -> Clerk { Clerk { pages: [], names: bled.names.Names.new(), root: "", seen: [], looked: 0, loaded: false, blood: "" } }
+
+/// Runs until the channel closes.
+pub fn work(orders: std.sync.Channel<bled.seer.Order>, sights: std.sync.Channel<bled.seer.Sight>, env: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    let c = Clerk.new()
+    loop {
+        let o = orders.recv() catch { std.sync.ChannelClosed { .. } => { break } }
+        if o is .Ask { want: .Offers, turn, .. } {
+            // Only the newest question of these is worth an answer, and only once it knows what you typed.
+            if orders.len() > 0 { c.skip(turn, move o, orders, sights, env); continue }
+        }
+        if c.take(move o, orders, env) is .Some(s) { let _ = sights.send(move s) }
+    }
+}
+
+/// Goes through everything that's waiting, and answers the last question about suggestions instead of all.
+priv fn Clerk.skip(mut c: Clerk, turn: u64, move first: bled.seer.Order, orders: std.sync.Channel<bled.seer.Order>, sights: std.sync.Channel<bled.seer.Sight>, env: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    let last = move first
+    let was = turn
+    while orders.try_recv() is .Ok(o) {
+        if o is .Ask { want: .Offers, turn: t, .. } { let _ = sights.send(.Sorry { turn: was, why: "" }); was = t; last = move o; continue }
+        if c.take(move o, orders, env) is .Some(s) { let _ = sights.send(move s) }
+    }
+    if c.take(move last, orders, env) is .Some(s) { let _ = sights.send(move s) }
+}
+
+pub fn Clerk.take(mut c: Clerk, move o: bled.seer.Order, orders: std.sync.Channel<bled.seer.Order>, env: Vec<str>) -> Option<bled.seer.Sight> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    match move o {
+        // Its "server" is the compiler, and the root is the project.
+        .Begin { kit, root } => { c.blood = kit.program.clone(); if root != c.root { c.root = root.clone(); c.names.drop_all(); c.seen.clear(); c.loaded = false; c.looked = 0 } }
+        .Open { id, path, revision, text } => {
+            c.shut(id)
+            c.pages.push(bled.seer.Page.new(id, path, revision, text.view_of()))
+            if path.ends_with(".blood") { c.load(orders, env); c.names.put(path, c.pages[c.pages.len() - 1].text()) }
+        }
+        .Edit { id, revision, edits, text } => {
+            for i in 0..c.pages.len() {
+                if c.pages[i].id != id { continue }
+                c.pages[i].follow(revision, edits.view_of(), text.view_of(), false, true)
+                // The names wait until somebody asks.
+                c.pages[i].count = 1
+            }
+        }
+        .Shut { id } => c.shut(id)
+        .Ask { turn, id, at, want } => {
+            for i in 0..c.pages.len() { if c.pages[i].id == id { return .Some(c.answer(turn, i, std.num.min(at, c.pages[i].rope.len()), want, orders)) } }
+            return .Some(.Sorry { turn, why: "" })
+        }
+        _ => ()
+    }
+    .None
+}
+
+priv fn Clerk.shut(mut c: Clerk, id: u64) needs { std.sys.Fs } {
+    for i in 0..c.pages.len() {
+        if c.pages[i].id != id { continue }
+        let p = c.pages.remove(i) catch { _ => { return } }
+        // What wasn't saved is gone, so the file on the disk counts again.
+        if p.path.ends_with(".blood") && c.loaded { if text_of(p.path) is .Some(s) { c.names.put(p.path, s) } }
+        return
+    }
+}
+
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { _ => { return .None } }
+    if s.kind != .File || s.len > BIG { return .None }
+    let bytes = std.sys.Fs.read(path) catch { _ => { return .None } }
+    let ends = bled.disk.Ends {}
+    .Some(std.text.from_utf8_lossy(bled.disk.from_disk(move bytes, mut ends).view_of()))
+}
+
+/// Reads all Blood code of the project the first time it's needed.
+priv fn Clerk.load(mut c: Clerk, orders: std.sync.Channel<bled.seer.Order>, env: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    if c.loaded || c.root.is_empty() { return }
+    c.loaded = true
+    c.look(orders)
+    if c.blood.is_empty() || !c.names.std.is_empty() { return }
+    let words: [str; 6] = [c.blood.clone(), "map", "std", "--sig", "--all", "--json"]
+    let child = std.sys.spawn_io(bled.agent.command(words, c.root, env), bled.agent.options()) catch { _ => { return } }
+    let out = std.bytes.Bytes.new()
+    let grumble = std.bytes.Bytes.new()
+    let good = false
+    while !std.sync.Channel.is_closed(orders) {
+        let n = child.read_stdout_within(mut out, 50_000_000) catch { e => { if e.kind == .TimedOut { bled.agent.hush(mut child, mut grumble); continue }; break } }
+        if n == 0 { good = true; break }
+    }
+    child.abort()
+    if good { c.names.take_std(std.text.from_utf8_lossy(out.view_of())) }
+}
+
+/// Reads the files that changed since the last time, and forgets the ones that are gone.
+priv fn Clerk.look(mut c: Clerk, orders: std.sync.Channel<bled.seer.Order>) needs { std.sys.Fs, std.sys.Clock } {
+    c.looked = std.sys.Clock.now()
+    let o = walk.Options.new([c.root.clone()])
+    let w = walk.Walk.new(o)
+    let now: Vec<(str, bled.disk.Stamp)> = []
+    let many = c.seen.is_empty()
+    let k: u64 = 0
+    while w.next() is .Some(e) {
+        k += 1
+        if k % 256 == 0 && std.sync.Channel.is_closed(orders) { return }
+        if e.kind == .Dir || e.kind == .Other || !e.rel.ends_with(".blood") { continue }
+        let path = "${c.root}/${if std.os.target() is .Windows { bled.home.slashes(e.rel) } else { e.rel.clone() }}"
+        let stamp = bled.disk.stamp_of(path)
+        let same = false
+        for s in c.seen { if s.0 == path { same = s.1 == stamp; break } }
+        now.push((path.clone(), stamp))
+        let is_open = false
+        for p in c.pages { if p.path == path { is_open = true } }
+        if same || is_open { continue }
+        if text_of(path) is .Some(s) { if many { c.names.add(path, s) } else { c.names.put(path, s) } }
+    }
+    for s in c.seen { let there = false; for n in now { if n.0 == s.0 { there = true; break } }; if !there { c.names.forget(s.0) } }
+    if many { c.names.link() }
+    c.seen = move now
+}
+
+priv fn Clerk.answer(mut c: Clerk, turn: u64, i: u64, at: u64, want: bled.seer.Want, orders: std.sync.Channel<bled.seer.Order>) -> bled.seer.Sight needs { std.sys.Fs, std.sys.Clock } {
+    let path = c.pages[i].path.clone()
+    let from = bled.seer.word_start(c.pages[i].rope, at)
+    if !path.ends_with(".blood") {
+        if want is .Offers { return .Offers { turn, list: c.words(i, from, at), more: false } }
+        return .Sorry { turn, why: if want is .Rename { .. } | .Uses | .Define { "nobody here knows this language" } else { "" } }
+    }
+    let careful = !(want is .Offers)
+    if careful || std.sys.Clock.now() > c.looked + OFTEN { c.look(orders) }
+    for k in 0..c.pages.len() { if c.pages[k].count > 0 && c.pages[k].path.ends_with(".blood") { c.names.put(c.pages[k].path, c.pages[k].text()); c.pages[k].count = 0 } }
+    let .Some(f) = c.names.file(path) else { return .Sorry { turn, why: "" } }
+    if want is .Offers {
+        let list: Vec<bled.seer.Offer> = []
+        for x in c.names.ideas(f, at) { list.push(bled.seer.Offer { name: x.word.clone(), text: x.word.clone(), match_on: x.word.clone(), order: "${x.rank}", detail: x.detail.clone(), about: x.about.clone(), kind: x.kind, from, to: at }) }
+        return .Offers { turn, list: move list, more: false }
+    }
+    let .Some(t) = c.names.word_at(f, at) else { return .Sorry { turn, why: "there's no name here" } }
+    let word = c.names.files[f].word(t)
+    match want {
+        .Hover => {
+            if c.names.meaning(f, t) is .Is { path: p } { if c.names.find(p) is .Some(n) { let about = c.names.about(p); return .About { turn, text: if about.is_empty() { n.sig.clone() } else { "${n.sig}\n\n$about" } } } }
+            .About { turn, text: "" }
+        }
+        .Define => {
+            match c.names.meaning(f, t) {
+                .Is { path: p } => { if c.names.home(p) is .Some(h) { return .Places { turn, list: [c.hit(h.0, h.1, h.1 + bled.names.leaf(p).len())] } } }
+                // A variable begins where it's used first.
+                .Local => { for u in c.names.uses(f, t) { return .Places { turn, list: [c.hit(u.file, u.at, u.to)] } } }
+                _ => ()
+            }
+            .Places { turn, list: [] }
+        }
+        .Uses => {
+            let sure: Vec<bled.scout.Hit> = []
+            let maybe: Vec<bled.scout.Hit> = []
+            for u in c.names.uses(f, t) { if u.sure { sure.push(c.hit(u.file, u.at, u.to)) } else { maybe.push(c.hit(u.file, u.at, u.to)) } }
+            // The ones that could mean anything come last.
+            for h in move maybe { if !sure.is_empty() { sure.push(move h) } }
+            .Places { turn, list: move sure }
+        }
+        .Rename { to } => {
+            if !is_name(to) { return .Sorry { turn, why: "$to can't be a name" } }
+            let files: Vec<bled.seer.Rewrite> = []
+            let unsure: Vec<bled.scout.Hit> = []
+            for u in c.names.uses(f, t) {
+                if !u.sure { unsure.push(c.hit(u.file, u.at, u.to)); continue }
+                let where = c.names.files[u.file].path.clone()
+                let swap = bled.seer.Swap { from: u.at, to: u.to, old: word.clone(), text: u.written(word, to) }
+                let n = files.len()
+                if n > 0 && files[n - 1].path == where { files[n - 1].swaps.push(move swap) } else { files.push(bled.seer.Rewrite { path: move where, swaps: [move swap] }) }
+            }
+            if files.is_empty() { return .Sorry { turn, why: "$word isn't from this project, or Bled can't tell what it means" } }
+            .Changes { turn, files: move files, unsure: move unsure }
+        }
+        .Offers => .Sorry { turn, why: "" }
+    }
+}
+
+priv fn Clerk.hit(c: Clerk, f: u64, from: u64, to: u64) -> bled.scout.Hit { bled.seer.hit(c.names.files[f].path, bled.text.Rope.from_bytes(c.names.files[f].text), from, to) }
+
+pub fn is_name(s: str) -> bool {
+    if s.is_empty() || (s.byte(0) >= '0' && s.byte(0) <= '9') { return false }
+    for i in 0..s.len() { if !bled.lsp.is_word(s.byte(i)) { return false } }
+    true
+}
+
+/// Words that are in this file or in others of the same language, the closest ones first.
+priv fn Clerk.words(c: Clerk, i: u64, from: u64, at: u64) -> Vec<bled.seer.Offer> {
+    let out: Vec<bled.seer.Offer> = []
+    let seen: Set<str> = Set.new<str>()
+    let me = c.pages[i]
+    let s = me.text()
+    // Behind a digit there's no word to finish.
+    if from < s.len() && s.byte(from) >= '0' && s.byte(from) <= '9' { return out }
+    gather(s, from, at, mut out, mut seen, "0")
+    let lang = bled.seer.lang_of(me.path)
+    for k in 0..c.pages.len() { if k != i && bled.seer.lang_of(c.pages[k].path) == lang { gather(c.pages[k].text(), 0, 0, mut out, mut seen, "1") } }
+    for x in mut out { x.from = from; x.to = at }
+    out
+}
+
+/// This much of a text around the cursor is enough.
+priv const AROUND: u64 = 400_000
+priv const MOST: u64 = 5000
+
+priv fn gather(s: str, from: u64, at: u64, mut out: Vec<bled.seer.Offer>, mut seen: Set<str>, order: str) {
+    // Backwards from the cursor, and then what comes after it.
+    let i = std.num.min(from, s.len())
+    let stop = if i > AROUND { i - AROUND } else { 0 }
+    while i > stop && out.len() < MOST {
+        let to = i
+        while i > stop && bled.lsp.is_word(s.byte(i - 1)) { i -= 1 }
+        keep(s, i, to, mut out, mut seen, order)
+        if i > stop { i -= 1 }
+    }
+    i = std.num.min(at, s.len())
+    while i < s.len() && bled.lsp.is_word(s.byte(i)) { i += 1 }
+    let end = std.num.min(s.len(), i + AROUND)
+    while i < end && out.len() < MOST {
+        let a = i
+        while i < end && bled.lsp.is_word(s.byte(i)) { i += 1 }
+        keep(s, a, i, mut out, mut seen, order)
+        i += 1
+    }
+}
+
+priv fn keep(s: str, from: u64, to: u64, mut out: Vec<bled.seer.Offer>, mut seen: Set<str>, order: str) {
+    if to < from + 3 || to > from + 80 || (s.byte(from) >= '0' && s.byte(from) <= '9') { return }
+    if !s.is_char_boundary(from) || !s.is_char_boundary(to) { return }
+    let w = s[from..to].clone()
+    if !seen.insert(w.clone()) { return }
+    out.push(bled.seer.Offer { name: w.clone(), text: w.clone(), match_on: move w, order: order.clone(), detail: "", about: "", kind: 1, from: 0, to: 0 })
+}

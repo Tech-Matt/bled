@@ -1,0 +1,1219 @@
+/// What the names in Blood code mean. Blood's own language server finds mistakes and explains things, but
+/// it can't suggest anything, find where a name is used, or rename it. So Bled reads the code itself.
+///
+/// This isn't a compiler. It follows declarations, fields and calls as far as they're plain to see, and
+/// where they aren't, it says that it doesn't know. A rename that guesses would be worse than none.
+namespace bled.names
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Word, Number, Sign, Text }
+
+/// One word or sign of the code. `sign` is the character, or a letter for the long ones: `R` for `..`,
+/// `A` for `->`, `F` for `=>`, `C` for comparisons and `Q` for `??`.
+@derive(Copy)
+pub struct Tok { at: u64, to: u64, sort: Sort, sign: u8 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Fn, Struct, Enum, Const, Type, Trait, Field, Variant, Module }
+
+/// Something with a name. `path` is the whole of it, like `bled.doc.Doc.settle`.
+pub struct Name {
+    path: str
+    kind: Kind
+    /// How it's declared, on one line.
+    sig: str
+    /// The type of a field or a constant, or what a function gives back.
+    gives: str
+    /// The namespace it was written in, because `gives` can be short for something in there.
+    ns: str
+    /// Which token of the file it is. The standard library has none.
+    tok: u64 = 0
+}
+
+/// A function: its tokens, with those of its parameters and its body.
+@derive(Copy)
+pub struct Scope { name: u64, params: (u64, u64), body: (u64, u64) }
+
+pub struct Source { path: str, ns: str, text: str, toks: Vec<Tok>, names: Vec<Name>, scopes: Vec<Scope> }
+
+/// A type, and the namespace it was written in.
+pub struct Ty { text: str, ns: str }
+
+/// What some piece of code stands for.
+pub enum Thing {
+    Value { ty: Ty }
+    /// A namespace, a type, or anything else you can put a dot behind.
+    Path { path: str }
+    /// A function that hasn't been called yet, and the type of what's in front of its dot.
+    Call { path: str, on: Option<Ty> }
+    Unknown
+}
+
+/// What a word is about.
+pub enum Meaning {
+    /// Something that only exists in this function.
+    Local
+    Is { path: str }
+    /// Certainly nothing of this project's.
+    Foreign
+    Unknown
+}
+
+pub struct Names {
+    files: Vec<Source>
+    std: Vec<Name>
+    /// Where each path is: the file in the upper half and the name in the lower. `STD` is the library.
+    at: Map<str, u64>
+    std_at: Map<str, u64>
+    /// Everything directly inside a path.
+    kids: Map<str, Vec<u64>>
+    std_kids: Map<str, Vec<u64>>
+}
+
+priv const STD: u64 = 0xffff_ffff
+
+pub fn Names.new() -> Names { Names { files: [], std: [], at: Map.new<str, u64>(), std_at: Map.new<str, u64>(), kids: Map.new<str, Vec<u64>>(), std_kids: Map.new<str, Vec<u64>>() } }
+
+// Reading.
+
+priv fn is_start(b: u8) -> bool { b == '_' || b >= 0x80 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+pub fn tokens(s: str) -> Vec<Tok> {
+    let out: Vec<Tok> = Vec.with_capacity(s.len() / 4 + 8)
+    let i: u64 = 0
+    while i < s.len() { lex(s, mut i, mut out); i += 1 }
+    out
+}
+
+/// Reads up to a `}` that closes something from outside, or to the end.
+priv fn lex(b: [u8], mut i: u64, mut out: Vec<Tok>) {
+    let depth: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        let at = i
+        if c <= ' ' { i += 1; continue }
+        if c == '/' && i + 1 < b.len && b[i + 1] == '/' { i = std.bytes.find_byte(b, i, b.len, '\n'); continue }
+        if is_start(c) {
+            while i < b.len && (is_start(b[i]) || is_digit(b[i])) { i += 1 }
+            out.push(Tok { at, to: i, sort: .Word })
+            continue
+        }
+        if is_digit(c) {
+            // `0..3` is a range and `x.0.1` a tuple in a tuple. Only `1.5` is a number with a dot.
+            let after_dot = out.len() > 0 && out[out.len() - 1].sign == '.'
+            while i < b.len && (is_start(b[i]) || is_digit(b[i]) || (!after_dot && b[i] == '.' && i + 1 < b.len && is_digit(b[i + 1]))) { i += 1 }
+            out.push(Tok { at, to: i, sort: .Number })
+            continue
+        }
+        if c == '"' { quoted(b, mut i, mut out); continue }
+        if c == '\'' {
+            i += if i + 1 < b.len && b[i + 1] == '\\' { 3 } else { 2 }
+            while i < b.len && b[i] != '\'' && b[i] != '\n' { i += 1 }
+            i = std.num.min(i + 1, b.len)
+            out.push(Tok { at, to: i, sort: .Number })
+            continue
+        }
+        if c == '{' { depth += 1 }
+        if c == '}' { if depth == 0 { return }; depth -= 1 }
+        let n = if i + 1 < b.len { b[i + 1] } else { 0 }
+        let sign = c
+        if c == '.' && n == '.' { sign = 'R'; i += 1; if i + 1 < b.len && b[i + 1] == '=' { i += 1 } }
+        else if c == '-' && n == '>' { sign = 'A'; i += 1 }
+        else if c == '=' && n == '>' { sign = 'F'; i += 1 }
+        else if (c == '=' || c == '!' || c == '<' || c == '>') && n == '=' { sign = 'C'; i += 1 }
+        else if c == '?' && n == '?' { sign = 'Q'; i += 1 }
+        i += 1
+        out.push(Tok { at, to: i, sort: .Sign, sign })
+    }
+}
+
+/// A text, with the code that's inside it. `;` around that keeps it apart from everything else.
+priv fn quoted(b: [u8], mut i: u64, mut out: Vec<Tok>) {
+    let me = out.len()
+    out.push(Tok { at: i, to: i, sort: .Text })
+    i += 1
+    while i < b.len && b[i] != '"' {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] != '$' || i + 1 >= b.len { i += 1; continue }
+        let n = b[i + 1]
+        if n == '$' { i += 2; continue }
+        if n != '{' && !is_start(n) { i += 1; continue }
+        out.push(Tok { at: i, to: i, sort: .Sign, sign: ';' })
+        i += 1
+        if n == '{' { i += 1; lex(b, mut i, mut out); i += 1 }
+        else { let at = i; while i < b.len && (is_start(b[i]) || is_digit(b[i])) { i += 1 }; out.push(Tok { at, to: i, sort: .Word }) }
+        out.push(Tok { at: i, to: i, sort: .Sign, sign: ';' })
+    }
+    i = std.num.min(i + 1, b.len)
+    out[me].to = i
+}
+
+pub fn Source.word(s: Source, t: u64) -> str { if t < s.toks.len() { s.text[s.toks[t].at..s.toks[t].to].clone() } else { "" } }
+pub fn Source.is(s: Source, t: u64, w: str) -> bool { t < s.toks.len() && s.toks[t].sort == .Word && s.text[s.toks[t].at..s.toks[t].to] == w }
+priv fn Source.sign(s: Source, t: u64) -> u8 { if t < s.toks.len() { s.toks[t].sign } else { 0 } }
+priv fn Source.is_word(s: Source, t: u64) -> bool { t < s.toks.len() && s.toks[t].sort == .Word }
+/// There's a line break in front of this token.
+priv fn Source.breaks(s: Source, t: u64) -> bool {
+    if t == 0 || t >= s.toks.len() { return true }
+    // What's inside a text begins before the text ends.
+    let (from, to) = (s.toks[t - 1].to, s.toks[t].at)
+    from < to && std.bytes.find_byte(s.text, from, to, '\n') < to
+}
+/// The code from one token to just before another, on one line.
+priv fn Source.piece(s: Source, from: u64, to: u64) -> str {
+    if from >= to || to > s.toks.len() { return "" }
+    let out = ""
+    for w in std.text.split_whitespace(s.text[s.toks[from].at..s.toks[to - 1].to]) { if !out.is_empty() { out.push(" ") }; out.push(w) }
+    out
+}
+
+/// The token after the bracket that closes the one at `t`.
+priv fn Source.past(s: Source, t: u64) -> u64 {
+    let depth: u64 = 0
+    let i = t
+    while i < s.toks.len() {
+        match s.toks[i].sign { '(' | '[' | '{' => { depth += 1 }, ')' | ']' | '}' => { if depth <= 1 { return i + 1 }; depth -= 1 }, _ => () }
+        i += 1
+    }
+    i
+}
+/// The bracket that's closed by the one at `t`.
+priv fn Source.opening(s: Source, t: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = t + 1
+    while i > 0 {
+        i -= 1
+        match s.toks[i].sign { ')' | ']' | '}' => { depth += 1 }, '(' | '[' | '{' => { if depth <= 1 { return .Some(i) }; depth -= 1 }, _ => () }
+    }
+    .None
+}
+/// Past the `<T, U>` that may be here.
+priv fn Source.past_angles(s: Source, t: u64) -> u64 {
+    if s.sign(t) != '<' { return t }
+    let depth: u64 = 0
+    let i = t
+    while i < s.toks.len() {
+        if s.sign(i) == '<' { depth += 1 } else if s.sign(i) == '>' { depth -= 1; if depth == 0 { return i + 1 } }
+        i += 1
+    }
+    i
+}
+
+pub fn read(path: str, text: str) -> Source {
+    let s = Source { path: path.clone(), ns: "", text: text.clone(), toks: tokens(text), names: [], scopes: [] }
+    let n = s.toks.len()
+    let i: u64 = 0
+    // Where the whole declaration begins, with its `pub`.
+    let from: u64 = 0
+    while i < n {
+        if !s.is_word(i) {
+            i = match s.toks[i].sign { '{' | '(' | '[' => s.past(i), _ => i + 1 }
+            from = i
+            continue
+        }
+        match s.word(i) {
+            "namespace" => { i += 1; s.ns = s.dotted(mut i); from = i }
+            "pub" | "priv" | "linear" | "extern" => { i += 1 }
+            "fn" => { i = s.function(i, from, ""); from = i }
+            "struct" => { i = s.structure(i, from); from = i }
+            "enum" => { i = s.enumeration(i, from); from = i }
+            "const" => {
+                let t = i + 1
+                let to = s.type_end(t + 2, n)
+                let gives = if s.sign(t + 1) == ':' { s.piece(t + 2, to) } else { "" }
+                s.add(s.full(s.word(t)), .Const, s.piece(from, std.num.max(to, t + 1)), gives, t)
+                i = std.num.max(to, t + 1)
+                from = i
+            }
+            "type" => { s.add(s.full(s.word(i + 1)), .Type, s.piece(from, i + 2), "", i + 1); i += 2; from = i }
+            "trait" | "service" | "layer" => {
+                let t = i + 1
+                let owner = s.full(s.dotted(mut t))
+                s.add(owner, .Trait, s.piece(from, t), "", t - 1)
+                while t < n && s.sign(t) != '{' { if s.is_word(t) && s.breaks(t) { break }; t += 1 }
+                if s.sign(t) == '{' {
+                    let end = s.past(t)
+                    t += 1
+                    while t + 1 < end { if s.is(t, "fn") { t = s.function(t, t, owner) } else if s.sign(t) == '{' { t = s.past(t) } else { t += 1 } }
+                    t = end
+                }
+                i = t
+                from = i
+            }
+            "test" => {
+                let t = i + 1
+                while t < n && s.sign(t) != '{' { t += 1 }
+                let end = s.past(t)
+                s.scopes.push(Scope { name: i, params: (t, t), body: (t, end) })
+                i = end
+                from = i
+            }
+            _ => { i += 1; from = i }
+        }
+    }
+    s
+}
+
+priv fn Source.dotted(s: Source, mut i: u64) -> str {
+    let out = s.word(i)
+    i += 1
+    while s.sign(i) == '.' && s.is_word(i + 1) { out.push("."); out.push(s.word(i + 1)); i += 2 }
+    out
+}
+
+/// A declared name with its namespace. The standard library writes that out, and there it stays the way it is.
+priv fn Source.full(s: Source, name: str) -> str { if s.ns.is_empty() || name.starts_with("${s.ns}.") || name.starts_with("std.") { name.clone() } else { "${s.ns}.$name" } }
+priv fn Source.add(mut s: Source, path: str, kind: Kind, sig: str, gives: str, tok: u64) { s.names.push(Name { path: path.clone(), kind, sig: sig.clone(), gives: gives.clone(), ns: s.ns.clone(), tok }) }
+
+/// Where a type ends that begins at `t`: at a `=`, a comma, a bracket that closes something from outside,
+/// or the end of the line.
+priv fn Source.type_end(s: Source, t: u64, end: u64) -> u64 {
+    let i = t
+    let angles: u64 = 0
+    while i < end {
+        if i > t && angles == 0 && s.breaks(i) { return i }
+        match s.sign(i) {
+            '(' | '[' => { i = s.past(i); continue }
+            '<' => { angles += 1 }, '>' => { if angles == 0 { return i }; angles -= 1 }
+            '=' | ')' | ']' | '}' | '{' | 'F' => { return i }, ',' => { if angles == 0 { return i } }, _ => ()
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn Source.function(mut s: Source, at: u64, from: u64, owner: str) -> u64 {
+    let n = s.toks.len()
+    let i = at + 1
+    let name = s.dotted(mut i)
+    let leaf = i - 1
+    i = s.past_angles(i)
+    if s.sign(i) != '(' { return i }
+    let params = (i, s.past(i))
+    i = params.1
+    let gives = ""
+    if s.sign(i) == 'A' {
+        let t = i + 1
+        i = t
+        while i < n && s.sign(i) != '{' && s.sign(i) != '=' && !s.is(i, "needs") && !s.is(i, "fails") && !s.is(i, "from") && !s.is(i, "requires") && !(s.breaks(i) && s.sign(i - 1) != ',' && s.sign(i - 1) != '|') {
+            i = match s.sign(i) { '(' | '[' => s.past(i), _ => i + 1 }
+        }
+        gives = s.piece(t, i)
+    }
+    // Those have braces too, and none of them is the body.
+    while i < n {
+        if s.is(i, "needs") || s.is(i, "fails") || s.is(i, "from") || s.is(i, "ensures") { i += 1; if s.sign(i) == '{' { i = s.past(i) } else { i += 1 }; continue }
+        if s.sign(i) == '{' || s.sign(i) == '=' || s.sign(i) == '}' || s.breaks(i) { break }
+        i += 1
+    }
+    let sig = s.piece(from, i)
+    let path = if owner.is_empty() { s.full(name) } else { "$owner.$name" }
+    s.add(path, .Fn, sig, gives, leaf)
+    if s.sign(i) != '{' { return i }
+    let end = s.past(i)
+    s.scopes.push(Scope { name: leaf, params, body: (i, end) })
+    end
+}
+
+priv fn Source.structure(mut s: Source, at: u64, from: u64) -> u64 {
+    let i = at + 1
+    let path = s.full(s.dotted(mut i))
+    s.add(path, .Struct, s.piece(from, i), "", i - 1)
+    i = s.past_angles(i)
+    if s.sign(i) != '{' { return i }
+    s.fields(path, i)
+}
+
+/// The fields between the brace at `t` and the one that closes it.
+priv fn Source.fields(mut s: Source, owner: str, t: u64) -> u64 {
+    let end = s.past(t)
+    let i = t + 1
+    while i + 1 < end {
+        if s.sign(i) == '@' { i += 2; if s.sign(i) == '(' { i = s.past(i) }; continue }
+        if s.is(i, "pub") || s.is(i, "priv") || s.sign(i) == ',' { i += 1; continue }
+        if !s.is_word(i) || s.sign(i + 1) != ':' { i += 1; continue }
+        let to = s.type_end(i + 2, end - 1)
+        s.add("$owner.${s.word(i)}", .Field, s.piece(i, to), s.piece(i + 2, to), i)
+        i = to
+        // What it starts out as. That goes on to the next comma or line.
+        while i + 1 < end && s.sign(i) != ',' && !(s.breaks(i) && s.is_word(i)) { i = match s.sign(i) { '(' | '[' | '{' => s.past(i), _ => i + 1 } }
+    }
+    end
+}
+
+priv fn Source.enumeration(mut s: Source, at: u64, from: u64) -> u64 {
+    let i = at + 1
+    let path = s.full(s.dotted(mut i))
+    s.add(path, .Enum, s.piece(from, i), "", i - 1)
+    i = s.past_angles(i)
+    if s.sign(i) != '{' { return i }
+    let end = s.past(i)
+    i += 1
+    while i + 1 < end {
+        if s.sign(i) == '@' { i += 2; if s.sign(i) == '(' { i = s.past(i) }; continue }
+        if !s.is_word(i) { i += 1; continue }
+        let me = "$path.${s.word(i)}"
+        let t = i
+        let to = if s.sign(i + 1) == '{' || s.sign(i + 1) == '(' { s.past(i + 1) } else { i + 1 }
+        s.add(me, .Variant, s.piece(t, to), path, t)
+        if s.sign(t + 1) == '{' { let _ = s.fields(me, t + 1) }
+        i = to
+    }
+    end
+}
+
+// Keeping it together.
+
+priv fn owner_of(path: str) -> str { let i = path.len(); while i > 0 { i -= 1; if path.byte(i) == '.' { return path[0..i].clone() } }; "" }
+priv fn first_part(path: str) -> str { for i in 0..path.len() { if path.byte(i) == '.' { return path[0..i].clone() } }; path.clone() }
+pub fn leaf(path: str) -> str { let i = path.len(); while i > 0 { i -= 1; if path.byte(i) == '.' { return path[i + 1..path.len()].clone() } }; path.clone() }
+
+priv fn file_away(mut at: Map<str, u64>, mut kids: Map<str, Vec<u64>>, path: str, id: u64) {
+    if at.contains(path) { return }
+    at.insert(path.clone(), id)
+    let owner = owner_of(path)
+    let list = kids.remove(owner) ?? []
+    list.push(id)
+    kids.insert(owner, move list)
+}
+
+/// Takes a file in without sorting it, for many at a time. `link` has to run before the next question.
+pub fn Names.add(mut n: Names, path: str, text: str) {
+    let s = read(path, text)
+    for i in 0..n.files.len() { if n.files[i].path == path { n.files[i] = move s; return } }
+    n.files.push(move s)
+}
+
+/// Takes a new or changed file. Only its own names are sorted again, so this can happen with every key.
+pub fn Names.put(mut n: Names, path: str, text: str) {
+    let f = n.files.len()
+    for i in 0..n.files.len() { if n.files[i].path == path { f = i; break } }
+    if f < n.files.len() { n.clear_out(f); n.files[f] = read(path, text) } else { n.files.push(read(path, text)) }
+    for i in 0..n.files[f].names.len() { file_away(mut n.at, mut n.kids, n.files[f].names[i].path, (f << 32) | i) }
+}
+
+/// The file is gone. Its place stays, because the numbers of all the others depend on it.
+pub fn Names.forget(mut n: Names, path: str) { if n.file(path) is .Some(_) { n.put(path, "") } }
+
+priv fn Names.clear_out(mut n: Names, f: u64) {
+    for x in n.files[f].names {
+        if (n.at.lookup(x.path) ?? 0) >> 32 != f || !n.at.contains(x.path) { continue }
+        let _ = n.at.remove(x.path)
+        let owner = owner_of(x.path)
+        let left: Vec<u64> = []
+        for id in n.kids.remove(owner) ?? [] { if id >> 32 != f { left.push(id) } }
+        if !left.is_empty() { n.kids.insert(owner, move left) }
+    }
+}
+
+pub fn Names.drop_all(mut n: Names) { n.files.clear(); n.link() }
+pub fn Names.file(n: Names, path: str) -> Option<u64> { for i in 0..n.files.len() { if n.files[i].path == path { return .Some(i) } }; .None }
+
+/// Sorts everything by its path again.
+pub fn Names.link(mut n: Names) {
+    n.at = Map.new<str, u64>()
+    n.kids = Map.new<str, Vec<u64>>()
+    for f in 0..n.files.len() { for i in 0..n.files[f].names.len() { file_away(mut n.at, mut n.kids, n.files[f].names[i].path, (f << 32) | i) } }
+}
+
+/// Takes the list of the standard library, as `blood map std --sig --all --json` prints it.
+pub fn Names.take_std(mut n: Names, json: str) {
+    let doc = std.json.Doc.parse(json) catch { _ => { return } }
+    let r = doc.root()
+    let Option.Some(all) = r.get("sigs") else { return }
+    let each = all.elems()
+    while each.next(all) is .Some(x) {
+        let path = if x.get("name") is .Some(v) { v.as_str() ?? "" } else { "" }
+        let sig = if x.get("sig") is .Some(v) { v.as_str() ?? "" } else { "" }
+        let kind: Kind = match if x.get("kind") is .Some(v) { v.as_str() ?? "" } else { "" } { "fn" => .Fn, "struct" => .Struct, "enum" => .Enum, "const" => .Const, "trait" | "service" => .Trait, "refined" => .Type, _ => { continue } }
+        // Its insides aren't for anybody else.
+        if !path.starts_with("std.") || path.starts_with("std.rt.") { continue }
+        let one = read("", sig)
+        let gives = if one.names.len() > 0 { one.names[0].gives.clone() } else { "" }
+        n.std.push(Name { ns: owner_of(path), path: move path, kind, sig: move sig, gives: move gives })
+    }
+    n.std_at = Map.new<str, u64>()
+    n.std_kids = Map.new<str, Vec<u64>>()
+    for i in 0..n.std.len() { file_away(mut n.std_at, mut n.std_kids, n.std[i].path, (STD << 32) | i) }
+}
+
+priv fn Names.id(n: Names, path: str) -> Option<u64> { if n.at.lookup(path) is .Some(i) { .Some(i) } else if n.std_at.lookup(path) is .Some(i) { .Some(i) } else { .None } }
+priv fn Names.name(n: Names, id: u64) -> Name { if (id >> 32) == STD { n.std[id & STD].clone() } else { n.files[id >> 32].names[id & STD].clone() } }
+pub fn Names.find(n: Names, path: str) -> Option<Name> { if n.id(path) is .Some(i) { .Some(n.name(i)) } else { .None } }
+/// Something is inside of it, even if the path itself has no declaration, like `std.text`.
+priv fn Names.is_module(n: Names, path: str) -> bool {
+    if path.is_empty() { return false }
+    if n.kids.contains(path) || n.std_kids.contains(path) { return true }
+    for f in n.files { if f.ns == path || f.ns.starts_with("$path.") { return true } }
+    false
+}
+priv fn Names.is_ours(n: Names, path: str) -> bool { n.at.contains(path) }
+
+/// Which file and byte something is declared at. None for the standard library, which isn't on your disk.
+pub fn Names.home(n: Names, path: str) -> Option<(u64, u64)> {
+    let .Some(id) = n.at.lookup(path) else { return .None }
+    let f = id >> 32
+    .Some((f, n.files[f].toks[n.files[f].names[id & STD].tok].at))
+}
+
+/// The comment right above a declaration.
+pub fn Names.about(n: Names, path: str) -> str {
+    let .Some((f, at)) = n.home(path) else { return "" }
+    let s = n.files[f].text
+    let lines: Vec<str> = []
+    let end = at
+    while end > 0 && s.byte(end - 1) != '\n' { end -= 1 }
+    while end > 0 {
+        let from = end - 1
+        while from > 0 && s.byte(from - 1) != '\n' { from -= 1 }
+        let line = s[from..end - 1].trim().clone()
+        end = from
+        if line.starts_with("@") { continue }
+        if !line.starts_with("///") { break }
+        lines.push(line[3..line.len()].trim().clone())
+    }
+    let out = ""
+    let i = lines.len()
+    while i > 0 { i -= 1; if !out.is_empty() { out.push("\n") }; out.push(lines[i]) }
+    out
+}
+
+// Types.
+
+/// A short name from inside `ns`, written out. It can be from there, from around there, or something that's
+/// always known, like `Vec`.
+priv fn Names.widen(n: Names, name: str, ns: str) -> Option<str> {
+    if name == "str" { return .Some("std.text") }
+    let at = ns.clone()
+    loop {
+        let path = if at.is_empty() { name.clone() } else { "$at.$name" }
+        if n.id(path) is .Some(_) { return .Some(move path) }
+        if at.is_empty() { break }
+        at = owner_of(at)
+    }
+    if n.is_module(name) { return .Some(name.clone()) }
+    let lib = "std.$name"
+    if n.id(lib) is .Some(_) || n.std_kids.contains(lib) { .Some(move lib) } else { .None }
+}
+
+/// The type without `mut` and the like, and without what's between its angle brackets.
+priv fn bare(t: str) -> str {
+    let s = t.trim()
+    for w in ["mut ", "move ", "view ", "read "] { if s.starts_with(w) { return bare(s[w.len()..s.len()]) } }
+    for i in 0..s.len() { if s.byte(i) == '<' { return s[0..i].trim().clone() } }
+    s.clone()
+}
+
+/// What's in the brackets of a type: `K` and `V` of `Map<K, V>`, `T` of `[T; 4]`, or the parts of a tuple.
+pub fn parts(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = t.trim()
+    for w in ["mut ", "move ", "view ", "read "] { if s.starts_with(w) { return parts(s[w.len()..s.len()]) } }
+    let from: u64 = 0
+    while from < s.len() && s.byte(from) != '<' && s.byte(from) != '[' && s.byte(from) != '(' { from += 1 }
+    if from == s.len() { return out }
+    let depth: u64 = 0
+    let start = from + 1
+    for i in from..s.len() {
+        match s.byte(i) {
+            '<' | '[' | '(' => { depth += 1 }
+            // The arrow of a function type isn't a bracket.
+            '>' if i > 0 && s.byte(i - 1) == '-' => ()
+            '>' | ']' | ')' => { depth -= 1; if depth == 0 { if i > start { out.push(s[start..i].trim().clone()) }; return out } }
+            ',' | ';' if depth == 1 => { out.push(s[start..i].trim().clone()); start = i + 1 }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// The declaration a type belongs to.
+priv fn Names.home_of(n: Names, ty: Ty) -> Option<str> {
+    let b = bare(ty.text)
+    if b.starts_with("[") { return .Some("std.Vec") }
+    if b.is_empty() || b.starts_with("(") { return .None }
+    n.widen(b, ty.ns)
+}
+
+/// One of the things in a list, an option, or whatever else has something in it.
+priv fn inner(ty: Ty, k: u64) -> Thing { let p = parts(ty.text); if k < p.len() { .Value { ty: Ty { text: p[k].clone(), ns: ty.ns.clone() } } } else { .Unknown } }
+
+/// What a call gives back. `T` in the signature becomes what it is for the thing it was called on.
+priv fn Names.result(n: Names, path: str, on: Option<Ty>) -> Thing {
+    let .Some(f) = n.find(path) else { return .Unknown }
+    if f.gives.is_empty() || f.gives == "()" { return .Unknown }
+    let back = Ty { text: f.gives.clone(), ns: f.ns.clone() }
+    let .Some(me) = on else { return .Value { ty: move back } }
+    let have = parts(me.text)
+    let first = first_param(f.sig)
+    let want = parts(first)
+    for i in 0..std.num.min(want.len(), have.len()) {
+        // Only bare letters stand for something else.
+        if want[i].len() == 1 && have[i] != want[i] { back.text = swapped(back.text, want[i], have[i]); back.ns = me.ns.clone() }
+    }
+    .Value { ty: move back }
+}
+
+priv fn first_param(sig: str) -> str {
+    let from = sig.find("(") catch { _ => { return "" } }
+    let p = parts(sig[from..sig.len()])
+    if p.is_empty() { return "" }
+    let colon = p[0].find(":") catch { _ => { return "" } }
+    p[0][colon + 1..p[0].len()].trim().clone()
+}
+
+/// A function whose first parameter is the thing itself, so it can go behind a dot. `Dog.new(name)` can't.
+priv fn takes(sig: str, home: str) -> bool {
+    let b = bare(first_param(sig))
+    if b.starts_with("[") { home == "std.Vec" || home == "std.text" } else if b == "str" { home == "std.text" } else { !b.is_empty() && leaf(b) == leaf(home) }
+}
+
+priv fn swapped(s: str, word: str, by: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let from = i
+        while i < s.len() && (is_start(s.byte(i)) || is_digit(s.byte(i))) { i += 1 }
+        if i > from { let w = s[from..i]; out.push(if w == word { by } else { w }); continue }
+        out.push(s[i..i + 1])
+        i += 1
+    }
+    out
+}
+
+priv fn Names.member(n: Names, ty: Ty, word: str) -> Thing {
+    // These two work on everything.
+    if word == "clone" { return .Call { path: "std.clone", on: .Some(ty.clone()) } }
+    let .Some(home) = n.home_of(ty) else { return .Unknown }
+    let path = "$home.$word"
+    let .Some(m) = n.find(path) else { return .Unknown }
+    match m.kind {
+        .Fn => .Call { path: move path, on: .Some(ty.clone()) }
+        .Field => .Value { ty: Ty { text: m.gives.clone(), ns: m.ns.clone() } }
+        _ => .Unknown
+    }
+}
+
+// Code.
+
+pub fn Source.scope_at(s: Source, t: u64) -> Option<Scope> { for c in s.scopes { if t >= c.params.0 && t < c.body.1 { return .Some(c) } }; .None }
+
+/// Where a word becomes a name in a function, and how. The one that's the closest before `t` counts.
+priv fn Names.binding(n: Names, s: Source, c: Scope, word: str, t: u64, deep: u64) -> Option<Thing> {
+    let i = std.num.min(t, c.body.1)
+    while i > c.body.0 {
+        i -= 1
+        if !s.is(i, word) { continue }
+        if n.bound(s, c, i, deep) is .Some(x) { return .Some(move x) }
+    }
+    i = c.params.0 + 1
+    while i < c.params.1 {
+        let k = if s.is(i, "mut") || s.is(i, "move") || s.is(i, "read") { i + 1 } else { i }
+        let to = s.type_end(k + 2, c.params.1)
+        if s.is(k, word) && s.sign(k + 1) == ':' { return .Some(.Value { ty: Ty { text: s.piece(k + 2, to), ns: s.ns.clone() } }) }
+        i = std.num.max(to, i) + 1
+    }
+    .None
+}
+
+/// Whether the word at `i` is a new name, and what it stands for if that's plain.
+pub fn Names.bound(n: Names, s: Source, c: Scope, i: u64, deep: u64) -> Option<Thing> {
+    let before = if i > 0 { i - 1 } else { 0 }
+    if s.sign(before) == '.' { return .None }
+    let front = if s.is(before, "mut") || s.is(before, "move") { before - 1 } else { before }
+    if s.is(front, "let") {
+        if s.sign(i + 1) == ':' { return .Some(.Value { ty: Ty { text: s.piece(i + 2, s.type_end(i + 2, c.body.1)), ns: s.ns.clone() } }) }
+        return .Some(if s.sign(i + 1) == '=' { n.forward(s, i + 2, c.body.1, deep) } else { .Unknown })
+    }
+    if s.is(front, "for") && s.is(i + 1, "in") { return .Some(n.each_of(s, i + 2, c, 0, deep)) }
+    // Inside of some brackets: a tuple, a pattern, or the front of a closure.
+    let open = i
+    let nth: u64 = 0
+    while open > c.body.0 {
+        open -= 1
+        let g = s.sign(open)
+        if g == '(' || g == '[' || g == '{' { break }
+        if g == ')' || g == ']' || g == '}' { let .Some(o) = s.opening(open) else { return .None }; open = o; continue }
+        if g == ',' { nth += 1; continue }
+        if g == 'F' || g == '=' || g == ';' || (s.toks[open].sort == .Word && !s.is(open, "mut") && !s.is(open, "move") && s.sign(open - 1) != ',' && s.sign(open - 1) != '(' && s.sign(open - 1) != '{' && s.sign(open - 1) != '[') { if g == 'F' || g == '=' || g == ';' { return .None } }
+    }
+    let close = s.past(open)
+    match s.sign(open) {
+        '(' | '[' => {
+            if s.is(open - 1, "let") && s.sign(close) == '=' { return .Some(match n.forward(s, close + 1, c.body.1, deep) { .Value { ty } => inner(ty, if s.sign(open) == '(' { nth } else { 0 }), _ => .Unknown }) }
+            if s.is(open - 1, "for") && s.is(close, "in") { return .Some(n.each_of(s, close + 1, c, nth + 1, deep)) }
+            // `.Some(x)`
+            if s.is_word(open - 1) && s.sign(open - 2) == '.' {
+                let dot = open - 2
+                let before_dot = if s.is(dot - 1, "Option") || s.is(dot - 1, "Result") { dot - 1 } else { dot }
+                if s.is(before_dot - 1, "is") && before_dot >= 2 { return .Some(match n.thing(s, before_dot - 2, deep + 1) { .Value { ty } => inner(ty, 0), _ => .Unknown }) }
+                if s.is(before_dot - 1, "let") && s.sign(close) == '=' { return .Some(match n.forward(s, close + 1, c.body.1, deep) { .Value { ty } => inner(ty, 0), _ => .Unknown }) }
+                if s.sign(close) == 'F' || (s.is(close, "if") && !s.breaks(close)) || s.sign(close) == '|' || s.sign(before_dot - 1) == '|' { return .Some(.Unknown) }
+                // Around it can be another pattern, like the tuple in `.Some((a, b))`.
+            }
+            // `.Some((a, b))`
+            if s.sign(open) == '(' && s.sign(open - 1) == '(' && s.is_word(open - 2) && s.sign(open - 3) == '.' && (s.is(open - 4, "is") || s.is(open - 4, "let")) {
+                let from = if s.is(open - 4, "is") { n.thing(s, open - 5, deep + 1) } else { n.forward(s, close + 2, c.body.1, deep) }
+                if from is .Value { ty } { if inner(ty, 0) is .Value { ty: two } { return .Some(inner(two, nth)) } }
+                return .Some(.Unknown)
+            }
+            .None
+        }
+        '{' => {
+            // `{ a, mut b => … }`, or the arms of a match, where a bare word takes everything.
+            let k = i + 1
+            while s.sign(k) == ',' || s.is(k, "mut") || s.is(k, "move") || (s.is_word(k) && !s.breaks(k)) { k += 1 }
+            if s.sign(k) == 'F' && s.sign(before) != ':' && (before == open || s.sign(before) == ',' || s.is(before, "mut") || s.is(before, "move") || s.breaks(i)) { return .Some(n.fed(s, open, nth, deep)) }
+            // `.Taken { id, name: n }`
+            let .Some(head) = n.head_before(s, open, deep) else { return .None }
+            if !n.is_pattern(s, open, close) { return .None }
+            let field = if s.sign(before) == ':' && s.is_word(before - 1) { s.word(before - 1) } else if s.sign(i + 1) == ',' || s.sign(i + 1) == '}' { s.word(i) } else { return .None }
+            if n.find("$head.$field") is .Some(f) { return .Some(.Value { ty: Ty { text: f.gives.clone(), ns: f.ns.clone() } }) }
+            .Some(.Unknown)
+        }
+        _ => .None
+    }
+}
+
+/// What a closure that begins at `open` gets as its parameter `nth`. The function it's for says so.
+priv fn Names.fed(n: Names, s: Source, open: u64, nth: u64, deep: u64) -> Thing {
+    if open == 0 { return .Unknown }
+    let want: Option<Ty> = .None
+    if s.sign(open - 1) == ')' {
+        // Behind the brackets it's the last parameter.
+        let .Some(o) = s.opening(open - 1) else { return .Unknown }
+        want = n.parameter(s, o, .None, deep)
+    } else if s.sign(open - 1) == '(' || s.sign(open - 1) == ',' { if around(s, open) is .Some(a) { want = n.parameter(s, a.0, .Some(a.1), deep) } }
+    let .Some(ty) = want else { return .Unknown }
+    // `|mut Vim, u64| -> bool`
+    let from = ty.text.find("|") catch { _ => { return .Unknown } }
+    let to = from + 1
+    while to < ty.text.len() && ty.text.byte(to) != '|' { to += 1 }
+    inner(Ty { text: "(${ty.text[from + 1..to]})", ns: ty.ns.clone() }, nth)
+}
+
+/// The round bracket around a token, and how many commas are between them.
+priv fn around(s: Source, t: u64) -> Option<(u64, u64)> {
+    let i = t
+    let n: u64 = 0
+    while i > 0 {
+        i -= 1
+        match s.sign(i) {
+            ')' | ']' | '}' => { let .Some(o) = s.opening(i) else { return .None }; i = o }
+            '(' => { return .Some((i, n)) }, ',' => { n += 1 }, '[' | '{' | ';' => { return .None }, _ => ()
+        }
+    }
+    .None
+}
+
+/// The type of a parameter of the function whose brackets open at `open`. Without a number it's the last.
+priv fn Names.parameter(n: Names, s: Source, open: u64, nth: Option<u64>, deep: u64) -> Option<Ty> {
+    if open == 0 || !s.is_word(open - 1) { return .None }
+    let .Call { path, on } = n.thing(s, open - 1, deep + 1) else { return .None }
+    let .Some(f) = n.find(path) else { return .None }
+    let from = f.sig.find("(") catch { _ => { return .None } }
+    let all = parts(f.sig[from..f.sig.len()])
+    let k = if nth is .Some(x) { if on is .None { x } else { x + 1 } } else if all.is_empty() { 0 } else { all.len() - 1 }
+    if k >= all.len() { return .None }
+    let colon = all[k].find(":") catch { _ => { return .None } }
+    let ty = Ty { text: all[k][colon + 1..all[k].len()].trim().clone(), ns: f.ns.clone() }
+    if on is .Some(me) {
+        let (have, want) = (parts(me.text), parts(first_param(f.sig)))
+        for i in 0..std.num.min(want.len(), have.len()) { if want[i].len() == 1 && have[i] != want[i] { ty.text = swapped(ty.text, want[i], have[i]); ty.ns = me.ns.clone() } }
+    }
+    .Some(move ty)
+}
+
+/// The type that's expected where somebody wrote only `.Taken`. `dot` is its dot.
+priv fn Names.expected(n: Names, s: Source, dot: u64, deep: u64) -> Option<Ty> {
+    if dot == 0 || deep > 20 { return .None }
+    let p = dot - 1
+    if s.is(p, "is") && p > 0 { return n.typed(s, p - 1, deep) }
+    if s.is(p, "return") { return n.returned(s, dot) }
+    match s.sign(p) {
+        '=' | 'C' => { return if p > 0 { n.typed(s, p - 1, deep) } else { .None } }
+        ':' => {
+            if n.brace_head(s, p) is .Some(head) { if n.find("$head.${s.word(p - 1)}") is .Some(f) { return .Some(Ty { text: f.gives.clone(), ns: f.ns.clone() }) } }
+            return .None
+        }
+        '|' => {
+            // One more of several: `.Match | .Peek`.
+            let i = p
+            while i > 0 { i -= 1; match s.sign(i) { ')' | '}' => { let .Some(o) = s.opening(i) else { return .None }; i = o }, '.' => { return if s.is_word(i - 1) && s.toks[i - 1].to == s.toks[i].at { .None } else { n.expected(s, i, deep + 1) } }, _ => { if !s.is_word(i) { return .None } } } }
+            return .None
+        }
+        '(' if p >= 2 && s.sign(p - 2) == '.' && (s.is(p - 1, "Some") || s.is(p - 1, "Ok")) => {
+            // What's in `.Some(…)` is the first thing in the brackets of the type around it.
+            let .Some(ty) = n.expected(s, p - 2, deep + 1) else { return .None }
+            return if inner(ty, 0) is .Value { ty: in_it } { .Some(in_it.clone()) } else { .None }
+        }
+        '(' | ',' => { if around(s, dot) is .Some(a) { if n.parameter(s, a.0, .Some(a.1), deep) is .Some(ty) { return .Some(move ty) } } }
+        _ => ()
+    }
+    // An arm of a match, at the beginning of its line or after the one before.
+    if s.sign(p) != '{' && s.sign(p) != ',' && !s.breaks(dot) { return .None }
+    let i = dot
+    while i > 0 {
+        i -= 1
+        match s.sign(i) {
+            ')' | ']' | '}' => { let .Some(o) = s.opening(i) else { return .None }; i = o }
+            '(' | '[' | ';' => { return .None }
+            '{' => {
+                let k = i
+                while k > 0 && !s.breaks(k) && !s.is(k, "match") { k = if s.sign(k - 1) == ')' || s.sign(k - 1) == ']' { s.opening(k - 1) ?? 0 } else { k - 1 } }
+                return if s.is(k, "match") { n.typed(s, i - 1, deep) } else { .None }
+            }
+            _ => ()
+        }
+    }
+    .None
+}
+
+priv fn Names.typed(n: Names, s: Source, t: u64, deep: u64) -> Option<Ty> {
+    match n.thing(s, t, deep + 1) { .Value { ty } => .Some(ty.clone()), .Path { path } => .Some(Ty { text: path.clone(), ns: "" }), _ => .None }
+}
+
+/// What the function around a token gives back.
+priv fn Names.returned(_n: Names, s: Source, t: u64) -> Option<Ty> {
+    let .Some(c) = s.scope_at(t) else { return .None }
+    for x in s.names { if x.tok == c.name { return if x.gives.is_empty() { .None } else { .Some(Ty { text: x.gives.clone(), ns: x.ns.clone() }) } } }
+    .None
+}
+
+/// The braces from `open` to before `close` take something apart, instead of putting it together.
+priv fn Names.is_pattern(_n: Names, s: Source, open: u64, close: u64) -> bool {
+    if s.sign(close) == 'F' || s.sign(close) == '|' || (s.is(close, "if") && !s.breaks(close)) { return true }
+    // Back over `.Taken` or `bled.x.Y.Taken`, to the word that says so.
+    let i = open
+    while i > 0 && (s.is_word(i - 1) || s.sign(i - 1) == '.') {
+        if s.is(i - 1, "is") || s.is(i - 1, "let") { return true }
+        i -= 1
+    }
+    false
+}
+
+/// What stands in front of a brace, if that's a struct or one of the kinds of an enum.
+priv fn Names.head_before(n: Names, s: Source, open: u64, deep: u64) -> Option<str> {
+    if open == 0 || !s.is_word(open - 1) { return .None }
+    if open >= 2 && s.sign(open - 2) == '.' && !(open >= 3 && (s.is_word(open - 3) && !s.is(open - 3, "is") && !s.is(open - 3, "let") && !s.is(open - 3, "else") && !s.is(open - 3, "return") && !s.breaks(open - 2))) { return match n.short(s, open - 1, deep) { .Is { path } => .Some(path.clone()), _ => .None } }
+    match n.thing(s, open - 1, deep + 1) {
+        .Path { path } => if n.find(path) is .Some(x) { if x.kind == .Struct || x.kind == .Variant { .Some(path.clone()) } else { .None } } else { .None }
+        _ => .None
+    }
+}
+
+/// `.Taken` without its enum. What's expected there decides. If that isn't plain, and only one enum in the
+/// project has it, it must be the one, unless it's a word the standard library uses everywhere.
+priv fn Names.short(n: Names, s: Source, t: u64, deep: u64) -> Meaning {
+    let word = s.word(t)
+    if n.expected(s, t - 1, deep) is .Some(ty) {
+        if n.home_of(ty) is .Some(home) {
+            if n.find(home) is .Some(e) { if e.kind == .Enum || !n.is_ours(home) { return if n.is_ours("$home.$word") { .Is { path: "$home.$word" } } else { .Foreign } } }
+            if home.starts_with("std.") { return .Foreign }
+        }
+    }
+    let any = false
+    for x in n.files { for y in x.names { if y.kind == .Variant && y.path.ends_with(word) && leaf(y.path) == word { any = true } } }
+    if !any { return .Foreign }
+    if word == "Some" || word == "None" || word == "Ok" || word == "Err" { return .Unknown }
+    if n.variant(word) is .Some(p) { .Is { path: move p } } else { .Unknown }
+}
+
+priv fn Names.variant(n: Names, word: str) -> Option<str> {
+    let hit: Option<str> = .None
+    for f in n.files { for x in f.names { if x.kind == .Variant && x.path.ends_with(word) && leaf(x.path) == word { if !hit.is_none() { return .None }; hit = .Some(x.path.clone()) } } }
+    hit
+}
+
+/// One of what `for` goes through. `nth` is 0 for all of it, and counts from 1 in a tuple.
+priv fn Names.each_of(n: Names, s: Source, from: u64, c: Scope, nth: u64, deep: u64) -> Thing {
+    let i = from
+    while i < c.body.1 && s.sign(i) != '{' {
+        if s.sign(i) == 'R' { return .Value { ty: Ty { text: "u64", ns: "" } } }
+        i = match s.sign(i) { '(' | '[' => s.past(i), _ => i + 1 }
+    }
+    let .Value { ty } = n.forward(s, from, c.body.1, deep) else { return .Unknown }
+    let one = inner(ty, 0)
+    if nth == 0 { return one }
+    match one { .Value { ty: t } => inner(t, nth - 1), _ => .Unknown }
+}
+
+/// The value of the code that starts at `from`.
+priv fn Names.forward(n: Names, s: Source, from: u64, end: u64, deep: u64) -> Thing {
+    let i = from
+    while s.is(i, "mut") || s.is(i, "move") { i += 1 }
+    if s.is(i, "true") || s.is(i, "false") || s.sign(i) == '!' { return .Value { ty: Ty { text: "bool", ns: "" } } }
+    if s.is(i, "if") {
+        // Both halves give the same, so the first one is enough.
+        while i < end && s.sign(i) != '{' { i = match s.sign(i) { '(' | '[' => s.past(i), _ => i + 1 } }
+        return n.forward(s, i + 1, end, deep + 1)
+    }
+    if !(s.is_word(i) || s.toks[std.num.min(i, s.toks.len() - 1)].sort == .Text || s.toks[std.num.min(i, s.toks.len() - 1)].sort == .Number || s.sign(i) == '(') { return .Unknown }
+    let last = i
+    i = if s.sign(i) == '(' { s.past(i) } else { i + 1 }
+    loop {
+        last = i - 1
+        if i >= end { break }
+        // What's inside a text comes right after it.
+        if s.sign(i) == ';' && s.toks[from].sort == .Text { return .Value { ty: Ty { text: "str", ns: "" } } }
+        if s.sign(i) == '.' && i + 1 < end && s.toks[i + 1].sort != .Sign { i += 2; continue }
+        if s.sign(i) == '<' && s.sign(s.past_angles(i)) == '(' && s.toks[i].at == s.toks[i - 1].to { i = s.past_angles(i); continue }
+        if s.breaks(i) { break }
+        if s.sign(i) == '(' || s.sign(i) == '[' { i = s.past(i); continue }
+        if s.sign(i) == '{' && n.head_before(s, i, deep + 1) is .Some(_) { i = s.past(i); continue }
+        if s.sign(i) == 'C' || (s.sign(i) == '&' && s.sign(i + 1) == '&') || (s.sign(i) == '|' && s.sign(i + 1) == '|') { return .Value { ty: Ty { text: "bool", ns: "" } } }
+        break
+    }
+    n.thing(s, last, deep + 1)
+}
+
+/// What the code that ends with token `t` stands for, like `a.docs[d].vim`.
+fn Names.thing(n: Names, s: Source, t: u64, deep: u64) -> Thing {
+    // Code can go round in circles, with `let a = a.next`. Nobody nests things this deep on purpose.
+    if deep > 24 || t >= s.toks.len() { return .Unknown }
+    let k = s.toks[t]
+    if k.sort == .Text { return .Value { ty: Ty { text: "str", ns: "" } } }
+    if k.sort == .Number {
+        if t < 2 || s.sign(t - 1) != '.' { return .Value { ty: Ty { text: "u64", ns: "" } } }
+        return match n.thing(s, t - 2, deep + 1) { .Value { ty } => inner(ty, std.num.parse_u64(s.word(t)) ?? 99), _ => .Unknown }
+    }
+    match k.sign {
+        '?' => { return if t > 0 { n.thing(s, t - 1, deep + 1) } else { .Unknown } }
+        ')' => {
+            let .Some(open) = s.opening(t) else { return .Unknown }
+            if open == 0 { return .Unknown }
+            let f = open - 1
+            if s.sign(f) == '>' && s.toks[f].to == s.toks[open].at { while f > 0 && s.sign(f) != '<' { f -= 1 }; if f == 0 { return .Unknown }; f -= 1 }
+            if !s.is_word(f) || s.toks[f].to != (if f == open - 1 { s.toks[open].at } else { s.toks[f + 1].at }) || s.is(f, "is") || s.is(f, "in") || s.is(f, "if") { return n.thing(s, t - 1, deep + 1) }
+            return match n.thing(s, f, deep + 1) {
+                .Call { path, on } => if path == "std.clone" { if on is .Some(ty) { .Value { ty: ty.clone() } } else { .Unknown } } else { n.result(path, on) }
+                _ => .Unknown
+            }
+        }
+        ']' => {
+            let .Some(open) = s.opening(t) else { return .Unknown }
+            if open == 0 { return .Unknown }
+            let .Value { ty } = n.thing(s, open - 1, deep + 1) else { return .Unknown }
+            for i in open..t { if s.sign(i) == 'R' { return .Value { ty: ty.clone() } } }
+            return inner(ty, 0)
+        }
+        '}' => {
+            let .Some(open) = s.opening(t) else { return .Unknown }
+            let .Some(head) = n.head_before(s, open, deep + 1) else { return .Unknown }
+            let .Some(x) = n.find(head) else { return .Unknown }
+            return .Value { ty: Ty { text: if x.kind == .Variant { x.gives.clone() } else { move head }, ns: "" } }
+        }
+        0 => ()
+        _ => { return .Unknown }
+    }
+    let word = s.word(t)
+    if t > 0 && s.sign(t - 1) == '.' {
+        if t == 1 { return .Unknown }
+        return match n.thing(s, t - 2, deep + 1) {
+            .Value { ty } => n.member(ty, word)
+            .Path { path } => n.inside(path, word)
+            _ => .Unknown
+        }
+    }
+    if s.scope_at(t) is .Some(c) { if n.binding(s, c, word, t, deep + 1) is .Some(x) { return x } }
+    let .Some(path) = n.widen(word, s.ns) else { return .Unknown }
+    n.as_thing(path)
+}
+
+priv fn Names.inside(n: Names, path: str, word: str) -> Thing {
+    let p = "$path.$word"
+    if n.id(p) is .None { return if n.is_module(p) { .Path { path: move p } } else { .Unknown } }
+    n.as_thing(p)
+}
+
+priv fn Names.as_thing(n: Names, path: str) -> Thing {
+    let .Some(x) = n.find(path) else { return .Path { path: path.clone() } }
+    match x.kind {
+        .Fn => .Call { path: path.clone(), on: .None }
+        .Const | .Field => .Value { ty: Ty { text: x.gives.clone(), ns: x.ns.clone() } }
+        .Variant => .Value { ty: Ty { text: x.gives.clone(), ns: "" } }
+        _ => .Path { path: path.clone() }
+    }
+}
+
+// Questions.
+
+/// The token at a byte, if it's a word.
+pub fn Names.word_at(n: Names, f: u64, at: u64) -> Option<u64> {
+    let toks = n.files[f].toks
+    let (lo, hi) = (0u64, toks.len())
+    while lo < hi { let mid = (lo + hi) / 2; if toks[mid].to < at { lo = mid + 1 } else { hi = mid } }
+    // Right behind a word still counts, unless another one begins there.
+    let hit: Option<u64> = .None
+    for t in lo..std.num.min(lo + 4, toks.len()) { if toks[t].sort == .Word && toks[t].at <= at && at <= toks[t].to { hit = .Some(t) } }
+    hit
+}
+
+/// What the braces around a word are for.
+priv enum Front {
+    /// Ordinary code, or no braces at all.
+    Block
+    /// A struct or a variant. Its path is empty if it's one of the standard library that isn't in our list.
+    Is { path: str }
+    /// It does put something together, but nobody can say what.
+    Unknown
+}
+
+priv fn Names.front(n: Names, s: Source, t: u64) -> Front {
+    let i = t
+    while i > 0 {
+        i -= 1
+        match s.sign(i) {
+            ')' | ']' | '}' => { let .Some(o) = s.opening(i) else { return .Block }; i = o }
+            '(' | '[' | ';' => { return .Block }
+            '{' => {
+                if i == 0 || !s.is_word(i - 1) { return .Block }
+                // Types and variants begin with a capital letter. The body of a function can come right after
+                // a type too, and so can the code of an `if x is .None { … }`.
+                let first = s.text.byte(s.toks[i - 1].at)
+                if first < 'A' || first > 'Z' { return .Block }
+                for c in s.scopes { if c.body.0 == i { return .Block } }
+                let k = i - 1
+                while k > 0 && (s.is_word(k - 1) || s.sign(k - 1) == '.') && !s.is(k - 1, "is") && !s.breaks(k) { k -= 1 }
+                let close = s.past(i)
+                if k > 0 && s.is(k - 1, "is") && (s.breaks(close) || s.sign(close) == '}' || s.is(close, "else")) {
+                    while k > 0 && !s.breaks(k) && !s.is(k, "if") && !s.is(k, "while") && !s.is(k, "assert") { k -= 1 }
+                    if s.is(k, "if") || s.is(k, "while") { return .Block }
+                }
+                if n.head_before(s, i, 0) is .Some(head) { return .Is { path: move head } }
+                if s.sign(i - 2) == '.' { return if n.short(s, i - 1, 0) is .Foreign { .Is { path: "" } } else { .Unknown } }
+                if n.widen(s.word(i - 1), s.ns) is .Some(p) { if n.find(p) is .Some(x) { if x.kind == .Const { return .Block } } }
+                return .Unknown
+            }
+            _ => ()
+        }
+    }
+    .Block
+}
+
+/// `Point { x, y }`, where one word is a field and a variable at the same time. None if that's not certain.
+pub fn Names.is_both(n: Names, s: Source, t: u64) -> Option<bool> {
+    if t == 0 || (s.sign(t - 1) != '{' && s.sign(t - 1) != ',') || (s.sign(t + 1) != ',' && s.sign(t + 1) != '}') { return .Some(false) }
+    match n.front(s, t) { .Is { .. } => .Some(true), .Block => .Some(false), .Unknown => .None }
+}
+
+/// The struct whose braces are right around a token.
+priv fn Names.brace_head(n: Names, s: Source, t: u64) -> Option<str> {
+    let i = t
+    while i > 0 {
+        i -= 1
+        match s.sign(i) {
+            ')' | ']' | '}' => { let .Some(o) = s.opening(i) else { return .None }; i = o }
+            '(' | '[' | ';' => { return .None }
+            '{' => { return n.head_before(s, i, 0) }
+            _ => ()
+        }
+    }
+    .None
+}
+
+pub fn Names.meaning(n: Names, f: u64, t: u64) -> Meaning {
+    let s = n.files[f]
+    if !s.is_word(t) { return .Unknown }
+    // A declaration is about itself.
+    for x in s.names { if x.tok == t { return .Is { path: x.path.clone() } } }
+    let word = s.word(t)
+    if t > 0 && s.sign(t - 1) == '.' {
+        let alone = t < 2 || !(s.is_word(t - 2) || s.toks[t - 2].sort != .Sign || s.sign(t - 2) == ')' || s.sign(t - 2) == ']' || s.sign(t - 2) == '}' || s.sign(t - 2) == '?') || (s.toks[t - 2].sort == .Word && s.toks[t - 2].to != s.toks[t - 1].at && !s.breaks(t - 1)) || s.toks[t - 1].at > s.toks[t - 2].to && s.sign(t - 2) == '}'
+        if alone {
+            return n.short(s, t, 0)
+        }
+        return match n.thing(s, t - 2, 0) {
+            .Value { ty } => {
+                let .Some(home) = n.home_of(ty) else { return if known_plain(ty.text) { .Foreign } else { .Unknown } }
+                n.settled("$home.$word", home)
+            }
+            .Path { path } => n.settled("$path.$word", path)
+            _ => .Unknown
+        }
+    }
+    // The name of a field in front of its value.
+    if s.sign(t + 1) == ':' && t > 0 && (s.sign(t - 1) == '{' || s.sign(t - 1) == ',' || s.breaks(t)) {
+        // Without knowing whose field it is, saying it's a variable would be a guess, and a wrong one.
+        match n.front(s, t) { .Is { path: head } => { return if head.is_empty() { .Foreign } else { n.settled("$head.$word", head) } }, .Unknown => { return .Unknown }, .Block => () }
+    }
+    if s.scope_at(t) is .Some(c) {
+        if n.bound(s, c, t, 0) is .Some(_) || n.binding(s, c, word, t, 0) is .Some(_) { return .Local }
+        if t < c.params.1 && s.sign(t + 1) == ':' { return .Local }
+    }
+    for w in ["is", "if", "else", "in", "let", "for", "match", "fn", "return", "mut", "move", "while", "priv", "pub", "const", "struct", "enum", "test", "assert", "namespace", "catch", "break", "continue", "true", "false", "needs", "fails", "loop"] { if word == w { return .Foreign } }
+    if n.widen(word, s.ns) is .Some(p) { return if n.is_ours(p) { .Is { path: move p } } else { .Foreign } }
+    .Unknown
+}
+
+priv fn known_plain(t: str) -> bool { let b = bare(t); b == "u64" || b == "bool" || b.starts_with("(") || b == "u32" || b == "f32" || b == "f64" || b == "u8" || b == "i64" || b == "i32" }
+
+priv fn Names.settled(n: Names, path: str, home: str) -> Meaning {
+    if n.is_ours(path) { return .Is { path: path.clone() } }
+    // It's something of theirs, so whatever it is, it isn't ours.
+    if home == "std" || home.starts_with("std.") { return .Foreign }
+    if n.is_module(path) { .Foreign } else { .Unknown }
+}
+
+/// What a word means that's in two places at once, seen as a field.
+pub fn Names.as_field(n: Names, s: Source, t: u64) -> Option<str> { if n.brace_head(s, t) is .Some(head) { let p = "$head.${s.word(t)}"; if n.is_ours(p) { return .Some(move p) } }; .None }
+
+/// One place where a name is used. `lone` ones are both a field and a variable, so they need to be written
+/// out when only one of the two gets a new name.
+@derive(Copy)
+pub struct Use { file: u64, at: u64, to: u64, sure: bool, lone: bool, as_field: bool }
+
+/// Every place that means the same as the word at token `t` of file `f`, and every one that has the same
+/// name and could mean anything.
+pub fn Names.uses(n: Names, f: u64, t: u64) -> Vec<Use> {
+    let out: Vec<Use> = []
+    let s = n.files[f]
+    let word = s.word(t)
+    let want = n.meaning(f, t)
+    if want is .Local {
+        let .Some(c) = s.scope_at(t) else { return out }
+        for i in c.params.0..c.body.1 {
+            if !s.is(i, word) || !(n.meaning(f, i) is .Local) { continue }
+            out.push(Use { file: f, at: s.toks[i].at, to: s.toks[i].to, sure: !n.is_both(s, i).is_none(), lone: n.is_both(s, i) ?? false, as_field: false })
+        }
+        return out
+    }
+    let .Is { path } = want else { return out }
+    // Without the first word of its path, a file from another package can't mean this.
+    let root = first_part(path)
+    for k in 0..n.files.len() {
+        let x = n.files[k]
+        if first_part(x.ns) != root { let near = false; for i in 0..x.toks.len() { if x.is(i, root) { near = true; break } }; if !near { continue } }
+        for i in 0..x.toks.len() {
+            if !x.is(i, word) { continue }
+            let use = Use { file: k, at: x.toks[i].at, to: x.toks[i].to, sure: true, lone: false, as_field: false }
+            let both = n.is_both(x, i)
+            if both.is_none() { use.sure = false; out.push(use); continue }
+            if both ?? false {
+                if n.as_field(x, i) == .Some(path.clone()) { use.lone = true; use.as_field = true; out.push(use) }
+                continue
+            }
+            match n.meaning(k, i) {
+                .Is { path: p } => { if p == path { out.push(use) } }
+                .Unknown => { use.sure = false; out.push(use) }
+                _ => ()
+            }
+        }
+    }
+    out
+}
+
+/// What the new name of a place looks like.
+pub fn Use.written(u: Use, old: str, new: str) -> str { if !u.lone { new.clone() } else if u.as_field { "$new: $old" } else { "$old: $new" } }
+
+priv const WORDS: [str; 40] = ["let", "fn", "if", "else", "while", "for", "in", "match", "return", "break", "continue", "loop", "struct", "enum", "const", "pub", "priv", "mut", "move", "true", "false", "is", "needs", "fails", "fail", "catch", "try", "provide", "scope", "fork", "test", "assert", "namespace", "trait", "impl", "type", "defer", "errdefer", "u64", "bool"]
+
+/// Something that could go here: what it is, and how well it fits, where 0 is the best.
+pub struct Idea { word: str, detail: str, about: str, kind: u64, rank: u64 }
+
+/// The numbers the protocol has for them, since both kinds end up in one list.
+priv fn number(k: Kind, method: bool) -> u64 { match k { .Fn => if method { 2 } else { 3 }, .Struct => 22, .Enum => 13, .Const => 21, .Type => 7, .Trait => 8, .Field => 5, .Variant => 20, .Module => 9 } }
+
+/// Everything that could be typed at a byte. `line` is the word that's begun already, which the list
+/// isn't narrowed down to, because that happens anew with every letter.
+pub fn Names.ideas(n: Names, f: u64, at: u64) -> Vec<Idea> {
+    let out: Vec<Idea> = []
+    let seen: Set<str> = Set.new<str>()
+    let s = n.files[f]
+    // The first token that isn't completely before the cursor's word.
+    let t: u64 = 0
+    while t < s.toks.len() && s.toks[t].to < at { t += 1 }
+    if t < s.toks.len() && s.toks[t].to == at && !s.is_word(t) { t += 1 }
+    // In a comment or in the middle of a text there's nothing to suggest.
+    if t < s.toks.len() && s.toks[t].sort == .Text && s.toks[t].at < at { return out }
+    if in_comment(s.text, at) { return out }
+    if t > 0 && s.sign(t - 1) == '.' {
+        let lone = t < 2 || (s.toks[t - 2].to != s.toks[t - 1].at && !s.breaks(t - 1)) || s.breaks(t - 1) && s.sign(t - 2) != ')'
+        if lone || (s.toks[t - 2].sort == .Sign && s.sign(t - 2) != ')' && s.sign(t - 2) != ']' && s.sign(t - 2) != '}' && s.sign(t - 2) != '?') {
+            if n.expected(s, t - 1, 0) is .Some(ty) { if n.home_of(ty) is .Some(home) { if n.find(home) is .Some(e) { if e.kind == .Enum { n.offer_kids(mut out, mut seen, home, false, s.ns); if n.is_ours(home) && out.len() > 0 { return out } } } } }
+            for w in ["Some", "None", "Ok", "Err"] { offer(mut out, mut seen, w, "", 20, 1) }
+            for x in n.files { for y in x.names { if y.kind == .Variant { offer(mut out, mut seen, leaf(y.path), leaf(owner_of(y.path)), 20, if x.path == s.path { 0 } else { 2 }) } } }
+            return out
+        }
+        match n.thing(s, t - 2, 0) {
+            .Value { ty } => {
+                if n.home_of(ty) is .Some(home) { n.offer_kids(mut out, mut seen, home, true, s.ns) }
+                offer(mut out, mut seen, "clone", "a copy of it", 2, 3)
+                if out.len() > 1 { return out }
+            }
+            .Path { path } => { n.offer_kids(mut out, mut seen, path, false, s.ns); return out }
+            _ => ()
+        }
+        // We don't know what this is, so everything that's ever behind a dot in this project is possible.
+        for x in n.files { for y in x.names { if y.kind == .Field { offer(mut out, mut seen, leaf(y.path), y.gives, 5, 4) } else if y.kind == .Fn && is_method(y) { offer(mut out, mut seen, leaf(y.path), y.sig, 2, 4) } } }
+        return out
+    }
+    // The fields of what's being put together.
+    if n.brace_head(s, t) is .Some(head) { if n.kids.lookup(head) is .Some(list) { for id in list { let x = n.name(id); if x.kind == .Field { offer(mut out, mut seen, leaf(x.path), x.gives, 5, 0) } } } }
+    if s.scope_at(if t > 0 { t - 1 } else { 0 }) is .Some(c) {
+        for i in c.params.0..std.num.min(t, c.body.1) {
+            if !s.is_word(i) || (i + 1 == s.toks.len()) { continue }
+            let w = s.word(i)
+            if seen.contains(w) { continue }
+            let hit: Option<Thing> = if i < c.params.1 { if s.sign(i + 1) == ':' { n.binding(s, c, w, c.body.0, 0) } else { .None } } else { n.bound(s, c, i, 0) }
+            if hit is .Some(x) { offer(mut out, mut seen, w, if x is .Value { ty } { ty.text.clone() } else { "" }, 6, 1) }
+        }
+    }
+    let ns = s.ns.clone()
+    while !ns.is_empty() {
+        n.offer_kids(mut out, mut seen, ns, false, s.ns)
+        ns = owner_of(ns)
+    }
+    for x in n.files { offer(mut out, mut seen, first_part(x.ns), "", 9, 3) }
+    offer(mut out, mut seen, "std", "the standard library", 9, 3)
+    if n.std_kids.lookup("std") is .Some(list) { for id in list { let x = n.name(id); if x.kind != .Fn && x.kind != .Const { offer(mut out, mut seen, leaf(x.path), x.sig, number(x.kind, false), 5) } } }
+    for w in WORDS { offer(mut out, mut seen, w, "", 14, 4) }
+    out
+}
+
+priv fn is_method(x: Name) -> bool { let o = leaf(owner_of(x.path)); !o.is_empty() && o.byte(0) >= 'A' && o.byte(0) <= 'Z' }
+
+/// Everything inside a type or a namespace. On a value, functions that make a new one from nothing don't
+/// work.
+priv fn Names.offer_kids(n: Names, mut out: Vec<Idea>, mut seen: Set<str>, path: str, on_value: bool, ns: str) {
+    for std_too in [false, true] {
+        let list = if std_too { n.std_kids.lookup(path) } else { n.kids.lookup(path) }
+        let .Some(all) = list else { continue }
+        for id in all {
+            let x = n.name(id)
+            let word = leaf(x.path)
+            if on_value && (x.kind != .Fn && x.kind != .Field || x.kind == .Fn && !takes(x.sig, path)) { continue }
+            if !on_value && x.kind == .Field { continue }
+            // What's private to another namespace can't be used here anyway.
+            if x.sig.starts_with("priv ") && x.ns != ns { continue }
+            let kind = number(x.kind, on_value)
+            if word.is_empty() || seen.contains(word) { continue }
+            offer(mut out, mut seen, word, if x.kind == .Field { x.gives } else { x.sig }, kind, if x.kind == .Field { 0 } else if std_too { 3 } else { 2 })
+            if !std_too { out[out.len() - 1].about = n.about(x.path) }
+        }
+    }
+    if on_value { return }
+    // The namespaces in it.
+    for f in n.files { if f.ns.starts_with("$path.") { let rest = f.ns[path.len() + 1..f.ns.len()].clone(); offer(mut out, mut seen, first_part(rest), "", 9, 2) } }
+    if path == "std" || path.starts_with("std.") { for x in n.std { if x.path.starts_with("$path.") { let rest = x.path[path.len() + 1..x.path.len()].clone(); let part = first_part(rest); if part.len() < rest.len() { offer(mut out, mut seen, part, "", 9, 2) } } } }
+}
+
+priv fn offer(mut out: Vec<Idea>, mut seen: Set<str>, word: str, detail: str, kind: u64, rank: u64) {
+    if word.is_empty() || !seen.insert(word.clone()) { return }
+    out.push(Idea { word: word.clone(), detail: detail.clone(), about: "", kind, rank })
+}
+
+fn in_comment(s: str, at: u64) -> bool {
+    let from = std.num.min(at, s.len())
+    while from > 0 && s.byte(from - 1) != '\n' { from -= 1 }
+    let quote = false
+    let i = from
+    while i + 1 < at && i + 1 < s.len() {
+        if s.byte(i) == '\\' { i += 2; continue }
+        if s.byte(i) == '"' { quote = !quote }
+        if !quote && s.byte(i) == '/' && s.byte(i + 1) == '/' { return true }
+        i += 1
+    }
+    false
+}

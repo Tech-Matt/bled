@@ -89,7 +89,7 @@ pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, vars:
 priv fn tell(news: std.sync.Channel<News>, run: u64, move what: What) { let _ = news.send(News { run, what: move what }) }
 
 /// A program with everything it needs to start.
-priv fn command(words: [str], folder: str, env: Vec<str>) -> std.sys.Command {
+fn command(words: [str], folder: str, env: Vec<str>) -> std.sys.Command {
     let program = words[0].clone()
     let args: Vec<str> = []
     if std.os.target() is .Windows {
@@ -107,7 +107,7 @@ priv fn command(words: [str], folder: str, env: Vec<str>) -> std.sys.Command {
     cmd
 }
 
-priv fn options() -> std.sys.SpawnOptions { std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true } }
+fn options() -> std.sys.SpawnOptions { std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true } }
 
 /// How something ended that has to be over before the agent can start.
 priv enum After { Fine, Bad { why: str }, Else { next: Option<(u64, Launch)> } }
@@ -285,7 +285,7 @@ priv fn say(mut child: std.sys.IoChild, line: str) -> bool {
 }
 
 /// Keeps the end of what it complains about. That's the best explanation there is if it dies.
-priv fn hush(mut child: std.sys.IoChild, mut out: std.bytes.Bytes) {
+fn hush(mut child: std.sys.IoChild, mut out: std.bytes.Bytes) {
     let _ = child.read_stderr_within(mut out, 0) catch { _ => 0 }
     if out.len() > 8000 { let rest = std.bytes.Bytes.new(); rest.push_bytes(out.view_range(out.len() - 4000, out.len())); out = move rest }
 }

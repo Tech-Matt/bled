@@ -1,0 +1,95 @@
+namespace bled.lsp_tests
+
+test "a message comes out whole, however it was cut on its way" {
+    let one = bled.lsp.framed("{\"a\":\"è\"}")
+    let two = "$one${bled.lsp.framed("{}")}"
+    let at: u64 = 0
+    let raw: [u8] = two
+    for n in 0..one.len() { let k: u64 = 0; assert bled.lsp.message(raw[0..n], mut k) is .None; assert k == 0 }
+    assert bled.lsp.message(two, mut at) == .Some("{\"a\":\"è\"}")
+    assert bled.lsp.message(two, mut at) == .Some("{}")
+    assert at == two.len()
+    assert bled.lsp.message(two, mut at) is .None
+    at = 0
+    // Some servers have more lines in front, in any order and with any capitals.
+    assert bled.lsp.message("Content-Type: x\r\ncontent-length: 2\r\n\r\n[]", mut at) == .Some("[]")
+}
+
+test "what rust-analyzer can do" {
+    let h = bled.lsp.hear("{\"id\":1,\"result\":{\"capabilities\":{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"completionProvider\":{\"triggerCharacters\":[\":\",\".\"]},\"hoverProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"referencesProvider\":false}}}")
+    let .Ready { skills } = h else { assert false; return }
+    assert skills.bytes && skills.pieces && skills.offers && skills.hover && skills.rename && !skills.uses && !skills.define
+    assert skills.triggers == ":."
+}
+
+test "one that only takes whole texts, and counts like JavaScript" {
+    let h = bled.lsp.hear("{\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1}}}")
+    let .Ready { skills } = h else { assert false; return }
+    assert !skills.bytes && !skills.pieces && !skills.offers
+}
+
+test "mistakes" {
+    let h = bled.lsp.hear("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a%20b/c.blood\",\"version\":7,\"diagnostics\":[{\"range\":{\"start\":{\"line\":6,\"character\":17},\"end\":{\"line\":6,\"character\":26}},\"severity\":1,\"message\":\"rejected type_mismatch: no\"},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":2,\"message\":\"unused\"}]}}")
+    let .Issues { path, version, list } = h else { assert false; return }
+    assert path == "/a b/c.blood" && version == .Some(7) && list.len() == 2
+    assert list[0].grave == .Error && list[0].text == "type_mismatch: no" && list[0].at.from == (bled.lsp.Spot { line: 6, col: 17 })
+    assert list[1].grave == .Warning
+}
+
+test "questions from the server get an answer, even the ones without details" {
+    assert bled.lsp.hear("{\"id\":\"x7\",\"method\":\"workspace/configuration\",\"params\":{\"items\":[{},{}]}}") is .Asked { id: "\"x7\"", answer: "[null,null]" }
+    assert bled.lsp.hear("{\"id\":3,\"method\":\"workspace/diagnostic/refresh\"}") is .Asked { id: "3", answer: "null" }
+    assert bled.lsp.hear("{\"method\":\"$$/progress\",\"params\":{\"token\":\"t\",\"value\":{\"kind\":\"report\",\"title\":\"Indexing\",\"percentage\":40}}}") is .Busy { token: "\"t\"", text: "Indexing 40%" }
+    assert bled.lsp.hear("{\"id\":9,\"error\":{\"code\":-32601,\"message\":\"no\"}}") is .Refused { id: 9, code: -32601, why: "no" }
+    assert bled.lsp.hear("rubbish") is .Nothing
+}
+
+test "places come alone, in a list, or not at all" {
+    let r = "{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":5}}"
+    assert bled.lsp.places("null").len() == 0
+    assert bled.lsp.places("{\"uri\":\"file:///x\",\"range\":$r}")[0].at.to.col == 5
+    let p = bled.lsp.places("[{\"uri\":\"file:///x\",\"range\":$r},{\"targetUri\":\"file:///y\",\"targetRange\":$r,\"targetSelectionRange\":$r}]")
+    assert p.len() == 2 && p[1].path == "/y"
+}
+
+test "a rename in both of the shapes there are, and one we can't do" {
+    let e = "[{\"range\":{\"start\":{\"line\":1,\"character\":14},\"end\":{\"line\":1,\"character\":18}},\"newText\":\"zzz\"}]"
+    let a = bled.lsp.changes("{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///a\",\"version\":1},\"edits\":$e}]}") ?? []
+    let b = bled.lsp.changes("{\"changes\":{\"file:///a\":$e,\"file:///b\":$e}}") ?? []
+    assert a.len() == 1 && a[0].swaps[0].text == "zzz" && a[0].path == "/a"
+    assert b.len() == 2 && b[1].path == "/b"
+    assert bled.lsp.changes("{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///a\"}]}") is .None
+}
+
+test "suggestions" {
+    let (list, more) = bled.lsp.offers("{\"isIncomplete\":true,\"items\":[{\"label\":\"into(as Into)\",\"kind\":2,\"detail\":\"fn(self)\\n  -> T\",\"documentation\":{\"kind\":\"markdown\",\"value\":\"Turns `it`.\"},\"sortText\":\"7f\",\"filterText\":\"into\",\"textEdit\":{\"range\":{\"start\":{\"line\":4,\"character\":19},\"end\":{\"line\":4,\"character\":21}},\"newText\":\"into\"}},{\"label\":\"for\",\"insertText\":\"for $${1:x}\",\"insertTextFormat\":2}]}")
+    assert more && list.len() == 2
+    assert list[0].text == "into" && list[0].detail == "fn(self) -> T" && list[0].about == "Turns it." && list[0].match_on == "into"
+    assert list[1].text == "for " && list[1].match_on == "for"
+    let (bare, end) = bled.lsp.offers("[{\"label\":\"x\"}]")
+    assert bare.len() == 1 && !end && bare[0].text == "x"
+}
+
+test "hover without the decorations of Markdown" {
+    let s = bled.lsp.about("{\"contents\":{\"kind\":\"markdown\",\"value\":\"\\n```rust\\nrs::Dog\\n```\\n\\n```rust\\nfn bark(&self) -> u32\\n```\\n\\n---\\n\\n# Loud\\n\\nSee [`Dog`](https://x.y) and **that**. A\\\\_b è.\"}}")
+    assert s == "rs::Dog\n\nfn bark(&self) -> u32\n\nLoud\n\nSee Dog and that. A\\_b è."
+    assert bled.lsp.about("null") == ""
+    assert bled.lsp.about("{\"contents\":[\"a\",{\"language\":\"c\",\"value\":\"b\"}]}") == "a\n\nb"
+    assert bled.lsp.plain("- \\[x\\] a\\*b") == "- [x] a*b"
+}
+
+test "places in a text, in bytes and in the units of UTF-16" {
+    let r = bled.text.Rope.from_bytes("a\nè𝄞x\nend")
+    // è takes two bytes and one unit. The clef takes four bytes and two units.
+    assert bled.lsp.byte_at(r, bled.lsp.Spot { line: 1, col: 3 }, false) == 8
+    assert bled.lsp.byte_at(r, bled.lsp.Spot { line: 1, col: 6 }, true) == 8
+    assert bled.lsp.spot_of(r, 8, false) == (bled.lsp.Spot { line: 1, col: 3 })
+    assert bled.lsp.spot_of(r, 8, true) == (bled.lsp.Spot { line: 1, col: 6 })
+    assert bled.lsp.byte_at(r, bled.lsp.Spot { line: 1, col: 99 }, false) == 9
+    assert bled.lsp.byte_at(r, bled.lsp.Spot { line: 9, col: 0 }, true) == r.len()
+}
+
+test "addresses go there and back" {
+    for p in ["/home/me/a b/è%.rs", "C:/work/x.blood"] { assert bled.lsp.path_of(bled.acp.uri(p)) == p }
+    assert bled.lsp.path_of("untitled:x") == ""
+}
