@@ -1,0 +1,236 @@
+/// The third background task. It runs the agent, which is a program of its own, and passes lines back and
+/// forth. However slow the agent is, or however much it sends, typing doesn't notice.
+namespace bled.agent
+
+/// How to start an agent.
+pub struct Launch {
+    name: str
+    program: str
+    args: Vec<str>
+    env: Vec<(str, str)>
+    folder: str
+    servers: Vec<bled.acp.Server>
+}
+
+pub enum Order {
+    Start { run: u64, how: Launch }
+    /// A new conversation with the agent that's running.
+    Again
+    Say { line: str }
+    /// It wants to read or write a file that isn't open. Those can be big, so they're done here.
+    Fetch { id: str, path: str, line: u64, limit: u64 }
+    Keep { id: str, path: str, text: str }
+    Stop
+}
+
+pub enum What { Heard { heard: bled.acp.Heard }, Trouble { why: str }, Gone { why: str } }
+
+/// `run` says which agent this is from. The last words of one that was stopped shouldn't end up in the
+/// conversation with the next.
+pub struct News { run: u64, what: What }
+
+/// `args` has a space between one and the next.
+pub struct Known { name: str, about: str, program: str, args: str, login: str }
+
+/// The agents you can pick without any settings. The ones from npm have a fixed version, so what runs on
+/// your computer doesn't change by itself.
+pub const KNOWN: [Known; 5] = [
+    Known { name: "claude", about: "Claude Code", program: "npx", args: "-y @agentclientprotocol/claude-agent-acp@0.119.2", login: "claude" },
+    Known { name: "codex", about: "Codex", program: "npx", args: "-y @agentclientprotocol/codex-acp@2.18.0", login: "codex login" },
+    Known { name: "gemini", about: "Gemini CLI", program: "gemini", args: "--acp", login: "gemini" },
+    Known { name: "opencode", about: "OpenCode", program: "opencode", args: "acp", login: "opencode auth login" },
+    Known { name: "copilot", about: "GitHub Copilot", program: "copilot", args: "--acp", login: "copilot login" },
+]
+
+pub fn known(name: str) -> Option<u64> { for i in 0..KNOWN.len { if KNOWN[i].name == name { return .Some(i) } }; .None }
+
+/// Runs until the channel closes. `vars` is the environment. Reading that isn't safe while other threads
+/// run, so `main` does it before there are any.
+pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, vars: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let next: Option<(u64, Launch)> = .None
+    loop {
+        if std.mem.take(mut next) is .Some(n) { next = serve(n.0, n.1, orders, news, vars.view_of()); continue }
+        let o = orders.recv() catch { std.sync.ChannelClosed { .. } => { return } }
+        if o is .Start { run, how } { next = .Some((run, how.clone())) }
+    }
+}
+
+priv fn tell(news: std.sync.Channel<News>, run: u64, move what: What) { let _ = news.send(News { run, what: move what }) }
+
+/// Everything with one agent, from its start to its end. Gives back the next one if somebody asked for it.
+priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, vars: [(str, str)]) -> Option<(u64, Launch)> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let env: Vec<str> = []
+    for v in vars {
+        let ours = false
+        for e in how.env { if e.0 == v.0 { ours = true } }
+        if !ours { env.push("${v.0}=${v.1}") }
+    }
+    for e in how.env {
+        let value = filled(e.1, vars) catch { Missing { name } => { tell(news, run, .Gone { why: "${how.name} needs $$$name, and that isn't set" }); return .None } }
+        env.push("${e.0}=$value")
+    }
+    let servers: Vec<bled.acp.Server> = []
+    for s in how.servers { if ready(s, vars) is .Ok(r) { servers.push(move r) } else { tell(news, run, .Trouble { why: "The tools from ${s.name} are missing, because its settings use a variable that isn't set" }) } }
+
+    let (program, args) = (how.program.clone(), how.args.clone())
+    if std.os.target() is .Windows {
+        // npx and friends are scripts there, and only the shell can start those.
+        args.insert(0, "/d") catch { _ => () }
+        args.insert(1, "/c") catch { _ => () }
+        args.insert(2, program.clone()) catch { _ => () }
+        program = "cmd.exe"
+    }
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.cwd = how.folder.clone()
+    cmd.env = .Some(move env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { e => {
+        tell(news, run, .Gone { why: if e.kind == .NotFound { "There's no program called ${how.program} here. Is ${how.name} installed?" } else { "Can't start ${how.name}: ${bled.disk.why(e)}" } })
+        return .None
+    } }
+    let next: Option<(u64, Launch)> = .None
+    let why = ""
+    let grumble = std.bytes.Bytes.new()
+    let got = std.bytes.Bytes.new()
+    // Where the search for the end of the line goes on. Without it, a line of 10 MB that comes in small
+    // pieces would be searched from the start every time.
+    let seen: u64 = 0
+    let quiet: u64 = 0
+    let alive = say(mut child, bled.acp.hello())
+    let http = servers.view_of()
+    let stop = false
+    while alive {
+        while orders.try_recv() is .Ok(o) {
+            quiet = 0
+            match move o {
+                .Start { run: r, how: h } => { next = .Some((r, move h)); stop = true }
+                .Stop => { stop = true }
+                .Say { line } => { alive = say(mut child, line) }
+                .Again => { alive = say(mut child, bled.acp.open(how.folder, http)) }
+                .Fetch { id, path, line, limit } => { alive = say(mut child, fetch(id, path, line, limit)) }
+                .Keep { id, path, text } => { alive = say(mut child, keep(id, path, text)) }
+            }
+            if !alive || stop { break }
+        }
+        if !alive || stop || std.sync.Channel.is_closed(orders) { break }
+        // While they talk it looks often. After a few seconds of silence, only now and then.
+        quiet += 1
+        let n = child.read_stdout_within(mut got, if quiet < 1000 { 5_000_000 } else { 50_000_000 }) catch { e => { if e.kind == .TimedOut { hush(mut child, mut grumble); continue }; break } }
+        if n == 0 { break }
+        quiet = 0
+        hush(mut child, mut grumble)
+        let from: u64 = 0
+        while true {
+            let end = std.bytes.find_byte(got.view_of(), seen, got.len(), '\n')
+            if end >= got.len() { seen = got.len(); break }
+            let h = bled.acp.hear(std.text.from_utf8_lossy(got.view_range(from, end)))
+            // It's ready, so now it gets a conversation, without bothering anybody about it.
+            if h is .Ready { .. } { alive = say(mut child, bled.acp.open(how.folder, http)) }
+            if !(h is .Nothing) { tell(news, run, .Heard { heard: move h }) }
+            from = end + 1
+            seen = from
+        }
+        if from > 0 { let rest = std.bytes.Bytes.new(); rest.push_bytes(got.view_range(from, got.len())); got = move rest; seen = got.len() }
+        if got.len() > 64 << 20 { why = "It sent more than anybody could read"; break }
+    }
+    if !stop && !std.sync.Channel.is_closed(orders) {
+        hush(mut child, mut grumble)
+        if why.is_empty() { why = last_line(std.text.from_utf8_lossy(grumble.view_of())) }
+        tell(news, run, .Gone { why: move why })
+    }
+    // Nicely first. Most agents leave when nobody's there to talk to, and whoever doesn't gets thrown out,
+    // together with everything it started.
+    child.close_stdin()
+    let _ = child.wait_within(150_000_000) catch { _ => .None }
+    child.abort()
+    move next
+}
+
+priv fn say(mut child: std.sys.IoChild, line: str) -> bool {
+    let ok = true
+    child.write_all(std.bytes.of_str("$line\n").view_of()) catch { _ => { ok = false } }
+    ok
+}
+
+/// Keeps the end of what it complains about. That's the best explanation there is if it dies.
+priv fn hush(mut child: std.sys.IoChild, mut out: std.bytes.Bytes) {
+    let _ = child.read_stderr_within(mut out, 0) catch { _ => 0 }
+    if out.len() > 8000 { let rest = std.bytes.Bytes.new(); rest.push_bytes(out.view_range(out.len() - 4000, out.len())); out = move rest }
+}
+
+pub fn last_line(s: str) -> str {
+    let end = s.len()
+    loop {
+        while end > 0 && s.byte(end - 1) <= ' ' { end -= 1 }
+        if end == 0 { return "" }
+        let from = end
+        while from > 0 && s.byte(from - 1) != '\n' { from -= 1 }
+        return s[from..end].clone()
+    }
+}
+
+/// A variable in the settings that doesn't exist.
+pub struct Missing { name: str }
+
+/// Puts the values of `$NAME` in, so a password can stay out of the settings file.
+pub fn filled(s: str, vars: [(str, str)]) -> str fails { Missing } {
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '$' { i += 1; continue }
+        let k = i + 1
+        while k < s.len() && (s.byte(k) == '_' || (s.byte(k) >= 'A' && s.byte(k) <= 'Z') || (s.byte(k) >= 'a' && s.byte(k) <= 'z') || (s.byte(k) >= '0' && s.byte(k) <= '9')) { k += 1 }
+        if k == i + 1 { i = k; continue }
+        let name = s[i + 1..k].clone()
+        let v = ""
+        for x in vars { if x.0 == name { v = x.1.clone() } }
+        if v.is_empty() { fail Missing { name: move name } }
+        out.push(s[from..i])
+        out.push(v)
+        i = k
+        from = k
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn ready(s: bled.acp.Server, vars: [(str, str)]) -> std.Result<bled.acp.Server, Missing> {
+    try {
+        let r = s.clone()
+        for i in 0..r.args.len() { r.args[i] = filled(s.args[i], vars)? }
+        for i in 0..r.env.len() { r.env[i] = (s.env[i].0.clone(), filled(s.env[i].1, vars)?) }
+        for i in 0..r.headers.len() { r.headers[i] = (s.headers[i].0.clone(), filled(s.headers[i].1, vars)?) }
+        r.url = filled(s.url, vars)?
+        r
+    }
+}
+
+/// Lines count from 1, and a limit of 0 means all of them.
+pub fn some_lines(text: str, line: u64, limit: u64) -> str {
+    if line <= 1 && limit == 0 { return text.clone() }
+    let b = std.bytes.of_str(text)
+    let from: u64 = 0
+    for _i in 1..std.num.max(line, 1) { from = std.num.min(std.bytes.find_byte(b.view_of(), from, b.len(), '\n') + 1, b.len()) }
+    let to = if limit == 0 { b.len() } else { from }
+    if limit > 0 { for _i in 0..limit { if to >= b.len() { break }; to = std.num.min(std.bytes.find_byte(b.view_of(), to, b.len(), '\n') + 1, b.len()) } }
+    text[from..to].clone()
+}
+
+priv fn fetch(id: str, path: str, line: u64, limit: u64) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { e => { return bled.acp.refuse(id, if e.kind == .NotFound { -32002 } else { -32603 }, "Can't read $path: ${bled.disk.why(e)}") } }
+    bled.acp.give(id, some_lines(std.text.from_utf8_lossy(bytes.view_of()), line, limit))
+}
+
+/// Writes a file that isn't open, with the line endings it had.
+priv fn keep(id: str, path: str, text: str) -> str needs { std.sys.Fs, std.os.Libc } {
+    let ends = bled.disk.Ends {}
+    let had = bled.disk.Ends {}
+    let old = std.sys.Fs.read(path) catch { _ => [] }
+    let _ = bled.disk.from_disk(move old, mut had)
+    let new = bled.disk.from_disk(std.bytes.of_str(text).view_of().to_vec(), mut ends)
+    if had.dos { ends.dos = true }
+    std.sys.Fs.make_dir_all(std.path.parent(path) catch { _ => "." }) catch { e => { return bled.acp.refuse(id, -32603, "Can't make the folder: ${bled.disk.why(e)}") } }
+    let _ = bled.disk.save(path, bled.disk.to_disk(bled.text.Rope.from_bytes(new.view_of()), ends).view_of()) catch { e => { return bled.acp.refuse(id, -32603, "Can't write $path: ${e.why}") } }
+    bled.acp.agree(id)
+}

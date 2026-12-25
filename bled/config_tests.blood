@@ -57,12 +57,13 @@ test "settings are read, and a mistake is named without losing the rest" {
 test "everything in the template is right, and is what Bled does anyway" {
     let out = ""
     for line in bled.config.TEMPLATE.split("\n") {
-        let on = line.starts_with("# ") && line.contains(" = ")
+        let on = line.starts_with("# ") && (line.contains(" = ") || line.starts_with("# ["))
         out.push(if on { line[2..line.len()].clone() } else { line.clone() })
         out.push("\n")
     }
     let c = bled.config.parse(out)
     assert c.trouble == ""
+    assert c.agents.len() == 1 && c.servers.len() == 2
     let d = bled.config.Config.new()
     assert c.font_size == d.font_size && c.tab == d.tab && c.spaces == d.spaces && c.aim_delay == d.aim_delay
     assert c.theme.bg == d.theme.bg && c.theme.text == d.theme.text && c.theme.keyword == d.theme.keyword && c.theme.kind == d.theme.kind
@@ -169,4 +170,12 @@ test ":config opens the settings, and saving them counts at once" {
         assert a.note.contains("font_size")
         std.test.TempDir.close_quiet(move dir)
     }
+}
+
+test "agents and servers with tools" {
+    let c = bled.config.parse("agent = \"mine\"\n[agents.mine]\ncommand = \"x\"\nargs = [\"--acp\"]\nenv = { A = \"b\" }\n[mcp.files]\ncommand = \"npx\"\nargs = [\"-y\", \"s\"]\n[mcp.docs]\nurl = \"https://x\"\nheaders = { Auth = \"$$T\" }\n[mcp.off]\ncommand = \"y\"\non = false\n")
+    assert c.trouble == "" && c.agent == "mine" && c.agents.len() == 1 && c.agents[0].args[0] == "--acp"
+    assert c.servers.len() == 2 && c.servers[0].command == "npx" && c.servers[1].headers[0].1 == "$$T"
+    assert bled.config.parse("[mcp.a]\nargs = []").trouble.contains("either a command or a url")
+    assert bled.config.parse("[agents.a]\nargs = []").trouble.contains("given a command")
 }

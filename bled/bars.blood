@@ -3,7 +3,7 @@
 namespace bled.app
 
 /// What the buttons at the right end of the toolbar do, from left to right.
-pub const TOOLS: [bled.vim.Act; 6] = [.Tree, .Grep, .SplitRight, .Palette, .Blood, .Options]
+pub const TOOLS: [bled.vim.Act; 7] = [.Tree, .Grep, .SplitRight, .Palette, .Blood, .Agent, .Options]
 /// The lines on the start screen.
 pub const HINTS: [bled.vim.Act; 5] = [.Files, .Grep, .Tree, .Tour, .Options]
 pub const TOOL_W: f32 = 32.0
@@ -15,6 +15,7 @@ pub fn App.is_covered(a: App) -> bool { a.finder.on || a.options.on || a.menu is
 /// everything else works the same.
 pub fn App.play(mut a: App, s: str) {
     a.tree.has_keys = false
+    a.chat.has_keys = false
     for c in std.text.chars(s) { let k: u32 = c; a.ready.push(k) }
 }
 
@@ -111,7 +112,7 @@ pub fn App.change_option(mut a: App, i: bled.options.Item, up: bool) needs { std
 fn App.keep(mut a: App, op: toml.EditOp) needs { std.sys.Fs } {
     let .Some(place) = a.conf_path.clone() else { return }
     // Many people keep the real file in another folder with a link to it, and the link has to survive.
-    let path = std.sys.Fs.resolve(place) catch { _ => place.clone() }
+    let path = bled.home.real(place) catch { _ => place.clone() }
     let old = bled.config.TEMPLATE
     if std.sys.Fs.exists(path) catch { _ => true } {
         let bytes = std.sys.Fs.read(path) catch { e => { a.note = "That counts until you close Bled. Can't read $path: ${bled.disk.why(e)}"; return } }
@@ -128,7 +129,7 @@ fn App.keep(mut a: App, op: toml.EditOp) needs { std.sys.Fs } {
 /// Where the start screen goes: whatever the bars and the tree leave over.
 pub fn App.stage(a: App) -> Area {
     let (x, y) = (a.tree_w(), a.menu_h())
-    Area { x, y, w: std.num.max(a.w - x, 0.0), h: std.num.max(a.h - y - BAR_H, 0.0) }
+    Area { x, y, w: std.num.max(a.w - x - a.chat_w(), 0.0), h: std.num.max(a.h - y - BAR_H, 0.0) }
 }
 
 /// Where the logo goes. It keeps its shape, and stays whole points so its grains can be whole pixels.
@@ -188,6 +189,7 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
         let .Some(n) = a.tab_at(x) else { return .None }
         return if x >= a.tab_x(n) + a.tab_w(n) - CROSS_W { .Cross { n } } else { .Tab { n } }
     }
+    if a.chat.on && x >= a.w - a.chat_w() { return a.chat_spot(x, y) }
     for n in 0..a.panes.len() { let p = a.panes[n]; if p.head > 0.0 && is_in(Area { x: p.x + p.w - CROSS_W, y: p.y - p.head, w: CROSS_W, h: p.head }, x, y) { return .PaneCross { n } } }
     if a.is_empty() { for n in 0..HINTS.len { if is_in(a.hint_area(n), x, y) { return .Hint { n } } } }
     .None
@@ -214,6 +216,7 @@ pub fn App.tip(a: App) -> Option<str> {
         .Tool { n } => TOOLS[n]
         .Tab { n } => { return .Some(if a.docs[n].path.is_empty() { "no name" } else { a.docs[n].path.clone() }) }
         .Cross { .. } => { return .Some("Close this file   Space x, or a click with the middle button") }
+        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Who => "Talk to another agent", .Mode => "How much it may do by itself. Click for the next mode, or Shift-Tab", .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
         .PaneCross { .. } => { return .Some("Close this pane   Ctrl-W c") }
         .Chip { n } => { return .Some(match n { 0 => "How this file is indented. Click for options", 1 => "The language. Click for all commands", _ => "Click to go to a line" }) }
         _ => { return .None }
@@ -236,9 +239,10 @@ pub fn App.chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sys.Fs } 
         'p' => { if !shift { return false }; .Palette }
         'f' => { if !shift { return false }; .Grep }
         'e' => { if !shift { return false }; .Tree }
+        'a' => { if !shift { return false }; .Agent }
         's' => {
             // In the lists it opens below, after Ctrl-W it splits, and your own Ctrl-S comes first.
-            if a.is_covered() || a.tree.has_keys || !a.docs[a.doc()].vim.keys.is_empty() { return false }
+            if a.is_covered() || a.tree.has_keys || a.chat.has_keys || !a.docs[a.doc()].vim.keys.is_empty() { return false }
             for m in a.conf.normal { if m.from.view_of() == [19u32] { return false } }
             for m in a.conf.insert { if m.from.view_of() == [19u32] { return false } }
             .Save

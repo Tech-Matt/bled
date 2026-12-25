@@ -82,7 +82,7 @@ pub fn files_under(root: str, jobs: std.sync.Channel<Job>) -> Vec<str> needs { s
     while w.next() is .Some(e) {
         if e.kind == .Dir || e.kind == .Other { continue }
         if out.len() >= MOST_FILES || (out.len() % 256 == 0 && std.sync.Channel.is_closed(jobs)) { break }
-        out.push(e.rel.clone())
+        out.push(if std.os.target() is .Windows { bled.home.slashes(e.rel) } else { e.rel.clone() })
     }
     out
 }

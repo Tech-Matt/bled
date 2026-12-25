@@ -33,7 +33,7 @@ priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
     // caret sits two letters off and ui cuts the line short with an ellipsis.
     let family = "monospace"
     a.face = ui.FACE_MONO
-    for name in [a.conf.font.clone(), "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono"] {
+    for name in [a.conf.font.clone(), "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Cascadia Mono", "Consolas"] {
         if name.is_empty() { continue }
         if win.sh.font(ui.FACE_USER, name, 0u8) { a.face = ui.FACE_USER; family = name; break }
     }
@@ -114,6 +114,11 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
             let code = if ev.kind == 7 { ev.a } else { ev.b }
             // The terminal's keys for copy and paste, since Ctrl-C and Ctrl-V mean something else.
             if ev.kind == 7 && (ev.mods & 3) == 3 && (code == 'c' || code == 'v') {
+                if a.chat.has_keys && !a.is_covered() {
+                    if code == 'c' { if !win.sh.clipboard_write(a.chat.answer()) { a.note = "The clipboard didn't take that" } else { a.note = "Copied its last answer" } }
+                    else if !a.is_picking() { if win.sh.clipboard_read() is .Some(t) { a.chat.insert(t.replace("\r", "")) } }
+                    return true
+                }
                 if a.finder.on {
                     // Only the first line, since that's all the box has.
                     if code == 'v' { if win.sh.clipboard_read() is .Some(t) { for c in std.text.chars(t) { let k: u32 = c; if k == '\n' { break }; a.key(k) } } }
@@ -122,6 +127,13 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
                 if code == 'c' { if !a.docs[a.doc()].vim.is_visual() { return false }; presses(mut win, mut a, "\"+y") }
                 else { presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" }) }
                 return true
+            }
+            // On a Mac the shortcuts everybody knows are on Command, and Ctrl stays with Vim.
+            if std.os.target() is .MacOs { if ev.kind == 7 && (ev.mods & 9) == 8 { if command(mut win, mut a, ev.mods, code) { return true } } }
+            if a.chat.has_keys && !a.is_covered() && ev.kind == 7 && (ev.mods & 2) != 0 {
+                // Everywhere else Shift doesn't matter for these two.
+                if code == 9 { a.chat.next_mode(); return true }
+                if code == 13 && !a.is_picking() { a.chat.edit('\n'); return true }
             }
             if ev.kind == 7 && a.chord(ev.mods, code) { pump(mut win, mut a); return true }
             // Alt with a letter. AltGr, which types things like @ on many keyboards, is another key.
@@ -138,6 +150,22 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
     }
 }
 
+/// Command and a letter. False if it doesn't mean anything here.
+fn command(mut win: Win, mut a: bled.app.App, mods: u32, code: i32) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if code == 'q' { a.close(); return true }
+    if a.chord((mods & 6) | 1, code) { pump(mut win, mut a); return true }
+    if a.is_covered() { return false }
+    match code {
+        'c' | 'x' => { if a.docs[a.doc()].vim.is_visual() { presses(mut win, mut a, if code == 'c' { "\"+y" } else { "\"+d" }) } }
+        'v' => presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" })
+        'w' => a.close_tab(a.doc())
+        'f' => presses(mut win, mut a, "\u{1b}/"), 'a' => presses(mut win, mut a, "\u{1b}ggVG")
+        'z' => presses(mut win, mut a, if (mods & 2) != 0 { "\u{1b}\u{12}" } else { "\u{1b}u" })
+        _ => { return false }
+    }
+    true
+}
+
 priv fn presses(mut win: Win, mut a: bled.app.App, keys: str) needs { ui.WindowHost, std.sys.Fs } {
     for c in std.text.chars(keys) { let k: u32 = c; press(mut win, mut a, k) }
 }
@@ -149,7 +177,7 @@ priv fn pump(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost, std.sys.F
 
 /// One key for Vim, with the clipboard filled before and passed on after, if the key uses it.
 priv fn press(mut win: Win, mut a: bled.app.App, k: u32) needs { ui.WindowHost, std.sys.Fs } {
-    if a.is_covered() || a.tree.has_keys { a.key(k); return }
+    if a.is_covered() || a.tree.has_keys || a.chat.has_keys { a.key(k); return }
     let d = a.doc()
     if a.docs[d].vim.wants_clip(k) { if win.sh.clipboard_read() is .Some(t) { a.docs[d].vim.set_clip(t) } }
     a.key(k)
@@ -188,7 +216,7 @@ pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
 /// How long changes may wait before they go to the journal. This is what a crash can cost you.
 priv const HOLD_NS: u64 = 200_000_000
 
-priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, wishes: std.sync.Channel<bled.agent.Order>, words: std.sync.Channel<bled.agent.News>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let evs: [ui.engine.HostEvent; 64] = [none; 64]
     let dirty = true
@@ -200,7 +228,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
     while !a.quit && win.sh.is_open() {
         // A save answers through a channel, and that can't wake us up. So while one is on its way we
         // look often, and otherwise we sleep until there's something to do.
-        let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
+        let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if a.chat.is_busy() { 16 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
         // Test scripts type like a person in a hurry, through the same queue as the real keys.
         if next < typed.len() {
             // Exactly the events a keyboard makes, so a script can't work where a person wouldn't.
@@ -227,6 +255,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if a.tick(a.now) { dirty = true }
         if a.held.len() > 0 { let n = a.held.len(); pump(mut win, mut a); if a.held.len() != n { dirty = true } }
         while news.try_recv() is .Ok(n) { if a.hear(move n) { dirty = true } }
+        while words.try_recv() is .Ok(w) { if a.hear_agent(move w) { dirty = true } }
         while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
         if a.new_font { win.take_font(mut a); dirty = true }
         if dirty && !a.quit {
@@ -244,6 +273,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         send(mut a, jobs)
         // With the window hidden, nobody sees whether a file is up to date.
         if a.focused { a.look_around() }
+        for o in move std.mem.take(mut a.chat.orders) { let _ = wishes.send(move o) }
         for q in move std.mem.take(mut a.asks) { let _ = asks.send(move q) }
     }
     if !a.quit { a.flush() }
@@ -282,10 +312,10 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln(usage())
             return 2
         }
-        let me = std.sys.Fs.read_link("/proc/self") catch { _ => "0" }
-        let pid = std.num.parse_u64(me) ?? 0
+        let pid = std.os.current_pid()
+        let state = if bench || shot { Option<str>.None } else { bled.home.state() }
         // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
-        let a = bled.app.App.new(if bench || shot { .None } else { bled.journal.folder() }, pid.to_u32())
+        let a = bled.app.App.new(state.clone(), pid)
         // A benchmark with somebody's own settings couldn't be compared with anything.
         if !bench {
             a.conf_path = bled.config.place()
@@ -295,8 +325,8 @@ pub fn main() -> u8 {
         let name = if args.len() > at { args[at].clone() } else { "" }
         if name != "" && !bled.app.is_folder(name) {
             a.docs[0].file = name.clone()
-            a.set_root(bled.tree.root_of(std.sys.Fs.resolve(name) catch { _ => name.clone() }))
-        } else if name == "" { a.set_root(std.sys.Fs.resolve(".") catch { _ => "/" }) }
+            a.set_root(bled.tree.root_of(bled.home.real(name) catch { _ => name.clone() }))
+        } else if name == "" { a.set_root(bled.home.real(".") catch { _ => "/" }) }
         // Reading 100 MB takes longer than opening a window, so a big file does both at once. A small
         // one is quicker first, and then a mistake in its name doesn't make a window flash by.
         let win = if bled.disk.is_big(name) {
@@ -318,7 +348,7 @@ pub fn main() -> u8 {
             return 1
         }
         if !bench && !shot && !drive { a.greet() }
-        if bench && args[1] == "" { bled.bench.drip(mut win, mut a) }
+        if bench && args[1] == "" { if args.len() > 2 { bled.bench.talk(mut win, mut a) } else { bled.bench.drip(mut win, mut a) } }
         else if bench { bled.bench.run(mut win, mut a, !offscreen, if args.len() > 2 { args[2].clone() } else { "" }) }
         else if shot { bled.bench.shot(mut win, mut a, args[1], if args.len() > 3 { args[3].clone() } else { "" }, if args.len() > 4 { std.num.parse_u64(args[4]) ?? 0 } else { 0 }) }
         else {
@@ -326,20 +356,31 @@ pub fn main() -> u8 {
             let done: std.sync.Channel<bled.keeper.Answer> = std.sync.Channel.unbounded()
             let asks: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()
             let news: std.sync.Channel<bled.scout.News> = std.sync.Channel.unbounded()
+            let wishes: std.sync.Channel<bled.agent.Order> = std.sync.Channel.unbounded()
+            let words: std.sync.Channel<bled.agent.News> = std.sync.Channel.unbounded()
+            let vars = std.sys.Env.vars()
+            // Linux can look a process up, so it needs no lock.
+            let claim: Option<std.os.Fd> = if std.os.target() is .Linux || state.is_none() { .None } else { bled.home.claim(state ?? "", pid) }
             scope {
-                let keeper = fork { bled.keeper.work(jobs, done, pid.to_u32()) }
+                let keeper = fork { bled.keeper.work(jobs, done, pid) }
                 let scout = fork { bled.scout.work(asks, news) }
-                run(mut win, mut a, jobs, done, asks, news, if drive { args[1].clone() } else { "" })
+                let agent = fork { bled.agent.work(wishes, words, vars) }
+                run(mut win, mut a, jobs, done, asks, news, wishes, words, if drive { args[1].clone() } else { "" })
                 // Closing lets the keeper finish what's still in line, and then it stops.
                 std.sync.Channel.close(jobs)
                 std.tasks.Task.join_ok(move keeper)
                 std.sync.Channel.close(asks)
+                std.sync.Channel.close(wishes)
+                std.tasks.Task.join_ok(move agent)
                 std.tasks.Task.join_ok(move scout)
             }
+            match move claim { .Some(fd) => bled.home.give_back(state ?? "", pid, move fd), .None => () }
             std.sync.Channel.release(move jobs)
             std.sync.Channel.release(move done)
             std.sync.Channel.release(move asks)
             std.sync.Channel.release(move news)
+            std.sync.Channel.release(move wishes)
+            std.sync.Channel.release(move words)
         }
         win.sh.close()
         0

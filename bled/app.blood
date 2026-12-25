@@ -30,6 +30,9 @@ pub struct App {
     root: str = ""
     finder: bled.finder.Finder
     tree: bled.tree.Tree
+    chat: bled.chat.Chat
+    /// Files the agent wrote that are still on their way to the disk, and which question each of them answers.
+    chat_saves: Vec<(u64, str)>
     /// Questions for the scout.
     asks: Vec<bled.scout.Job>
     /// Every file of the project, as of the last time somebody looked.
@@ -108,7 +111,10 @@ priv const FRAME: u64 = 17_500_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
-pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 } }
+pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 }, Talk { what: Part } }
+/// The parts of the panel with the agent.
+@derive(Copy, Eq)
+pub enum Part { Close, New, Who, Mode, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 } }
 
 pub const BAR_H: f32 = 26.0
 pub const TABS_H: f32 = 28.0
@@ -126,7 +132,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), chat_saves: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -147,7 +153,7 @@ pub fn is_folder(name: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.stat(name
 
 /// Makes a folder the project and shows its tree.
 pub fn App.open_folder(mut a: App, name: str) needs { std.sys.Fs } {
-    a.set_root(std.sys.Fs.resolve(name) catch { _ => name.clone() })
+    a.set_root(bled.home.real(name) catch { _ => name.clone() })
     a.tree.on = true
     a.tree.has_keys = a.is_empty()
 }
@@ -167,7 +173,7 @@ priv fn App.short(a: App, path: str) -> str {
 
 /// Shows a file that's open already. False if it isn't.
 priv fn App.go_to(mut a: App, name: str) -> bool needs { std.sys.Fs } {
-    let path = std.sys.Fs.resolve(name) catch { _ => { return false } }
+    let path = bled.home.real(name) catch { _ => { return false } }
     for i in 0..a.docs.len() { if a.docs[i].path == path { a.put(a.at, i); return true } }
     false
 }
@@ -389,7 +395,7 @@ pub fn App.next_key(mut a: App) -> Option<u32> {
         if a.ready.len() > 0 { return .Some(first(mut a.ready)) }
         if a.held.is_empty() { return .None }
         let d = a.doc()
-        let free = !a.is_covered() && !a.tree.has_keys && a.docs[d].vim.keys.is_empty()
+        let free = !a.is_covered() && !a.tree.has_keys && !a.chat.has_keys && a.docs[d].vim.keys.is_empty()
         let mode = a.docs[d].vim.mode
         if mode == .Insert || mode == .Replace {
             let k = first(mut a.held)
@@ -451,6 +457,7 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     if a.options.on { a.options_key(k); return }
     if a.finder.on { a.finder_key(k); return }
     if a.tree.has_keys { a.tree_key(k); return }
+    if a.chat.has_keys { a.chat_key(k); return }
     let (p, d) = (a.at, a.doc())
     let top = a.panes[p].top_line()
     a.docs[d].vim.now = a.now
@@ -577,6 +584,7 @@ priv fn App.toggle_tree(mut a: App) needs { std.sys.Fs } {
     if a.tree.on { a.tree.on = false; a.tree.has_keys = false; return }
     a.tree.on = true
     a.tree.has_keys = true
+    a.chat.has_keys = false
     a.tree.refresh()
     let path = a.docs[a.doc()].path.clone()
     if !path.is_empty() { a.tree.reveal(path) }
@@ -649,6 +657,8 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         if row >= 0 && a.finder.first + row.to_u64() < a.finder.count() { a.finder.at = a.finder.first + row.to_u64(); a.take_pick(.Here) }
         return false
     }
+    if a.chat.on && y >= a.top_h() && x >= a.w - a.chat_w() { a.press_chat(x, y); return false }
+    a.chat.has_keys = false
     if y >= a.top_h() && x < a.tree_w() {
         let i = a.tree.first + ((y - a.top_h()) / a.line_h).to_u64()
         a.tree.has_keys = true
@@ -688,6 +698,7 @@ pub fn App.wheel(mut a: App, x: f32, y: f32, dy: f64) {
     if a.menu is .Some(_) || a.options.on { return }
     if a.finder.on { a.finder.wheel(lines); return }
     if x < a.tree_w() && y >= a.top_h() { a.tree.wheel(lines); return }
+    if a.chat.on && x >= a.w - a.chat_w() && y >= a.top_h() { a.chat.scroll(lines); return }
     let p = a.pane_at(x, y) ?? a.at
     a.panes[p].scroll(a.docs[a.panes[p].doc], dy)
 }
@@ -742,7 +753,8 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
     if from_tree && (act == .GoRight || act == .NextPane) { return }
     match act {
         .GoLeft => { let p = a.at; a.go(-1, 0); if a.at == p && a.tree.on { a.tree.has_keys = true } }
-        .GoRight => a.go(1, 0), .GoUp => a.go(0, -1), .GoDown => a.go(0, 1)
+        .GoRight => { let p = a.at; a.go(1, 0); if a.at == p && a.chat.on { a.chat.has_keys = true } }
+        .GoUp => a.go(0, -1), .GoDown => a.go(0, 1)
         .NextPane => a.focus((a.at + 1) % a.panes.len())
         .ClosePane => { if a.panes.len() > 1 { a.drop_pane(a.at) } else { a.note = "This is the only pane. :q closes the file" } }
         .OnlyPane => { while a.panes.len() > 1 { a.drop_pane(if a.at == 0 { 1 } else { 0 }) } }
@@ -757,7 +769,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
             }
             a.leave(true)
         }
-        .Tree => a.toggle_tree(), .Files => a.open_finder(.Files, ""), .Tabs => a.open_finder(.Tabs, "")
+        .Tree => a.toggle_tree(), .Agent => a.toggle_chat(), .Files => a.open_finder(.Files, ""), .Tabs => a.open_finder(.Tabs, "")
         .Config => a.open_config()
         .NewFile => { let i = a.add_doc(); a.put(a.at, i) }
         .Save => a.save()
@@ -840,7 +852,9 @@ pub fn App.done(mut a: App, move back: bled.keeper.Answer) needs { std.sys.Fs } 
     let id = back.id
     for i in 0..a.docs.len() {
         if a.docs[i].id != id { continue }
+        let why: Option<str> = if back.done is .Failed { why, .. } { .Some(why.clone()) } else { .None }
         a.docs[i].done(move back.done)
+        a.told_agent(id, why)
         a.take_note(i)
         a.maybe_config(i)
         if a.docs[i].leaving && a.docs[i].saving == 0 {
@@ -991,7 +1005,8 @@ pub fn App.tab_at(a: App, x: f32) -> Option<u64> {
 pub fn App.arrange(mut a: App) {
     let top = a.top_h()
     let side = a.tree_w()
-    let (w, h) = ((a.w - side).to_f64(), std.num.max(a.h - top - BAR_H, 0.0).to_f64())
+    let (w, h) = (std.num.max(a.w - side - a.chat_w(), 0.0).to_f64(), std.num.max(a.h - top - BAR_H, 0.0).to_f64())
+    let side_r = a.chat.on
     let head = if a.panes.len() > 1 { HEAD_H } else { 0.0 }
     let (cell_w, line_h) = (a.cell_w, a.line_h)
     let (numbers, fresh) = (a.conf.numbers != .Off, a.conf.shows_fresh())
@@ -1000,7 +1015,7 @@ pub fn App.arrange(mut a: App) {
         let (x, x1) = (std.f64.floor(p.x0 * w), std.f64.floor(p.x1 * w))
         let (y, y1) = (std.f64.floor(p.y0 * h), std.f64.floor(p.y1 * h))
         p.x = x.to_f32() + side
-        p.w = (x1 - x).to_f32() - (if p.x1 < 1.0 { 1.0 } else { 0.0 })
+        p.w = (x1 - x).to_f32() - (if p.x1 < 1.0 || side_r { 1.0 } else { 0.0 })
         p.y = y.to_f32() + top + head
         p.h = std.num.max((y1 - y).to_f32() - head, 0.0)
         p.head = head
@@ -1052,6 +1067,7 @@ pub fn App.prepare(mut a: App) {
     a.bleed()
     a.dry_due = .None
     if a.tree.on { a.tree.prepare((std.num.max(a.h - a.top_h() - BAR_H, 0.0) / a.line_h).to_u64()) }
+    a.prepare_chat()
     if a.finder.on { let b = a.finder_box(); a.finder.prepare(((b.h - a.box_head() - 8.0) / a.line_h + 0.01).to_u64()) }
     for i in 0..a.panes.len() {
         let d = a.panes[i].doc

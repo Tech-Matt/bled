@@ -1,0 +1,396 @@
+/// The conversation with an agent: what was said, what's being typed, and what it wants to be allowed.
+///
+/// All of this is only state, so the tests can hold a whole conversation without an agent or a window.
+namespace bled.chat
+
+@derive(Copy, Eq)
+pub enum State { Off, Starting, Idle, Busy }
+@derive(Copy, Eq)
+pub enum Kind { You, Agent, Thought, Tool, Plan, Note }
+@derive(Copy, Eq)
+pub enum Look { Plain, Head, Code, Old, New, Quiet }
+
+/// One line on screen, as a piece of the text of its entry.
+@derive(Copy)
+pub struct Row { from: u64, to: u64, look: Look }
+
+pub struct Entry {
+    kind: Kind
+    text: str
+    /// The agent's name for a tool call.
+    id: str = ""
+    status: bled.acp.Status = .Done
+    /// Show all of it, not only the first lines.
+    open: bool = false
+    /// The agent is waiting for your answer about this one, or what your answer was.
+    asking: bool = false
+    verdict: str = ""
+    rows: Vec<Row>
+    /// For which width the rows are, and up to where in the text and in the rows they won't change any
+    /// more. An answer comes in hundreds of small pieces, and only its last line has to be done again.
+    cols: u64 = 0
+    done: u64 = 0
+    done_rows: u64 = 0
+    /// That point is inside a block of code.
+    fenced: bool = false
+    laid: u64 = 0
+}
+
+/// Something the agent may only do if you say so.
+pub struct Ask { id: str, tool: str, choices: Vec<bled.acp.Choice> }
+
+pub struct Chat {
+    on: bool = false
+    has_keys: bool = false
+    state: State = .Off
+    /// Which agent it is, and which of all the ones we started.
+    name: str = ""
+    run: u64 = 0
+    session: str = ""
+    embeds: bool = false
+    mode: str = ""
+    modes: Vec<bled.acp.Mode>
+    knob: str = ""
+    list: Vec<Entry>
+    /// What's being typed, and where in it the cursor is.
+    input: str = ""
+    at: u64 = 0
+    /// The message before, for the up arrow.
+    before: str = ""
+    scraps: Vec<bled.acp.Scrap>
+    asks: Vec<Ask>
+    next_id: u64 = 3
+    turn: u64 = 0
+    /// The project with a slash after it. Paths in there are shown from there.
+    root: str = ""
+    /// How many lines the end is below the window. 0 means it follows along.
+    up: u64 = 0
+    total: u64 = 0
+    room: u64 = 10
+    cols: u64 = 40
+    /// While you pick an agent: which line of the list.
+    pick: u64 = 0
+    /// Typed before the agent was ready.
+    waiting: bool = false
+    orders: Vec<bled.agent.Order>
+}
+
+pub fn Chat.new() -> Chat { Chat { modes: [], list: [], scraps: [], asks: [], orders: [] } }
+
+pub fn Chat.is_busy(c: Chat) -> bool { c.state == .Busy || c.state == .Starting }
+
+priv fn Chat.push(mut c: Chat, kind: Kind, text: str) { c.list.push(Entry { kind, text: text.clone(), rows: [] }) }
+pub fn Chat.say(mut c: Chat, text: str) { c.push(.Note, text) }
+
+/// Starts an agent, or starts over with another one.
+pub fn Chat.start(mut c: Chat, how: bled.agent.Launch) {
+    c.run += 1
+    c.name = how.name.clone()
+    c.state = .Starting
+    c.session = ""
+    c.mode = ""
+    c.modes.clear()
+    c.asks.clear()
+    c.orders.push(.Start { run: c.run, how: how.clone() })
+}
+
+/// An empty conversation with the same agent.
+pub fn Chat.again(mut c: Chat) {
+    if c.state == .Busy { c.stop() }
+    c.list.clear()
+    c.up = 0
+    c.asks.clear()
+    c.turn = 0
+    if c.state != .Off { c.state = .Starting; c.session = ""; c.orders.push(.Again) }
+}
+
+/// Sends what's in the box. False if there's nothing to send, or if the agent is still at it.
+pub fn Chat.send(mut c: Chat) -> bool {
+    if c.input.trim().is_empty() || c.state == .Busy { return false }
+    if c.state != .Idle { c.waiting = true; return true }
+    c.waiting = false
+    let shown = c.input.trim().clone()
+    for s in c.scraps { shown.push("\n${bled.brand.leaf(s.path)}:${s.from}-${s.to}") }
+    c.push(.You, shown)
+    c.turn = c.next_id
+    c.next_id += 1
+    c.orders.push(.Say { line: bled.acp.prompt(c.turn, c.session, c.input, c.scraps.view_of(), c.embeds) })
+    c.before = std.mem.replace(mut c.input, "")
+    c.at = 0
+    c.scraps.clear()
+    c.state = .Busy
+    c.up = 0
+    true
+}
+
+/// Stops what it's doing. The protocol wants every open question answered with "cancelled" then.
+pub fn Chat.stop(mut c: Chat) {
+    if c.state != .Busy { return }
+    c.orders.push(.Say { line: bled.acp.cancel(c.session) })
+    for a in std.mem.take(mut c.asks) { c.orders.push(.Say { line: bled.acp.decide(a.id, .None) }) }
+}
+
+/// Answers the first open question.
+pub fn Chat.choose(mut c: Chat, n: u64) {
+    if c.asks.is_empty() || n >= c.asks[0].choices.len() { return }
+    let (id, tool) = (c.asks[0].id.clone(), c.asks[0].tool.clone())
+    let pick = c.asks[0].choices[n].id.clone()
+    let (name, yes) = (c.asks[0].choices[n].name.clone(), c.asks[0].choices[n].yes)
+    c.asks.remove(0) catch { _ => { return } }
+    c.orders.push(.Say { line: bled.acp.decide(id, .Some(pick)) })
+    // What you said stays in the conversation, so later you can see what was allowed.
+    for e in mut c.list { if e.kind == .Tool && e.id == tool { e.asking = false; e.open = false; e.verdict = name.clone(); if !yes { e.status = .Failed } } }
+}
+
+/// Goes to the next mode the agent has, like "plan" or "ask first".
+pub fn Chat.next_mode(mut c: Chat) {
+    if c.modes.len() < 2 || c.session.is_empty() { return }
+    let i: u64 = 0
+    while i < c.modes.len() && c.modes[i].id != c.mode { i += 1 }
+    c.mode = c.modes[(i + 1) % c.modes.len()].id.clone()
+    c.orders.push(.Say { line: if c.knob.is_empty() { bled.acp.set_mode(c.next_id, c.session, c.mode) } else { bled.acp.turn_knob(c.next_id, c.session, c.knob, c.mode) } })
+    c.next_id += 1
+}
+
+pub fn Chat.mode_name(c: Chat) -> str { for m in c.modes { if m.id == c.mode { return m.name.clone() } }; "" }
+
+/// The last thing the agent said, for the clipboard.
+pub fn Chat.answer(c: Chat) -> str { for i in 0..c.list.len() { let e = c.list[c.list.len() - 1 - i]; if e.kind == .Agent { return e.text.clone() } }; "" }
+
+/// Takes in what the agent said. True if a turn is over, because then files can look different.
+pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
+    match move h {
+        .Ready { embeds, .. } => { c.embeds = embeds }
+        .Opened { session, mode, modes, knob } => {
+            c.knob = move knob
+            c.session = move session
+            c.mode = move mode
+            c.modes = move modes
+            c.state = .Idle
+            if c.waiting { let _ = c.send() }
+        }
+        .Finished { id, reason } => {
+            if id != c.turn { return false }
+            match reason {
+                "cancelled" => c.push(.Note, "Stopped"), "refusal" => c.push(.Note, "It doesn't want to do that")
+                "max_tokens" | "max_turn_requests" => c.push(.Note, "It stopped because this got too long. You can tell it to go on"), _ => ()
+            }
+            c.finish()
+            return true
+        }
+        .Refused { id, why, login } => {
+            if id == c.turn && c.state == .Busy { c.push(.Note, why); c.log_in(login); c.finish(); return true }
+            if id == bled.acp.HELLO || id == bled.acp.OPEN { c.push(.Note, if login { "${c.name} doesn't know who you are yet" } else { why }); c.log_in(login); c.state = .Off; c.waiting = false; c.orders.push(.Stop) }
+        }
+        .Text { who, text } => {
+            let kind: Kind = if who == .Agent { .Agent } else { .Thought }
+            let n = c.list.len()
+            if n > 0 { if c.list[n - 1].kind == kind { c.list[n - 1].text.push(text); return false } }
+            c.push(kind, text)
+        }
+        .Tool { tool } => { let _ = c.tool(tool) }
+        .Plan { steps } => {
+            let text = ""
+            for s in steps { if !text.is_empty() { text.push("\n") }; text.push(match s.status { .Done => "✓ ", .Running => "› ", _ => "· " }); text.push(s.text) }
+            let n = c.list.len()
+            for i in 0..n {
+                let k = n - 1 - i
+                if c.list[k].kind == .You { break }
+                if c.list[k].kind == .Plan { c.list[k].write(text); return false }
+            }
+            c.push(.Plan, text)
+        }
+        .Mode { id } => { c.mode = move id }, .Knob { mode } => { c.mode = move mode }
+        .Permission { id, tool, choices } => {
+            // If the turn is over already, nobody is left who could answer.
+            if c.state != .Busy { c.orders.push(.Say { line: bled.acp.decide(id, .None) }); return false }
+            // The question is about a tool call that's usually in the conversation already. It moves to the
+            // end and opens up, because you're about to say yes to it.
+            let k = c.tool(tool)
+            if k + 1 < c.list.len() { let e = c.list[k].clone(); c.list.remove(k) catch { _ => { return false } }; c.list.push(move e) }
+            let n = c.list.len() - 1
+            c.list[n].asking = true
+            c.list[n].open = true
+            let rows = c.list[n].height(c.cols)
+            c.asks.push(Ask { id: move id, tool: tool.id.clone(), choices: move choices })
+            // The answers take room from the conversation. If it still doesn't fit, it starts where you can
+            // see it, and the rest is further down.
+            let room = std.num.max(c.room, c.asks[0].choices.len() + 3) - c.asks[0].choices.len() - 1
+            c.up = if rows + 1 > room { rows + 1 - room } else { 0 }
+            c.total = 0
+        }
+        .Unknown { id } => c.orders.push(.Say { line: bled.acp.refuse(id, -32601, "Bled can't do that") })
+        .Read { .. } | .Write { .. } | .Nothing => ()
+    }
+    false
+}
+
+priv fn Chat.log_in(mut c: Chat, needed: bool) {
+    if !needed { return }
+    let how = if bled.agent.known(c.name) is .Some(i) { "Run `${bled.agent.KNOWN[i].login}` in a terminal and log in there. Then press Enter here to try again" } else { "Log in with the agent's own program first, and then press Enter here to try again" }
+    c.push(.Note, how)
+}
+
+priv fn Chat.finish(mut c: Chat) {
+    c.state = .Idle
+    c.asks.clear()
+    for e in mut c.list { e.asking = false; if e.kind == .Tool && (e.status == .Waiting || e.status == .Running) { e.status = .Failed } }
+}
+
+/// The agent's program ended.
+pub fn Chat.gone(mut c: Chat, why: str) {
+    c.finish()
+    c.state = .Off
+    c.session = ""
+    c.waiting = false
+    c.push(.Note, if why.is_empty() { "${c.name} has stopped. Press Enter to start it again" } else { "${c.name} has stopped: $why" })
+}
+
+priv fn Chat.tool(mut c: Chat, t: bled.acp.Tool) -> u64 {
+    let n = c.list.len()
+    let at = n
+    for i in 0..n { if c.list[n - 1 - i].kind == .Tool && c.list[n - 1 - i].id == t.id { at = n - 1 - i; break } }
+    if at == n { c.list.push(Entry { kind: .Tool, text: "", id: t.id.clone(), status: .Waiting, rows: [] }) }
+    if t.status is .Some(s) { c.list[at].status = s }
+    let old = c.list[at].text.clone()
+    let head = first_line(old)
+    let title = if t.title is .Some(s) { if c.root.len() > 1 { first_line(s).replace(c.root, "") } else { first_line(s) } } else { head.clone() }
+    let detail = if t.detail is .Some(s) { if c.root.len() > 1 { s.replace(c.root, "") } else { s.clone() } } else if old.len() > head.len() { old[head.len() + 1..old.len()].clone() } else { "" }
+    let text = if detail.is_empty() { title } else { "$title\n$detail" }
+    if text != old { c.list[at].write(text) }
+    at
+}
+
+pub fn first_line(s: str) -> str { let i: u64 = 0; while i < s.len() && s.byte(i) != '\n' { i += 1 }; s[0..i].clone() }
+
+// Typing.
+
+/// A key in the box. `true` if it did something.
+pub fn Chat.edit(mut c: Chat, k: u32) {
+    let n = c.input.len()
+    match k {
+        bled.vim.K_LEFT => { c.at = c.left() }, bled.vim.K_RIGHT => { c.at = c.right() }
+        bled.vim.K_HOME | 1 => { while c.at > 0 && c.input.byte(c.at - 1) != '\n' { c.at -= 1 } }
+        bled.vim.K_END | 5 => { while c.at < n && c.input.byte(c.at) != '\n' { c.at += 1 } }
+        bled.vim.K_UP => { if c.input.is_empty() { c.input = c.before.clone(); c.at = c.input.len() } }
+        bled.vim.DEL | 8 => { if n == 0 { c.scraps.truncate(c.scraps.len() - std.num.min(c.scraps.len(), 1)) } else { c.drop(c.left(), c.at) } }
+        bled.vim.K_DELETE => c.drop(c.at, c.right())
+        21 => c.drop(0, c.at)
+        23 => {
+            let i = c.at
+            while i > 0 && c.input.byte(i - 1) <= ' ' { i -= 1 }
+            while i > 0 && c.input.byte(i - 1) > ' ' { i -= 1 }
+            c.drop(i, c.at)
+        }
+        _ => { if (k >= 32 && k < 0x110000) || k == '\n' { let s = ""; s.push_scalar(k); c.insert(s) } }
+    }
+}
+
+pub fn Chat.insert(mut c: Chat, s: str) {
+    c.input = "${c.input[0..c.at]}$s${c.input[c.at..c.input.len()]}"
+    c.at += s.len()
+}
+
+priv fn Chat.drop(mut c: Chat, from: u64, to: u64) { c.input = "${c.input[0..from]}${c.input[to..c.input.len()]}"; c.at = from }
+priv fn Chat.left(c: Chat) -> u64 { let i = c.at; if i > 0 { i -= 1; while i > 0 && (c.input.byte(i) & 0xc0) == 0x80 { i -= 1 } }; i }
+priv fn Chat.right(c: Chat) -> u64 { let i = c.at; if i < c.input.len() { i += 1; while i < c.input.len() && (c.input.byte(i) & 0xc0) == 0x80 { i += 1 } }; i }
+
+// Lines on screen.
+
+priv fn Entry.write(mut e: Entry, text: str) { e.text = text.clone(); e.cols = 0 }
+
+/// How many lines it takes up, without the empty one after it.
+pub fn Entry.height(mut e: Entry, cols: u64) -> u64 { e.lay(cols); std.num.min(e.rows.len(), e.limit()) }
+
+/// Thoughts and the insides of tool calls would bury the answer, so they show a little and open on a click.
+priv fn Entry.limit(e: Entry) -> u64 {
+    if e.open { return 0xffff_ffff }
+    match e.kind { .Thought => 2, .Tool => 9, _ => 0xffff_ffff }
+}
+
+pub fn Entry.shown(e: Entry) -> u64 { std.num.min(e.rows.len(), e.limit()) }
+pub fn Entry.is_cut(e: Entry) -> bool { e.rows.len() > e.limit() }
+
+/// Breaks the text into lines that fit.
+priv fn Entry.lay(mut e: Entry, cols: u64) {
+    if e.cols != cols { e.cols = cols; e.rows.clear(); e.done = 0; e.done_rows = 0; e.fenced = false; e.laid = 0 }
+    if e.laid == e.text.len() && e.laid > 0 { return }
+    e.rows.truncate(e.done_rows)
+    let n = e.text.len()
+    let i = e.done
+    while i < n {
+        let end = i
+        while end < n && e.text.byte(end) != '\n' { end += 1 }
+        let line = e.text[i..end]
+        let look: Look = .Plain
+        let first = i == 0
+        if e.kind == .Tool { if !first { look = if line.starts_with("- ") { .Old } else if line.starts_with("+ ") { .New } else if line.starts_with("$$ ") { .Code } else { .Quiet } } }
+        else if e.kind == .Agent {
+            if line.trim().starts_with("```") { look = .Quiet; e.fenced = !e.fenced }
+            else if e.fenced { look = .Code }
+            else if line.starts_with("#") { look = .Head }
+        }
+        fold(mut e.rows, line, i, cols, look)
+        i = end + 1
+        if end < n { e.done = i; e.done_rows = e.rows.len() }
+        else if look == .Quiet && e.kind == .Agent { e.fenced = !e.fenced }
+    }
+    e.laid = n
+}
+
+/// One line of text as rows of at most `cols` cells, broken at spaces where there are any.
+pub fn fold(mut rows: Vec<Row>, line: str, base: u64, cols: u64, look: Look) {
+    let n = line.len()
+    let from: u64 = 0
+    let col: u64 = 0
+    let gap: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let k = i + 1
+        while k < n && (line.byte(k) & 0xc0) == 0x80 { k += 1 }
+        let w = if line.byte(i) < 0x7f && line.byte(i) >= ' ' { 1 } else { bled.vim.width_of(bled.vim.first_char(line[i..k]), col, 4) }
+        if col + w > cols && i > from {
+            let to = if gap > from { gap } else { i }
+            rows.push(Row { from: base + from, to: base + to, look })
+            from = to
+            // It's the letters since the last space that move down.
+            col = bled.vim.cells(line[from..i])
+        }
+        col += w
+        i = k
+        if line.byte(i - 1) == ' ' { gap = i }
+    }
+    rows.push(Row { from: base + from, to: base + n, look })
+}
+
+/// Works out where everything is. `room` is how many lines there are for the conversation.
+pub fn Chat.prepare(mut c: Chat, cols: u64, room: u64) {
+    c.cols = std.num.max(cols, 8)
+    c.room = room
+    let total: u64 = 0
+    for e in mut c.list { total += e.height(c.cols) + 1 }
+    // Whoever scrolled up to read something stays there, whatever comes in below.
+    if c.up > 0 && c.total > 0 && total > c.total { c.up += total - c.total }
+    c.total = total
+    c.up = std.num.min(c.up, if total > room { total - room } else { 0 })
+}
+
+pub fn Chat.scroll(mut c: Chat, lines: i64) {
+    let most = if c.total > c.room { c.total - c.room } else { 0 }
+    c.up = std.num.clamp(c.up.to_i64() - lines, 0, most.to_i64()).to_u64()
+}
+
+/// The number of the first line that shows.
+pub fn Chat.top(c: Chat) -> u64 { if c.total > c.room { c.total - c.room - c.up } else { 0 } }
+
+/// Which entry the `n`th line on screen belongs to.
+pub fn Chat.entry_at(c: Chat, n: u64) -> Option<u64> {
+    let line = c.top() + n
+    let y: u64 = 0
+    for i in 0..c.list.len() {
+        let h = std.num.min(c.list[i].rows.len(), c.list[i].limit())
+        if line >= y && line < y + h { return .Some(i) }
+        y += h + 1
+    }
+    .None
+}

@@ -85,7 +85,7 @@ priv fn Doc.recover(mut d: Doc, journal: str, len: u64) -> bool needs { std.sys.
         return false
     } }
     if bled.journal.read_base(j) is .Some(f) {
-        if f.pid != d.pid && bled.keeper.is_running(f.pid) {
+        if f.pid != d.pid && bled.home.is_running(std.path.parent(journal) catch { _ => "" }, f.pid) {
             d.note = "Another Bled has unsaved changes in this file"
             return false
         }
@@ -134,7 +134,7 @@ pub fn Doc.forget(mut d: Doc) { d.unsent.clear(); d.jobs.push(.Forget) }
 pub fn Doc.write(mut d: Doc, name: str, force: bool) -> bool needs { std.sys.Fs } {
     let path = d.path.clone()
     if !name.is_empty() {
-        path = std.sys.Fs.resolve(name) catch { e => { d.note = "Can't save $name: ${bled.disk.why(e)}"; return false } }
+        path = bled.home.real(name) catch { e => { d.note = "Can't save $name: ${bled.disk.why(e)}"; return false } }
     }
     if path.is_empty() { d.note = "This text has no name yet. Use :w name"; return false }
     let own = path == d.path || d.path.is_empty()

@@ -1,0 +1,134 @@
+namespace bled.chat
+
+priv fn talk() -> Chat {
+    let c = Chat.new()
+    c.on = true
+    c.root = "/p/"
+    c.start(bled.agent.Launch { name: "x", program: "x", args: [], env: [], folder: "/p", servers: [] })
+    c
+}
+priv fn opened(mut c: Chat) { let _ = c.hear(.Opened { session: "s", mode: "a", modes: [bled.acp.Mode { id: "a", name: "Ask" }, bled.acp.Mode { id: "b", name: "Plan" }], knob: "" }) }
+priv fn words(mut c: Chat, s: str) { for x in std.text.chars(s) { let k: u32 = x; c.edit(k) } }
+priv fn said(mut c: Chat) -> str { let out = ""; for o in std.mem.take(mut c.orders) { out.push(match o { .Say { line } => line.clone(), .Start { .. } => "start", .Stop => "stop", .Again => "again", _ => "file" }); out.push("\n") }; out }
+priv fn tool(id: str, detail: Option<str>, status: Option<bled.acp.Status>) -> bled.acp.Tool { bled.acp.Tool { id: id.clone(), title: .Some("Run it"), kind: .None, status, detail: detail.clone() } }
+priv fn choices() -> Vec<bled.acp.Choice> { [bled.acp.Choice { id: "yes", name: "Allow", yes: true }, bled.acp.Choice { id: "no", name: "Reject", yes: false }] }
+
+test "what's typed before the agent is there gets sent once it is" {
+    let c = talk()
+    words(mut c, "hi")
+    assert c.send() && c.list.is_empty() && said(mut c) == "start\n"
+    opened(mut c)
+    assert c.state == .Busy && c.input.is_empty() && c.list[0].text == "hi"
+    assert said(mut c).contains("\"text\":\"hi\"")
+    // One message at a time.
+    words(mut c, "more")
+    assert !c.send() && c.input == "more"
+    let _ = c.hear(.Text { who: .Agent, text: "hel" })
+    let _ = c.hear(.Text { who: .Agent, text: "lo" })
+    assert c.list.len() == 2 && c.answer() == "hello"
+    assert c.hear(.Finished { id: c.turn, reason: "end_turn" }) && c.state == .Idle
+}
+
+test "nothing is allowed until you say so, and Escape says no to everything" {
+    let c = talk()
+    opened(mut c)
+    words(mut c, "go")
+    let _ = c.send()
+    let _ = said(mut c)
+    let _ = c.hear(.Permission { id: "7", tool: tool("t", .Some("$$ rm /p/a"), .None), choices: choices() })
+    let _ = c.hear(.Permission { id: "8", tool: tool("u", .Some("$$ ls"), .None), choices: choices() })
+    assert said(mut c) == "" && c.asks.len() == 2
+    assert c.list[1].asking && c.list[1].text == "Run it\n$$ rm a"
+    c.choose(5)
+    assert c.asks.len() == 2
+    c.choose(1)
+    assert said(mut c).contains("\"id\":7,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"no\"")
+    assert c.list[1].status == .Failed && c.list[1].verdict == "Reject"
+    c.stop()
+    let s = said(mut c)
+    assert s.contains("session/cancel") && s.contains("\"id\":8") && s.contains("cancelled")
+    assert c.asks.is_empty()
+    let _ = c.hear(.Finished { id: c.turn, reason: "cancelled" })
+    assert c.state == .Idle
+    // A question that comes too late gets a no as well.
+    let _ = c.hear(.Permission { id: "9", tool: tool("v", .None, .None), choices: choices() })
+    assert c.asks.is_empty() && said(mut c).contains("cancelled")
+}
+
+test "a tool call stays one entry however often it's updated" {
+    let c = talk()
+    opened(mut c)
+    let _ = c.hear(.Tool { tool: tool("t", .Some("- a\n+ b"), .Some(.Running)) })
+    let _ = c.hear(.Tool { tool: bled.acp.Tool { id: "t", title: .None, kind: .None, status: .Some(.Done), detail: .None } })
+    assert c.list.len() == 1 && c.list[0].status == .Done && c.list[0].text == "Run it\n- a\n+ b"
+    c.prepare(40, 10)
+    assert c.list[0].rows[1].look == .Old && c.list[0].rows[2].look == .New
+}
+
+test "an agent that dies or wants a login says how to go on" {
+    let c = talk()
+    let _ = c.hear(.Refused { id: 2, why: "Authentication required", login: true })
+    assert c.state == .Off && c.list.len() == 2 && c.list[0].text.contains("doesn't know who you are")
+    c.gone("boom")
+    assert c.list[2].text.contains("boom") && !c.is_busy()
+}
+
+test "lines break at spaces, and in the middle only when they have to" {
+    let rows: Vec<Row> = []
+    let s = "one two three abcdefghijklmnop è"
+    fold(mut rows, s, 0, 8, .Plain)
+    for r in rows { assert bled.vim.cells(s[r.from..r.to].trim_end()) <= 8 }
+    assert s[rows[0].from..rows[0].to] == "one two "
+    let at: u64 = 0
+    for r in rows { assert r.from == at; at = r.to }
+    assert at == s.len()
+}
+
+test "an answer that comes in pieces is laid out like one that comes at once" {
+    let s = "# Title\nSome words that have to be broken somewhere, è vero?\n\n```rust\nlet x = 1;\n```\nThe end of it"
+    let whole = Entry { kind: .Agent, text: s.clone(), rows: [] }
+    let _ = whole.height(12)
+    let slow = Entry { kind: .Agent, text: "", rows: [] }
+    let i: u64 = 0
+    while i < s.len() {
+        let k = std.num.min(i + 3, s.len())
+        while k < s.len() && (s.byte(k) & 0xc0) == 0x80 { k += 1 }
+        slow.text.push(s[i..k])
+        let _ = slow.height(12)
+        i = k
+    }
+    assert slow.rows.len() == whole.rows.len()
+    for n in 0..whole.rows.len() { assert slow.rows[n].from == whole.rows[n].from && slow.rows[n].to == whole.rows[n].to && slow.rows[n].look == whole.rows[n].look }
+    assert whole.rows[0].look == .Head
+}
+
+test "scrolling up stays put while more comes in" {
+    let c = talk()
+    opened(mut c)
+    for i in 0..30u64 { c.say("line $i") }
+    c.prepare(40, 10)
+    assert c.top() == 50
+    c.scroll(-20)
+    let top = c.top()
+    c.say("new")
+    c.prepare(40, 10)
+    assert c.top() == top && c.entry_at(0) is .Some(15)
+    c.scroll(1000)
+    assert c.up == 0
+}
+
+test "typing: letters, arrows, words and lines" {
+    let c = Chat.new()
+    words(mut c, "ciao è bello")
+    c.edit(23)
+    assert c.input == "ciao è "
+    c.edit(bled.vim.DEL)
+    c.edit(bled.vim.DEL)
+    assert c.input == "ciao " && c.at == 5
+    c.edit('\n')
+    words(mut c, "x")
+    c.edit(bled.vim.K_HOME)
+    assert c.at == 6
+    c.edit(21)
+    assert c.input == "x" && c.at == 0
+}

@@ -1,0 +1,15 @@
+namespace bled.agent
+
+test "variables in the settings get their values" {
+    let vars: Vec<(str, str)> = [("TOKEN", "abc"), ("EMPTY", "")]
+    assert (filled("Bearer $$TOKEN!", vars.view_of()) catch { _ => "?" }) == "Bearer abc!"
+    assert (filled("costs 5$$", vars.view_of()) catch { _ => "?" }) == "costs 5$$"
+    assert (filled("$$NOPE", vars.view_of()) catch { Missing { name } => "no $name" }) == "no NOPE"
+    assert (filled("$$EMPTY", vars.view_of()) catch { Missing { name } => "no $name" }) == "no EMPTY"
+}
+
+test "an agent can ask for some of the lines" {
+    let t = "1\n2\n3\n4"
+    assert some_lines(t, 0, 0) == t && some_lines(t, 2, 2) == "2\n3\n" && some_lines(t, 4, 9) == "4" && some_lines(t, 9, 1) == ""
+    assert last_line("a\nb\n\n") == "b" && last_line("") == ""
+}

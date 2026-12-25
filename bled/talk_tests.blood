@@ -1,0 +1,91 @@
+namespace bled.app
+
+priv fn wish(mut a: App) -> str { let out = ""; for o in std.mem.take(mut a.chat.orders) { out.push(match o { .Say { line } => line.clone(), .Fetch { path, .. } => "fetch $path", .Keep { path, .. } => "keep $path", _ => "" }); out.push("\n") }; out }
+priv fn hear(mut a: App, move h: bled.acp.Heard) needs { std.sys.Fs } { let _ = a.hear_agent(bled.agent.News { run: a.chat.run, what: .Heard { heard: move h } }) }
+priv fn put(path: str, text: str) needs { std.sys.Fs } { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch { _ => () } }
+
+test "the agent sees unsaved text, and what it writes is one step to undo" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = bled.home.real(dir.path()) catch { _ => "" }
+        put("$p/a.rs", "one\r\ntwo\r\n")
+        let a = App.new(.Some("$p/state"), 1)
+        a.w = 900.0
+        a.h = 626.0
+        a.set_root(p)
+        let k = bled.keeper.Keepers.new(1)
+        assert a.open("$p/a.rs")
+        for c in std.text.chars("xx") { let x: u32 = c; a.key(x) }
+        hear(mut a, .Read { id: "5", path: "$p/a.rs", line: 0, limit: 0 })
+        assert wish(mut a).contains("\"content\":\"e\\ntwo\\n\"")
+        hear(mut a, .Write { id: "6", path: "$p/a.rs", text: "e\nTWO\nthree\n" })
+        // It only hears that it worked when it's on the disk.
+        assert wish(mut a) == ""
+        for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } }
+        assert wish(mut a).contains("\"id\":6,\"result\"")
+        assert (std.sys.Fs.read_text("$p/a.rs") catch { _ => "" }) == "e\r\nTWO\r\nthree\r\n"
+        a.key('u')
+        let text = ""
+        a.docs[a.doc()].vim.buf.rope.to_text(0, a.docs[a.doc()].vim.buf.rope.len(), mut text)
+        assert text == "e\ntwo"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "the agent gets no file from outside the project" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = bled.home.real(dir.path()) catch { _ => "" }
+        std.sys.Fs.make_dir_all("$p/in/sub") catch { _ => () }
+        put("$p/secret", "x")
+        put("$p/in/ok", "x")
+        std.sys.Fs.symlink("$p/secret", "$p/in/link") catch { _ => { assert false } }
+        std.sys.Fs.symlink(p, "$p/in/up") catch { _ => { assert false } }
+        let a = App.new(.None, 1)
+        a.set_root("$p/in")
+        assert a.inside("$p/in/ok") == .Some("$p/in/ok") && a.inside("ok") == .Some("$p/in/ok")
+        assert a.inside("$p/in/new/deep/x") == .Some("$p/in/new/deep/x")
+        for bad in ["$p/secret", "$p/in/../secret", "../secret", "$p/in/link", "$p/in/up/secret", "$p/in/up/new", "$p/in2", "/etc/passwd", "$p/in/sub/.."] {
+            assert a.inside(bad) is .None
+            hear(mut a, .Write { id: "1", path: bad.clone(), text: "y" })
+            assert wish(mut a).contains("isn't in this project")
+        }
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "the panel takes room from the text, and keys go where the cursor is" {
+    provide { std.sys.Host } {
+        let a = App.new(.None, 1)
+        a.w = 1100.0
+        a.h = 720.0
+        a.act(.Agent)
+        assert a.chat.on && a.chat.has_keys && a.is_picking()
+        a.prepare()
+        assert a.panes[0].x + a.panes[0].w <= a.w - a.chat_w()
+        let b = a.chat_box()
+        assert a.spot(b.x + 20.0, b.y + TALK_H + a.line_h * 2.5 + 4.0) == .Talk { what: .Pick { n: 0 } }
+        a.key(bled.vim.ESC)
+        assert !a.chat.on
+        a.act(.Agent)
+        a.chat.has_keys = false
+        a.key('i')
+        a.key('x')
+        assert a.docs[0].vim.buf.rope.len() == 1 && a.chat.input.is_empty()
+    }
+}
+
+test "what's selected goes along with the question" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = dir.path()
+        put("$p/a", "1\n2\n3\n4\n")
+        let a = App.new(.None, 1)
+        assert a.open("$p/a")
+        for c in std.text.chars("jVj a") { let x: u32 = c; a.key(x) }
+        assert a.chat.scraps.len() == 1
+        let s = a.chat.scraps[0]
+        assert s.from == 2 && s.to == 3 && s.text == "2\n3"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

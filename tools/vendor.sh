@@ -16,7 +16,7 @@ mkdir -p "$root/vendor"
 for p in abi ui verify; do
     rsync -a --delete \
         --exclude=/android --exclude=/web --exclude=/desktop --exclude=/terminal \
-        --exclude=/inbox --exclude=/examples --exclude=/app --exclude=/win \
+        --exclude=/inbox --exclude=/examples --exclude=/app \
         --exclude='android_*_tests.blood' --exclude='mac_*_tests.blood' --exclude='win_*_tests.blood' \
         "$src/pkg/$p/" "$root/vendor/$p/"
 done

@@ -1,0 +1,51 @@
+namespace bled.acp
+
+test "what an agent says turns into something we can use" {
+    assert hear("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[{\"id\":\"x\",\"name\":\"Log in\"}]}}") is .Ready { embeds: true, .. }
+    let .Opened { session, mode, modes, .. } = hear("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}}") else { assert false; return }
+    assert session == "s1" && mode == "ask" && modes.len() == 2 && modes[1].name == "Code"
+    let .Text { who, text } = hear("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ciao \\u00e8\"}}}}") else { assert false; return }
+    assert who == .Agent && text == "ciao è"
+    let .Finished { id, reason } = hear("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"stopReason\":\"end_turn\"}}") else { assert false; return }
+    assert id == 7 && reason == "end_turn"
+    let .Refused { why, login, .. } = hear("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}") else { assert false; return }
+    assert login && why == "Authentication required"
+}
+
+test "modes can also come as a setting" {
+    let .Opened { mode, modes, knob, .. } = hear("{\"id\":2,\"result\":{\"sessionId\":\"s\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"x\",\"options\":[]},{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"Build\"},{\"value\":\"plan\",\"name\":\"Plan\"}]}]}}") else { assert false; return }
+    assert knob == "mode" && mode == "build" && modes.len() == 2 && modes[1].id == "plan"
+}
+
+test "nonsense is nothing, and an unknown question gets told so" {
+    for s in ["", "npm warn something", "{", "[]", "{\"id\":1}", "{\"method\":\"x\"}", "{\"method\":\"session/update\",\"params\":{\"update\":5}}", "null"] { assert hear(s) is .Nothing }
+    assert hear("{\"id\":\"a\",\"method\":\"terminal/create\",\"params\":{}}") is .Unknown { .. }
+}
+
+test "a question about permission shows the command itself" {
+    let .Permission { id, tool, choices } = hear("{\"jsonrpc\":\"2.0\",\"id\":\"q-5\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"t\",\"title\":\"Tidy up\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"rm -rf build\"}},\"options\":[{\"optionId\":\"a\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"r\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}") else { assert false; return }
+    assert id == "\"q-5\""
+    assert tool.detail == .Some("$$ rm -rf build")
+    assert choices.len() == 2 && choices[0].yes && !choices[1].yes
+    assert decide(id, .Some("a")) == "{\"jsonrpc\":\"2.0\",\"id\":\"q-5\",\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"a\"}}}"
+    assert decide(id, .None).contains("cancelled")
+}
+
+test "an edit shows only the lines that changed" {
+    assert changes("a\nb\nc\n", "a\nx\ny\nc\n") == "- b\n+ x\n+ y"
+    assert changes("", "one\n") == "+ one"
+    assert changes("same", "same") == ""
+}
+
+test "what we send is one line of good JSON, whatever is in it" {
+    let nasty = "a \"b\"\n\\ \t é"
+    let scraps: Vec<Scrap> = [Scrap { path: "/a b/c.rs", from: 1, to: 2, text: nasty.clone() }]
+    let servers: Vec<Server> = [Server { name: "one", command: "npx", args: [nasty.clone()], env: [("KEY", nasty.clone())], url: "", headers: [], sse: false }, Server { name: "two", command: "", args: [], env: [], url: "https://x", headers: [("Auth", "1")], sse: false }]
+    for s in [hello(), open(nasty, servers.view_of()), prompt(3, "s", nasty, scraps.view_of(), true), prompt(3, "s", nasty, scraps.view_of(), false), cancel("s"), give("4", nasty), refuse("4", -32601, nasty)] {
+        assert !s.contains("\n")
+        let ok = true
+        let _ = std.json.Doc.parse(s) catch { _ => { ok = false; std.json.Doc.new() } }
+        assert ok
+    }
+    assert uri("/a b/c.rs") == "file:///a%20b/c.rs" && uri("C:/x") == "file:///C:/x"
+}

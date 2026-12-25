@@ -1,0 +1,22 @@
+namespace bled.home
+
+test "windows paths turn into ones with forward slashes" {
+    assert slashes("C:\\code\\main.rs") == "C:/code/main.rs"
+    assert slashes("\\\\?\\C:\\code") == "C:/code"
+    assert slashes("\\\\?\\UNC\\server\\share\\a") == "//server/share/a"
+    assert slashes("/home/a b") == "/home/a b"
+}
+
+test "a running Bled can be told from one that's gone" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let state = "${dir.path()}/a/state"
+        assert !is_locked(state, 7)
+        let .Some(fd) = claim(state, 7) else { std.test.TempDir.close_quiet(move dir); assert false; return }
+        assert is_locked(state, 7)
+        assert !is_locked(state, 8)
+        give_back(state, 7, move fd)
+        assert !is_locked(state, 7)
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
