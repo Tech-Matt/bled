@@ -238,7 +238,12 @@ test "wounds: jump to what changed" {
     for c in std.text.chars("iX\u{1b}jjx0") { let k: u32 = c; let _ = v.key(k) }
     let spots: Vec<u64> = []
     for c in std.text.chars("]w[w[w") { let k: u32 = c; let _ = v.key(k); if v.keys.len() == 0 { spots.push(v.sels[0].head) } }
-    assert spots[0] == 13 || spots[0] == 0
+    assert spots.view_of() == [0, 13, 0]
+    // It's a motion, so an operator can use it.
+    for c in std.text.chars("ld]w") { let k: u32 = c; let _ = v.key(k) }
+    let out = ""
+    v.buf.rope.to_text(0, v.buf.rope.len(), mut out)
+    assert out == "X\n h i"
     assert start("abc", "]w").message.len() > 0
 }
 

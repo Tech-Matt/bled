@@ -4,6 +4,8 @@
 cursor, the mode and the unnamed register. Between 98 and 99 in 100 come out the same. The ones that do are
 saved in `bled/vim/corpus.txt`, so `blood test` checks them without needing Neovim.
 
+What Bled has on top of Vim is in [MODES.md](MODES.md).
+
 ## What works
 
 - **Modes:** normal, insert, replace, and visual by character, line and block.
@@ -13,7 +15,6 @@ saved in `bled/vim/corpus.txt`, so `blood test` checks them without needing Neov
 - **The rest:** `x X D C s S Y r ~ J gJ p P gp gP . u Ctrl-R g- g+ gv gi gI Ctrl-A Ctrl-X`, registers,
   macros, and in insert mode Ctrl-W, Ctrl-U, Ctrl-R, Ctrl-T and Ctrl-D.
 - All of it works with several cursors.
-
 - **Search:** `/ ? n N * # g* g#`, also after an operator, like `d/foo`. Lower case finds any case, and
   one capital makes it exact. The view jumps to the match while you type, and Escape brings it back.
 - **View:** `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y H M L zz zt zb`, Page Up and Page Down.

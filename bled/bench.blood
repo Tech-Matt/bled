@@ -30,14 +30,16 @@ priv fn report(name: str, mut ns: Vec<u64>, allocs: u64) needs { std.sys.Stdio }
 ///
 /// Offscreen, nothing gets shown and there's no refresh to keep up with, so only the typing half
 /// means anything. It's for when the screen is locked, or there isn't one.
-pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+///
+/// `first` gets pressed before the typing starts, for example to have two thousand cursors.
+pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     let seen: u64 = 0
     for _i in 0..30u64 { drain(mut win, mut a, 2); if bled.frame(mut win, mut a, false) { seen += 1 } }
     if seen < 20 {
         std.sys.Stdio.eprintln("bled: the window isn't being shown. Is the screen locked, or the window hidden?")
         return
     }
-    keys(mut a, "${a.vim.buf.rope.line_count() / 2}GzzA")
+    if first.is_empty() { keys(mut a, "${a.vim.buf.rope.line_count() / 2}GzzA") } else { keys(mut a, first) }
 
     let typed: Vec<u64> = Vec.with_capacity(400)
     let built: Vec<u64> = Vec.with_capacity(400)

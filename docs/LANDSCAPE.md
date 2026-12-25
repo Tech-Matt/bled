@@ -3,6 +3,14 @@
 We look again after every milestone. Blood is only days old in public, so this changes daily.
 "No licence" means all rights reserved: read those projects, but don't copy from them.
 
+## 2026-12-25, after M3
+
+One we'd missed: [ruben-salas20/bemd](https://github.com/ruben-salas20/bemd) (MIT), a Markdown editor for
+Linux on SDL3, Pango and Cairo. It's the closest in looks and in care for speed: crimson on black, drops
+of blood while you type, and 0.18 ms per key. It isn't for code and has no Vim keys, as far as its README
+says. bloody, a modal terminal editor, now has splits, a finder and a first LSP client. We found nobody
+else with anything like Hunt, Vein, Aim or Fresh blood.
+
 ## 2026-12-25, after M2
 
 Still no other GPU-drawn, Vim-style editor on Linux, and no new editors since this afternoon. hema
