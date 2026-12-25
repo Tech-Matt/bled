@@ -386,7 +386,7 @@ priv fn App.shortcut(mut a: App, k: u32) -> bool {
         let n = m.from.len()
         if n > a.tail.len() || a.tail.view_of()[a.tail.len() - n..a.tail.len()] != m.from.view_of() { continue }
         for _i in 1..n { a.ready.push(bled.vim.DEL) }
-        for k in m.to { a.ready.push(k) }
+        for x in m.to { a.ready.push(x) }
         a.tail.clear()
         return true
     }

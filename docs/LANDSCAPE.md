@@ -3,6 +3,13 @@
 We look again after every milestone. Blood is only days old in public, so this changes daily.
 "No licence" means all rights reserved: read those projects, but don't copy from them.
 
+## 2026-12-25, after M4
+
+No new code editors. Blood is getting plenty of Mac apps and Markdown editors, but on Linux the ones for
+code are still in the terminal or drawn by GTK. bloody now looks more like us, with a styled bar, tabs and
+a themed picker. hema got go to definition. aallam/intellij-blood brings Blood to JetBrains IDEs, which is
+worth a look when we do LSP.
+
 ## 2026-12-25, after M3
 
 One we'd missed: [ruben-salas20/bemd](https://github.com/ruben-salas20/bemd) (MIT), a Markdown editor for

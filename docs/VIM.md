@@ -4,7 +4,8 @@
 cursor, the mode and the unnamed register. Between 98 and 99 in 100 come out the same. The ones that do are
 saved in `bled/vim/corpus.txt`, so `blood test` checks them without needing Neovim.
 
-What Bled has on top of Vim is in [MODES.md](MODES.md).
+What Bled has on top of Vim is in [MODES.md](MODES.md). Files, panes and settings are in
+[PROJECT.md](PROJECT.md).
 
 ## What works
 
@@ -18,7 +19,7 @@ What Bled has on top of Vim is in [MODES.md](MODES.md).
 - **Search:** `/ ? n N * # g* g#`, also after an operator, like `d/foo`. Lower case finds any case, and
   one capital makes it exact. The view jumps to the match while you type, and Escape brings it back.
 - **View:** `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y H M L zz zt zb`, Page Up and Page Down.
-- **Commands:** `:w :q :wq :x :e :s :d :y :> :< :u :red :noh :12`, `ZZ` and `ZQ`. Ranges can be numbers,
+- **Commands:** `:w :q :wq :x :wa :wqa :qa :e :sp :vs :bd :grep :config :s :d :y :> :< :u :red :noh :12`, `ZZ` and `ZQ`. Ranges can be numbers,
   `%`, `.`, `$`, `'a`, and `+3` or `-3` after any of those.
 - **Clipboard:** `"+` and `"*` are the system clipboard. Ctrl-Shift-C and Ctrl-Shift-V work too.
 - **Mouse:** a click moves the cursor, dragging selects, and the wheel scrolls.

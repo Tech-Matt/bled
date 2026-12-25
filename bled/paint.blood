@@ -41,7 +41,7 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
         if a.finder.on {
             let b = a.finder_box()
-            place(mut v, 4, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut v => () })
+            place(mut v, 4, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
             place(mut v, 5, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => finder(mut v, a, b.w) })
         }
     }
