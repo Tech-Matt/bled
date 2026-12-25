@@ -106,8 +106,9 @@ pub struct Drip {
 /// The start screen rests this long after the last key or mouse move, so a window you forgot about
 /// doesn't use any power.
 priv const REST: u64 = 30_000_000_000
-/// Every third frame of a 165 Hz screen. Blood is slow, so more than that only costs power.
-priv const FRAME: u64 = 17_500_000
+/// Every sixth frame of a 165 Hz screen, which is a bit more than films have. The logo gets computed
+/// anew for each one, so twice as many would cost twice the power, and with grains nobody sees it.
+priv const FRAME: u64 = 35_500_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
