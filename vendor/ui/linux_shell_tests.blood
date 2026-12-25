@@ -885,7 +885,9 @@ test "a producer that never stops posting can neither starve a Linux Wayland win
         let probe: str = r##"#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdatomic.h>
+#include <time.h>
 
 // Runs a producer to completion after a blocked poll wakes and before the shell dispatches.
 static void flood(void);
@@ -896,6 +898,14 @@ static int probe_poll(struct pollfd *fds, nfds_t n, int timeout) {
     return rc;
 }
 #define poll(fds, n, timeout) probe_poll(fds, n, timeout)
+// Right after a key, nap() waits with ppoll() instead, many times in a row. The one that wakes counts.
+extern int ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask);
+static int probe_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask) {
+    int rc = ppoll(fds, n, t, mask);
+    if (rc != 0 && atomic_exchange(&flood_next, false)) flood();
+    return rc;
+}
+#define ppoll(fds, n, t, mask) probe_ppoll(fds, n, t, mask)
 #include "vendor/ui/linux/shell_linux.c"
 #include <sys/socket.h>
 

@@ -112,7 +112,7 @@ typedef struct LinuxShell {
     float         min_h_pt;
     bool          fullscreen; // as last asked for; a hidden Wayland window comes back this way
     bool          animating;
-    uint64_t      frame_ns; // when the last frame was submitted, for nap()
+    uint64_t      input_ns; // when somebody last typed or scrolled, for nap()
     atomic_bool   dead;
     bool          focused;
     bool          is_panel;

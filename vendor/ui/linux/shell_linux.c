@@ -1036,16 +1036,17 @@ static void reset_fd_watches(uint64_t host) {
 // After 0.7 ms with nothing to do, the CPU goes into its deepest sleep and drops its caches. The
 // next key then takes about twice as long to become a frame. Knowing it'll be woken in half a
 // millisecond keeps it in a lighter sleep, which costs next to nothing. That stops half a second
-// after the last frame, so a window nobody touches sleeps as deeply as before.
+// after the last key, so a window nobody touches sleeps as deeply as before, even if it's showing
+// an animation.
 //
 // ppoll() because poll() can't wait for less than a whole millisecond. The header only shows it to
 // programs that ask for GNU extensions, and the tests build this file without them.
 extern int ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask);
 static int nap(LinuxShell *s, struct pollfd *fds, nfds_t n, int timeout) {
     enum { NAP_NS = 500000, WARM_NS = 500000000 };
-    if (timeout > 0 && s->frame_ns) {
+    if (timeout > 0 && s->input_ns) {
         uint64_t now = mono_ns(), end = now + (uint64_t)timeout * 1000000u;
-        while (now < end && now - s->frame_ns < WARM_NS) {
+        while (now < end && now - s->input_ns < WARM_NS) {
             struct timespec t = { .tv_nsec = (long)(end - now < NAP_NS ? end - now : NAP_NS) };
             int ready = ppoll(fds, n, &t, NULL);
             if (ready != 0) return ready;
@@ -1294,7 +1295,11 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
         push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
         s->next_tick_ns = now + tick_ns_of(s);
     }
-    return drain_events(s, host, ev_buf, ev_cap);
+    uint64_t got = drain_events(s, host, ev_buf, ev_cap);
+    for (uint64_t i = 0; i < got; i++) {
+        if (ev_buf[i].kind >= EV_SCROLL && ev_buf[i].kind <= EV_TEXT) { s->input_ns = now; break; }
+    }
+    return got;
 }
 
 // Lower `IconRun` entries into centered `TextRun`s (face 0) reusing per-shell scratch buffers.
@@ -1743,7 +1748,6 @@ static uint64_t present_scene(
     // No frame, no commit: the compositor will never answer this request.
     if (us == 0 && s->kind == UI_SURFACE_WAYLAND) wayland_drop_frame(s);
     if (us > 0) s->wl_scale_pending = false;
-    if (us > 0) s->frame_ns = mono_ns();
     if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
         shell_die(s);
     }
