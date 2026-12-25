@@ -25,4 +25,6 @@ cp "$src/THIRD-PARTY-NOTICES.md" "$root/vendor/THIRD-PARTY-NOTICES.md"
 
 # Batch paths in a manifest start at the workspace root, and ours is vendor/, not pkg/.
 find "$root/vendor" -name package.blood -exec sed -i 's|"pkg/|"vendor/|g' {} +
+# ui's own tests read the C sources by path from the workspace root, so those paths move too.
+find "$root/vendor" -name '*_tests.blood' -exec sed -i -E 's#pkg/(ui|abi|verify)/#vendor/\1/#g; s#-Ipkg/ui#-Ivendor/ui#g' {} +
 git -C "$src" log -1 --format='anomalyco/blood %H (%cs)' > "$root/vendor/UPSTREAM"

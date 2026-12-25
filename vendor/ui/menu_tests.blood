@@ -1,4 +1,4 @@
-/// Pure (`needs {}`) tests for `pkg/ui/menu.blood`.
+/// Pure (`needs {}`) tests for `vendor/ui/menu.blood`.
 namespace ui
 
 @derive(Eq, Show)

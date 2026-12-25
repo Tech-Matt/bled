@@ -11,6 +11,8 @@
 #include "third_party/xdg-shell-client-protocol.h"
 #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
 #include "third_party/cursor-shape-v1-client-protocol.h"
+#include "third_party/viewporter-client-protocol.h"
+#include "third_party/fractional-scale-v1-client-protocol.h"
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -137,6 +139,11 @@ typedef struct LinuxShell {
     uint32_t              wl_comp_ver;
     int32_t               wl_buffer_scale;
     bool                  wl_scale_pending; // a new buffer scale waits for a buffer that fits it
+    // With both, the buffer has the fractional scale of the compositor, and viewport scales it back.
+    struct wp_viewporter                  *viewporter;
+    struct wp_fractional_scale_manager_v1 *scale_mgr;
+    struct wp_viewport                    *viewport;
+    struct wp_fractional_scale_v1         *scale_obj;
     struct xdg_wm_base   *xdg_base;
     struct zxdg_decoration_manager_v1 *deco_mgr;
     struct zxdg_toplevel_decoration_v1 *deco;
@@ -149,7 +156,7 @@ typedef struct LinuxShell {
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
     bool                  ptr_inside;
-    bool                  ptr_down;
+    uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
     struct wl_output     *wl_out[MAX_OUTPUTS];
     int32_t               out_x[MAX_OUTPUTS];
     int32_t               out_y[MAX_OUTPUTS];

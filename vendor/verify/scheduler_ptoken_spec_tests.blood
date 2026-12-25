@@ -4,7 +4,7 @@
 /// Mirrors all 8 canonical small-bound scenarios (`S1`-`S8`), the 4 larger-bound scenarios
 /// (`S2`, `S5`, `S6`, `S7`) that fit exhaustive BFS, and all 7 fail-first mutants (5 required +
 /// 2 BFS-caught lost-wake regression mutants: `carrier_release_no_wake` and `eagain_no_rewake`)
-/// with zero Python or TLA+ dependencies. Pure (`needs {}`), kept under `pkg/verify/` to avoid
+/// with zero Python or TLA+ dependencies. Pure (`needs {}`), kept under `vendor/verify/` to avoid
 /// a circular dependency from `std/`.
 namespace verify.sched_ptoken_spec
 

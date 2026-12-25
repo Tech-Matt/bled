@@ -64,10 +64,24 @@ struct RunDriver {
 }
 
 priv fn run_present<Msg>(mut sh: ui.Window, mut w: ui.Scene<Msg>, kind: FrameKind) needs { ui.WindowHost } {
-    let active = w.wants_frame()
+    // A pending `Cmds.after` alone doesn't keep the display link running: `run_advance` sleeps
+    // until its deadline and ticks the scene itself, as `ui.app.Runner` does.
+    let active = w.wants_frame_now()
     if !(kind is FrameKind.Idle) || sh.has_pending_submit() || sh.needs_active_disarm(active) {
         let _ = ui.present_with_anim(mut sh, mut w, kind, active, w.wants_frame_now())
     }
+}
+
+// Linux, Windows and headless macOS cap a host wait at this anyway.
+priv const TIMER_WAIT_CAP_MS: u64 = 2_000u64
+
+/// The deadline `run_advance` must wake for when only a `Cmds.after` timer is pending, on the
+/// host clock; `.None` while the display link ticks the scene anyway.
+priv fn timer_deadline<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
+    if w.wants_frame_now() { return .None }
+    let .Some(due_ns) = w.next_deadline_ns() else { return .None }
+    // Timers queued before the first tick are rebased onto it, so tick at once to anchor them.
+    .Some(if w.now_ns == 0u64 { 0u64 } else { due_ns })
 }
 
 priv fn run_advance<Msg: std.Clone>(
@@ -104,9 +118,18 @@ priv fn run_advance<Msg: std.Clone>(
         }
         if d.poll_i >= d.poll_n {
             d.poll_i = 0u64
+            let timer = timer_deadline(w)
+            let wait = if timer is .Some(deadline_ns) { ui.Wakeup.wait_ms(.At { deadline_ns }, ui.WindowHost.now_ns(), TIMER_WAIT_CAP_MS) } else { wait_ms }
             d.poll_n = {
                 let into: [HostEvent] = std.buf.slice_mut<HostEvent>(mut d.ev, 0u64, 32u64)
-                sh.poll_window(wait_ms, mut into, mut w, text)
+                sh.poll_window(wait, mut into, mut w, text)
+            }
+            if d.poll_n == 0u64 && timer is .Some(deadline_ns) {
+                let now = ui.WindowHost.now_ns()
+                if deadline_ns <= now {
+                    d.ev.set(0u64, HostEvent { kind: EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: now })
+                    d.poll_n = 1u64
+                }
             }
         }
         while d.poll_i < d.poll_n {

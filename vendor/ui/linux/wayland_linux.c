@@ -549,9 +549,9 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
 // Nothing is under a pointer that has left: the scene sees it move outside the window. As on macOS,
 // not while the button is down, when the move would drag what it holds there.
 static void pointer_left(LinuxShell *s) {
-    bool dragging = s->ptr_down;
+    bool dragging = s->ptr_buttons != 0u;
     s->ptr_inside = false;
-    s->ptr_down = false;
+    s->ptr_buttons = 0u;
     if (!dragging) push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
 }
 static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
@@ -568,14 +568,25 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, 
     s->ptr_y = wl_fixed_to_double(y) / us;
     push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
 }
+static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
+    switch (button) {
+        case 0x110u: *out = UI_BUTTON_LEFT; return true;
+        case 0x111u: *out = UI_BUTTON_RIGHT; return true;
+        case 0x112u: *out = UI_BUTTON_MIDDLE; return true;
+        default: return false;
+    }
+}
 // A press and a release carry the point they happened at, so the host can tell a click from a drag.
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
     (void)p; (void)t;
     LinuxShell *s = d;
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
-    if (button == 0x110u) {
-        s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
-        push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    uint32_t btn = 0u;
+    if (wayland_button_code(button, &btn)) {
+        bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+        uint8_t bit = (uint8_t)(1u << btn);
+        if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
+        push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
     }
 }
 // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
@@ -661,7 +672,7 @@ static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, in
 }
 // As sharp as the sharpest output the window is on; on none, it keeps the scale it has.
 static void follow_output_scale(LinuxShell *s) {
-    if (s->wl_comp_ver < 3u) return;
+    if (s->viewport || s->wl_comp_ver < 3u) return;
     int32_t sc = 0;
     for (uint32_t i = 0; i < s->out_n; i++) if (s->out_shows[i] && s->out_scale[i] > sc) sc = s->out_scale[i];
     if (sc > 4) sc = 4;
@@ -671,6 +682,19 @@ static void follow_output_scale(LinuxShell *s) {
     resize_gpu_for_shell(s);
     ui_linux_request_repaint(s);
 }
+// The scale of a viewport surface, in 120ths.
+static void preferred_scale(void *d, struct wp_fractional_scale_v1 *obj, uint32_t scale120) {
+    (void)obj;
+    LinuxShell *s = d;
+    float sc = (float)scale120 / 120.0f;
+    if (!(sc >= 0.25f) || sc > 4.0f || sc == s->scale) return;
+    s->scale = sc;
+    if (!s->gpu) return;
+    resize_gpu_for_shell(s);
+    ui_linux_request_repaint(s);
+}
+static const struct wp_fractional_scale_v1_listener scale_l = { .preferred_scale = preferred_scale };
+
 static void out_done(void *d, struct wl_output *o) { (void)o; follow_output_scale(d); }
 static void out_scale(void *d, struct wl_output *o, int32_t factor) {
     LinuxShell *s = d;
@@ -907,6 +931,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cur_mgr) {
         s->cur_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
+    } else if (strcmp(iface, wp_viewporter_interface.name) == 0 && !s->viewporter) {
+        s->viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+    } else if (strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0 && !s->scale_mgr) {
+        s->scale_mgr = wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1);
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -1033,6 +1061,10 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     }
     destroy_toplevel(s);
     wayland_drop_frame(s);
+    if (s->scale_obj) { wp_fractional_scale_v1_destroy(s->scale_obj); s->scale_obj = NULL; }
+    if (s->viewport) { wp_viewport_destroy(s->viewport); s->viewport = NULL; }
+    if (s->scale_mgr) { wp_fractional_scale_manager_v1_destroy(s->scale_mgr); s->scale_mgr = NULL; }
+    if (s->viewporter) { wp_viewporter_destroy(s->viewporter); s->viewporter = NULL; }
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
     release_wl_keyboard(s);
     release_wl_pointer(s);
@@ -1089,6 +1121,11 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     s->wl_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->wl_surf) goto fail;
     wl_surface_add_listener(s->wl_surf, &wl_surf_l, s);
+    if (s->viewporter && s->scale_mgr) {
+        s->viewport = wp_viewporter_get_viewport(s->viewporter, s->wl_surf);
+        s->scale_obj = wp_fractional_scale_manager_v1_get_fractional_scale(s->scale_mgr, s->wl_surf);
+        if (s->scale_obj) wp_fractional_scale_v1_add_listener(s->scale_obj, &scale_l, s);
+    }
     if (s->wl_comp_ver >= 3u) {
         wl_surface_set_buffer_scale(s->wl_surf, sc);
         s->wl_buffer_scale = sc;
@@ -1326,7 +1363,7 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
         w_px = h_px;
         h_px = tmp;
     }
-    float sc = s->out_scale[idx] > 0 ? (float)s->out_scale[idx] : 1.0f;
+    float sc = s->viewport ? s->scale : (s->out_scale[idx] > 0 ? (float)s->out_scale[idx] : 1.0f);
     float w_pt = (float)w_px / sc;
     float h_pt = (float)h_px / sc;
     memset(out, 0, sizeof(*out));
