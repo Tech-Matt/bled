@@ -1,0 +1,24 @@
+# Builds and tests Bled on a real Mac, since Apple's frameworks can't be had anywhere else. It only runs
+# when somebody starts it by hand: minutes on a Mac count ten times on a private repo.
+name: mac
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Install Blood
+        run: |
+          curl -fsSL --proto '=https' -o install.sh https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+          echo "efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3  install.sh" | shasum -a 256 -c -
+          sh install.sh --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood build bled.main -o build/bled --release
+      - run: blood test $(find bled -name '*_tests.blood')
+      - run: ./build/bled --shot build/mac.png bled/tree.blood
+      - uses: actions/upload-artifact@v4
+        with: { name: bled-mac, path: build/, retention-days: 3 }

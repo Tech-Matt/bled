@@ -1,0 +1,35 @@
+#!/bin/bash
+# Builds Bled for Windows on a Linux machine, with nothing from Microsoft to download.
+#
+# Blood wants Microsoft's SDK for that, and you have to accept a licence to get it. Zig comes with the
+# free headers and libraries of MinGW-w64, and those have everything we need. So clang compiles like
+# always, with Zig's headers for the C files, and Zig does the linking.
+set -euo pipefail
+zig=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')
+here=$(cd "$(dirname "$0")" && pwd)
+
+compiles=false; is_c=false
+for a in "$@"; do case "$a" in -c|-E|-M|-MM|--version|-dumpmachine|-print-*) compiles=true ;; *.c) is_c=true ;; esac; done
+
+if $compiles; then
+    $is_c || exec clang "$@"
+    args=()
+    for a in "$@"; do case "$a" in --target=*) args+=(--target=x86_64-w64-windows-gnu) ;; -fms-runtime-lib=*) ;; *) args+=("$a") ;; esac; done
+    exec clang -isystem "$zig/libc/include/x86_64-windows-any" -isystem "$zig/libc/include/any-windows-any" \
+        -include "$here/win-compat.h" -D_WIN32_WINNT=0x0A00 -DNTDDI_VERSION=0x0A00000C -Wno-unknown-pragmas "${args[@]}"
+fi
+
+args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) args+=(-o "$2"); shift ;;
+        # The C runtime. Zig brings its own.
+        -lmsvcrt|-lucrt|-lvcruntime|-llegacy_stdio_definitions) ;;
+        -Wl,/SUBSYSTEM:WINDOWS*) args+=(-Wl,--subsystem,windows) ;;
+        -lsynchronization) args+=(-lapi-ms-win-core-synch-l1-2-0) ;;
+        --target=*|-fms-runtime-lib=*|-fuse-ld=*|-Wl,/*) ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+exec zig cc -target x86_64-windows-gnu -s "${args[@]}" "$here/win-shim.c"
