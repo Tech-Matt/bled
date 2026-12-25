@@ -328,8 +328,7 @@ pub fn main() -> u8 {
             let asks: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()
             let news: std.sync.Channel<bled.scout.News> = std.sync.Channel.unbounded()
             // Linux can look a process up, so it needs no lock.
-            let claim: Option<std.os.Fd> = .None
-            if !(std.os.target() is .Linux) { if state.clone() is .Some(f) { claim = bled.home.claim(f, pid) } }
+            let claim: Option<std.os.Fd> = if std.os.target() is .Linux || state.is_none() { .None } else { bled.home.claim(state ?? "", pid) }
             scope {
                 let keeper = fork { bled.keeper.work(jobs, done, pid) }
                 let scout = fork { bled.scout.work(asks, news) }
