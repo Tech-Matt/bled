@@ -156,6 +156,21 @@ pub fn Vim.absorb(mut v: Vim, new: bled.text.Rope, cuts: [bled.text.Cut]) {
     v.tidy()
 }
 
+/// Puts new texts in several places, as one step. They have to be in order.
+pub fn Vim.put_in(mut v: Vim, cuts: [(u64, u64, str)]) {
+    if cuts.len == 0 { return }
+    v.rest()
+    v.buf.begin(v.sels.view_of())
+    let k = cuts.len
+    while k > 0 { k -= 1; v.edit(cuts[k].0, cuts[k].1, std.bytes.of_str(cuts[k].2).view_of()) }
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), false)) }
+    v.buf.commit(v.sels.view_of())
+    v.tidy()
+}
+
+/// Where the cursor was before the last big jump.
+pub fn Vim.last_jump(v: Vim) -> u64 { v.marks[MARK_JUMP] }
+
 /// Back to normal mode with nothing half typed, for when the keys are about to go somewhere else.
 pub fn Vim.rest(mut v: Vim) {
     v.hunt.on = false

@@ -34,6 +34,7 @@ pub struct App {
     finder: bled.finder.Finder
     tree: bled.tree.Tree
     chat: bled.chat.Chat
+    sense: Sense
     /// Files the agent wrote that are still on their way to the disk, and which question each of them answers.
     chat_saves: Vec<(u64, str)>
     /// What's in `$PATH`, and the folder for agents that Bled downloads.
@@ -63,6 +64,8 @@ pub struct App {
     options: bled.options.Options = bled.options.Options {}
     /// In which cell of `place` the parts begin that can be clicked.
     chips: [u64; 3] = [0; 3]
+    /// The same for the number of problems, from and to.
+    chip_bad: [u64; 2] = [0; 2]
     conf_path: Option<str> = .None
     /// The window has to measure the font again.
     new_font: bool = false
@@ -116,7 +119,7 @@ priv const FRAME: u64 = 35_500_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
-pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 }, Talk { what: Part } }
+pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 }, Offer { n: u64 }, Talk { what: Part } }
 /// The parts of the panel with the agent.
 @derive(Copy, Eq)
 pub enum Part { Close, New, Who, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 }, File, Send, Knob { n: u64 }, Value { n: u64 } }
@@ -137,7 +140,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), chat_saves: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), sense: Sense.new(), chat_saves: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -171,7 +174,7 @@ pub fn App.set_root(mut a: App, root: str) needs { std.sys.Fs } {
 }
 
 /// What to call a file: seen from the project if it's in there, and otherwise the whole path.
-priv fn App.short(a: App, path: str) -> str {
+fn App.short(a: App, path: str) -> str {
     if !a.root.is_empty() && path.starts_with("${a.root}/") { return path[a.root.len() + 1..path.len()].clone() }
     path.clone()
 }
@@ -321,6 +324,7 @@ pub fn App.close_doc(mut a: App, i: u64, force: bool) {
     for p in 0..a.panes.len() { if a.panes[p].doc == i { a.put(p, next) } }
     let _ = a.docs.remove(i) catch { _ => { return } }
     for p in mut a.panes { if p.doc > i { p.doc -= 1 } }
+    a.recount()
 }
 
 /// The window's close button, which can't take `!` for an answer. The first time we only say what's
@@ -362,7 +366,7 @@ pub fn App.use_config(mut a: App, move c: bled.config.Config) {
 }
 
 /// The file's own indentation, or else the one from the settings.
-priv fn App.indent(mut a: App, i: u64) {
+fn App.indent(mut a: App, i: u64) {
     let (tab, spaces) = bled.config.indent_of(a.docs[i].vim.buf.rope) ?? (a.conf.tab, a.conf.spaces)
     a.docs[i].vim.spaces = spaces
     a.docs[i].vim.shift = tab
@@ -463,7 +467,10 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     if a.finder.on { a.finder_key(k); return }
     if a.tree.has_keys { a.tree_key(k); return }
     if a.chat.has_keys { a.chat_key(k); return }
+    if a.sense.card.on { a.sense.card.on = false; if k == 'K' || k == bled.vim.ESC { return } }
+    if a.sense.pop.on { if a.pop_key(k) { return } }
     let (p, d) = (a.at, a.doc())
+    let (was, jump, stop) = (a.docs[d].vim.buf.revision, a.docs[d].vim.last_jump(), a.here())
     let top = a.panes[p].top_line()
     a.docs[d].vim.now = a.now
     a.docs[d].vim.top = top
@@ -474,8 +481,11 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
         a.panes[p].scroll(a.docs[d], a.docs[d].vim.top.to_f64() * a.line_h.to_f64())
     }
     a.settle(d)
+    // `G`, a search and the like count as jumps as well, so Ctrl-O takes you back from those too.
+    if a.docs[d].vim.buf.revision == was && a.docs[d].vim.last_jump() != jump { a.remember(move stop) }
     a.answer()
     a.after()
+    a.suggest(k, was)
 }
 
 // The finder and the tree.
@@ -538,10 +548,18 @@ priv fn App.take_pick(mut a: App, how: bled.finder.How) needs { std.sys.Fs } {
         .Tabs => { tab = a.finder.best[i] }
         .Files => { path = "${a.root}/${a.finder.names[a.finder.best[i]]}" }
         .Grep => { let h = a.finder.hits[i]; path = "${a.root}/${h.path}"; line = h.line; col = h.col }
+        .Places | .Problems => {
+            let h = a.finder.hits[i].clone()
+            a.finder.close()
+            let from = a.here()
+            if a.make_room(how) && a.land(h.path, h.line, h.col) { a.remember(move from) }
+            return
+        }
     }
     let text = a.finder.text.clone()
     a.finder.close()
     if !a.make_room(how) { return }
+    a.mark_place()
     if kind == .Tabs { a.put(a.at, tab); return }
     if !a.open_short(path) { return }
     if kind == .Grep {
@@ -557,12 +575,12 @@ priv fn App.take_pick(mut a: App, how: bled.finder.How) needs { std.sys.Fs } {
     }
 }
 
-priv fn App.make_room(mut a: App, how: bled.finder.How) -> bool {
+fn App.make_room(mut a: App, how: bled.finder.How) -> bool {
     match how { .Here => true, .Right => a.split(false), .Below => a.split(true) }
 }
 
 /// Opens a file under the shortest name that says which one it is.
-priv fn App.open_short(mut a: App, path: str) -> bool needs { std.sys.Fs } {
+fn App.open_short(mut a: App, path: str) -> bool needs { std.sys.Fs } {
     if !a.open(path) { return false }
     let d = a.doc()
     a.docs[d].file = a.short(path)
@@ -598,7 +616,7 @@ priv fn App.toggle_tree(mut a: App) needs { std.sys.Fs } {
 pub fn App.tree_w(a: App) -> f32 { if a.tree.on { std.num.min((bled.tree.COLS.to_f32() + 1.0) * a.cell_w, a.w / 2.0) } else { 0.0 } }
 
 /// Brings the view up to date with the document it shows.
-priv fn App.after(mut a: App) {
+fn App.after(mut a: App) {
     let (p, d) = (a.at, a.doc())
     a.aim()
     if !a.panes[p].look_ahead(mut a.docs[d]) { a.panes[p].reveal(a.docs[d]) }
@@ -630,6 +648,11 @@ pub fn App.pane_at(a: App, x: f32, y: f32) -> Option<u64> {
 pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
     a.note.clear()
     let spot = a.spot(x, y)
+    a.sense.card.on = false
+    if a.sense.pop.on {
+        if spot is .Offer { n } { a.sense.pop.at = n; a.accept(); return false }
+        a.close_pop()
+    }
     if spot is .Card { n } { a.card(n); return false }
     if a.closing is .Some(_) { if spot is .Answer { n } { a.answer_closing(n) }; return false }
     if a.menu is .Some(g) {
@@ -647,6 +670,7 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         match spot {
             .Menu { n } => { a.open_menu(n); return false }
             .Tool { n } => { a.act(TOOLS[n]); return false }
+            .Chip { n: 3 } => { a.act(.Problems); return false }
             .Chip { n } => { if n == 0 { a.act(.Options) } else if n == 1 { a.act(.Palette) } else { a.play(":") }; return false }
             .Hint { n } => { a.act(HINTS[n]); return false }
             .Cross { n } => { a.close_tab(n); return false }
@@ -737,6 +761,7 @@ priv fn App.answer(mut a: App) needs { std.sys.Fs } {
         }
         .Split { down, path } => { if a.split(down) && !path.is_empty() { let _ = a.open(path) } }
         .Grep { text } => a.open_finder(.Grep, text)
+        .Rename { to } => { a.note = "Renaming…"; a.question(.Rename { to }) }
         .Do { act } => a.act(act)
     }
 }
@@ -782,6 +807,10 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .NewFile => { let i = a.add_doc(); a.put(a.at, i) }
         .Save => a.save()
         .SplitRight => { let _ = a.split(false) }, .SplitDown => { let _ = a.split(true) }
+        .Explain => a.question(.Hover), .Define => a.question(.Define), .Uses => a.question(.Uses), .Rename => a.start_rename()
+        .Problems => a.show_issues(), .NextIssue => a.next_issue(false), .PrevIssue => a.next_issue(true)
+        .Unsure => { if a.sense.unsure.is_empty() { a.note = "The last rename got everything" } else { a.show_places(.Places, a.sense.unsure.clone()) } }
+        .Back => a.go_back(true), .Ahead => a.go_back(false), .Trust => a.trust(), .Restart => a.restart_help()
         .Grep => a.open_finder(.Grep, ""), .Palette => a.open_finder(.Commands, "")
         .Options => { a.options.on = true }
         .Tour => a.start_tour()
@@ -861,6 +890,7 @@ pub fn App.done(mut a: App, move back: bled.keeper.Answer) needs { std.sys.Fs } 
     for i in 0..a.docs.len() {
         if a.docs[i].id != id { continue }
         let why: Option<str> = if back.done is .Failed { why, .. } { .Some(why.clone()) } else { .None }
+        if why.is_none() { a.tell_saved(i) }
         a.docs[i].done(move back.done)
         a.told_agent(id, why)
         a.take_note(i)
@@ -911,7 +941,7 @@ pub fn App.hear(mut a: App, move news: bled.scout.News) -> bool needs { std.sys.
             let same = files.len() == a.files.len()
             if same { for i in 0..files.len() { if files[i] != a.files[i] { same = false; break } } }
             a.files = move files
-            if !a.finder.on || a.finder.kind == .Tabs || a.finder.kind == .Commands { return false }
+            if !a.finder.on || (a.finder.kind != .Files && a.finder.kind != .Grep) { return false }
             if turn == a.finder.turn { a.finder.busy = false }
             // Without a new file there's nothing to sort again, and the choice stays where it is.
             if same { return true }
@@ -960,6 +990,7 @@ pub fn App.tick(mut a: App, now: u64) -> bool {
     if a.dry_due is .Some(t) { if now >= t { a.dry_due = .None; changed = true } }
     if a.drip.due is .Some(t) { if now >= t { a.drip.due = .None; changed = true } }
     if a.gore.due is .Some(t) { if now >= t { a.gore.due = .None; changed = true } }
+    if a.give_up() { changed = true }
     changed
 }
 
@@ -1041,7 +1072,7 @@ pub struct Area { x: f32, y: f32, w: f32, h: f32 }
 pub fn App.box_head(a: App) -> f32 { a.line_h + 18.0 }
 
 pub fn App.finder_box(a: App) -> Area {
-    let w = std.num.min(a.w - 40.0, if a.finder.kind == .Grep { 980.0 } else { 720.0 })
+    let w = std.num.min(a.w - 40.0, if a.finder.has_hits() { 980.0 } else { 720.0 })
     let y = std.num.min(60.0, a.h / 10.0) + a.menu_h()
     let room = std.num.min(((a.h - BAR_H - y - 60.0 - a.box_head()) / a.line_h).to_u64(), 20)
     Area { x: (a.w - w) / 2.0, y, w, h: a.box_head() + room.to_f32() * a.line_h + 8.0 }
@@ -1072,6 +1103,7 @@ priv fn App.bleed(mut a: App) {
 pub fn App.prepare(mut a: App) {
     a.follow_tour()
     a.arrange()
+    a.prepare_help()
     a.bleed()
     a.dry_due = .None
     if a.tree.on { a.tree.prepare((std.num.max(a.h - a.top_h() - BAR_H, 0.0) / a.line_h).to_u64()) }
@@ -1101,13 +1133,14 @@ priv fn App.words(mut a: App) {
         let n = a.finder.count()
         if a.finder.kind == .Grep && n >= bled.scout.MOST_HITS { a.status.push("the first ") }
         std.text.push_u64(mut a.status, n)
-        a.status.push(if a.finder.kind == .Grep { if n == 1 { " line" } else { " lines" } } else if n == 1 { (if a.finder.kind == .Commands { " command" } else { " file" }) } else if a.finder.kind == .Commands { " commands" } else { " files" })
+        a.status.push(if a.finder.has_hits() { match a.finder.kind { .Places => if n == 1 { " place" } else { " places" }, .Problems => if n == 1 { " problem" } else { " problems" }, _ => if n == 1 { " line" } else { " lines" } } } else if n == 1 { (if a.finder.kind == .Commands { " command" } else { " file" }) } else if a.finder.kind == .Commands { " commands" } else { " files" })
         if a.finder.busy { a.status.push(", still looking") }
         a.status.push(if a.finder.kind == .Commands { "   Enter does it  Escape closes" } else { "   Enter opens  Ctrl-V beside  Ctrl-S below  Escape closes" })
     }
     let hunting = a.docs[d].vim.hunt.on
     if a.finder.on { () }
     else if a.tip() is .Some(s) { a.status.push(s) }
+    else if a.pop_words() is .Some(s) { a.status.push(s) }
     else if a.docs[d].vim.prompt() is .Some(q) {
         a.status.push_scalar(q.sign)
         a.status.push(q.text)
@@ -1121,7 +1154,7 @@ priv fn App.words(mut a: App) {
         if a.docs[d].vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
         a.status.push("   n takes  x skips  a takes all  u goes back")
     }
-    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein  p commands  x close  , options  ? tour") }
+    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein  r rename  d problems  p commands  x close  , options  ? tour") }
     else if a.docs[d].path.is_empty() { a.status.push(if a.docs[d].vim.buf.is_dirty() { "no name yet" } else { "" }) }
     else { a.status.push(a.docs[d].file) }
 
@@ -1134,6 +1167,15 @@ priv fn App.words(mut a: App) {
     }
     let head = a.panes[p].focus(a.docs[d])
     let col = a.panes[p].col(a.docs[d], head)
+    for s in a.sense.seats { if s.up && !s.words.is_empty() { a.place.push(s.program); a.place.push(": "); a.place.push(shortened(s.words, 28)); a.place.push("   ") } }
+    a.chip_bad = [0; 2]
+    if a.sense.bad + a.sense.odd > 0 {
+        let from = bled.vim.cells(a.place)
+        if a.sense.bad > 0 { a.place.push(many(a.sense.bad, "error")); a.place.push(" ") }
+        if a.sense.odd > 0 { a.place.push(many(a.sense.odd, "warning")); a.place.push(" ") }
+        a.chip_bad = [from, bled.vim.cells(a.place)]
+        a.place.push("  ")
+    }
     // These three can be clicked, so where they start has to be remembered.
     a.chips[0] = bled.vim.cells(a.place)
     if a.docs[d].vim.spaces { std.text.push_u64(mut a.place, a.docs[d].vim.shift); a.place.push(" spaces   ") } else { a.place.push("tabs   ") }

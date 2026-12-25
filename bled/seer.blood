@@ -49,7 +49,9 @@ pub enum Want {
 pub enum Order {
     /// Starts a server, instead of the one that's running if there is one.
     Begin { kit: Kit, root: str }
-    Open { id: u64, path: str, revision: u64, text: std.bytes.Bytes }
+    /// `last` says that the file ends with a line break, which the editor keeps apart from the text. Without it
+    /// some servers would complain that it's missing.
+    Open { id: u64, path: str, revision: u64, text: std.bytes.Bytes, last: bool }
     /// The new text of all the changes is in `text`, one after the other.
     Edit { id: u64, revision: u64, edits: Vec<bled.text.Edit>, text: std.bytes.Bytes }
     Saved { id: u64 }
@@ -92,6 +94,7 @@ pub struct Page {
     path: str
     rope: bled.text.Rope
     revision: u64
+    last: bool = false
     /// Changes the server doesn't know about yet, written the way it wants them.
     pieces: str = ""
     count: u64 = 0
@@ -118,7 +121,7 @@ pub fn Page.follow(mut p: Page, revision: u64, edits: [bled.text.Edit], text: [u
     p.revision = revision
 }
 
-pub fn Page.text(p: Page) -> str { let s = ""; p.rope.to_text(0, p.rope.len(), mut s); s }
+pub fn Page.text(p: Page) -> str { let s = ""; p.rope.to_text(0, p.rope.len(), mut s); if p.last { s.push("\n") }; s }
 
 priv const MANY: u64 = 500
 /// How long you have to stop typing before the server hears about it. One that wants the whole text every
@@ -212,9 +215,10 @@ priv fn Talk.page(t: Talk, id: u64) -> Option<u64> { for i in 0..t.pages.len() {
 priv fn Talk.take(mut t: Talk, move o: Order, lang: str, now: u64, sights: std.sync.Channel<Sight>) -> Vec<str> {
     let out: Vec<str> = []
     match move o {
-        .Open { id, path, revision, text } => {
+        .Open { id, path, revision, text, last } => {
             if t.page(id) is .Some(i) { let old = t.pages.remove(i) catch { _ => { return out } }; if t.ready { out.push(bled.lsp.shut(old.path)) } }
             let p = Page.new(id, path, revision, text.view_of())
+            p.last = last
             if t.ready { out.push(bled.lsp.open(path, proper(path, lang), revision, p.text())) }
             t.pages.push(move p)
         }
@@ -352,8 +356,8 @@ priv fn Talk.told(t: Talk, q: Open, body: str) -> Sight needs { std.sys.Fs } {
         }
         .Offers => {
             let r = t.pages[i].rope
-            // Typing went on while it was thinking, so its places are off. The next answer is on its way.
-            if t.pages[i].revision != q.revision { return .Sorry { turn: q.turn, why: "" } }
+            // You may have typed on while it was thinking. That happens behind these places, so they're
+            // still right, and whether the word is still the same one is for the editor to see.
             let (all, more) = bled.lsp.offers(body)
             let from = word_start(r, q.at)
             let list: Vec<Offer> = Vec.with_capacity(all.len())

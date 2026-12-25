@@ -47,6 +47,7 @@ pub fn all() -> Vec<Command> {
     either(mut out, g, "Paste", "Ctrl-Shift-V", "\"+p", "\"+p")
     keys(mut out, g, "Find in this file", "/", "/"); line(mut out)
     keys(mut out, g, "Replace in this file", ":%s/", ":%s/")
+    act(mut out, g, "Rename everywhere", "Space r", .Rename); line(mut out)
     either(mut out, g, "Indent", ">>", ">", ">>"); line(mut out)
     either(mut out, g, "Outdent", "<<", "<", "<<")
     g = .Select
@@ -72,7 +73,15 @@ pub fn all() -> Vec<Command> {
     g = .Go
     act(mut out, g, "Find text in all files", "Space /", .Grep)
     act(mut out, g, "Open files", "Space b", .Tabs)
-    act(mut out, g, "Next file", "gt", .NextTab)
+    act(mut out, g, "Where this comes from", "gd", .Define); line(mut out)
+    act(mut out, g, "Everywhere it's used", "gr", .Uses)
+    act(mut out, g, "What this is", "K", .Explain)
+    act(mut out, g, "Back to where I was", "Ctrl-O", .Back)
+    act(mut out, g, "Forward again", "Ctrl-I", .Ahead)
+    act(mut out, g, "All problems", "Space d", .Problems); line(mut out)
+    act(mut out, g, "Next problem", "]d", .NextIssue)
+    act(mut out, g, "Previous problem", "[d", .PrevIssue)
+    act(mut out, g, "Next file", "gt", .NextTab); line(mut out)
     act(mut out, g, "Previous file", "gT", .PrevTab)
     keys(mut out, g, "To a line", ":12", ":"); line(mut out)
     keys(mut out, g, "Top of the file", "gg", "gg")
@@ -92,6 +101,8 @@ pub fn all() -> Vec<Command> {
     act(mut out, g, "All commands", "Ctrl-Shift-P", .Palette)
     act(mut out, g, "Options", "Space ,", .Options); line(mut out)
     act(mut out, g, "Settings file", ":config", .Config)
+    act(mut out, g, "Trust this project", ":trust", .Trust); line(mut out)
+    act(mut out, g, "Start code help again", ":restart", .Restart)
     out
 }
 

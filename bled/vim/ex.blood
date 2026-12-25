@@ -11,6 +11,8 @@ pub enum Ask {
     Split { down: bool, path: str }
     /// Look for something in all files. Empty to only open the search.
     Grep { text: str }
+    /// A new name for what the cursor is on, everywhere.
+    Rename { to: str }
     Do { act: Act }
 }
 
@@ -23,6 +25,7 @@ pub enum Act {
     SaveAll, SaveQuitAll, QuitAll { force: bool }
     NewFile, Save, SplitRight, SplitDown, Grep, Palette, Options, Tour
     Bigger, Smaller, NormalSize, Toolbar, Blood, Agent
+    Explain, Define, Uses, Rename, Problems, NextIssue, PrevIssue, Unsure, Back, Ahead, Trust, Restart
 }
 
 priv struct Lines { from: u64, to: u64, given: bool }
@@ -114,6 +117,8 @@ fn Vim.command(mut v: Vim, text: str) -> bool {
         "clo" | "close" => v.act(.ClosePane), "on" | "only" => v.act(.OnlyPane)
         "ls" | "buffers" | "files" => v.act(.Tabs), "config" => v.act(.Config)
         "options" | "set" => v.act(.Options), "tour" | "help" | "h" => v.act(.Tour), "commands" => v.act(.Palette), "blood" => v.act(.Blood), "agent" => v.act(.Agent)
+        "rename" => { if rest.is_empty() { return v.sorry("What's the new name? Use it like :rename name") }; v.ask = .Rename { to: move rest }; true }
+        "problems" | "copen" => v.act(.Problems), "trust" => v.act(.Trust), "restart" => v.act(.Restart)
         "sp" | "split" | "new" => { v.ask = .Split { down: true, path: move rest }; true }
         "vs" | "vsplit" | "vsp" => { v.ask = .Split { down: false, path: move rest }; true }
         "gr" | "grep" => { v.ask = .Grep { text: move rest }; true }

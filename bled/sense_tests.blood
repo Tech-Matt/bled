@@ -1,0 +1,258 @@
+namespace bled.app
+
+/// The editor with the clerk right next to it, and nobody else.
+priv struct Room { a: App, c: bled.clerk.Clerk, p: str }
+
+priv const DOG: str = "namespace app.dog
+
+/// A dog.
+pub struct Dog { age: u64, name: str }
+
+pub fn Dog.bark(d: Dog, times: u64) -> u64 { d.age * times }
+"
+priv const YARD: str = "namespace app.yard
+
+pub fn walk(d: app.dog.Dog) -> u64 {
+    let loud = d.bark(2)
+    loud + d.bark(3)
+}
+"
+
+priv fn sit(p: str) -> Room needs { std.sys.Fs } {
+    put("$p/dog.blood", DOG)
+    put("$p/yard.blood", YARD)
+    let a = App.new(.Some("$p/state"), 1)
+    a.w = 900.0
+    a.h = 626.0
+    a.set_root(p)
+    a.arrange()
+    Room { a: move a, c: bled.clerk.Clerk.new(), p: p.clone() }
+}
+
+/// Passes everything on, back and forth, until nobody has anything to say.
+priv fn talk(mut r: Room) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    let line: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
+    r.a.tell()
+    for _i in 0..5u64 {
+        for o in move std.mem.take(mut r.a.sense.orders) {
+            if o.0 != CLERK { continue }
+            if r.c.take(move o.1, line, []) is .Some(s) { let _ = r.a.hear_sight(move s) }
+        }
+    }
+    std.sync.Channel.release(move line)
+}
+
+priv fn keys(mut r: Room, s: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    for c in std.text.chars(s) {
+        let k: u32 = c
+        r.a.typed(k)
+        while r.a.next_key() is .Some(x) { r.a.key(x); r.a.prepare(); talk(mut r) }
+    }
+}
+
+priv fn text(r: Room) -> str { let out = ""; let b = r.a.docs[r.a.doc()].vim.buf.rope; b.to_text(0, b.len(), mut out); out.push("\n"); out }
+priv fn at(r: Room) -> str { let s = r.a.here(); "${bled.brand.leaf(s.path)}:${s.line + 1}:${s.col + 1}" }
+
+priv fn issue(from: u64, to: u64, grave: bled.lsp.Grave, text: str) -> bled.seer.Issue { bled.seer.Issue { from, to, line: 0, col: 0, grave, text: text.clone() } }
+
+test "going to where something comes from, and back" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        assert r.a.open("${r.p}/yard.blood")
+        keys(mut r, "4Gfbgd")
+        assert at(r) == "dog.blood:6:12"
+        keys(mut r, "\u{f}")
+        assert at(r) == "yard.blood:4:18"
+        keys(mut r, "\t")
+        assert at(r) == "dog.blood:6:12"
+        // Everywhere it's used: here, and twice over there. The second of those is one Enter away.
+        keys(mut r, "gr")
+        assert r.a.finder.on && r.a.finder.count() == 3
+        keys(mut r, "yard loud +\r")
+        assert at(r) == "yard.blood:5:14"
+        keys(mut r, "K")
+        assert r.a.sense.card.on && r.a.sense.card.lines[0].0.starts_with("pub fn Dog.bark(d: Dog, times: u64) -> u64")
+        // `G` is a jump too, and the key that closes the box still does its job.
+        keys(mut r, "gg")
+        assert !r.a.sense.card.on && at(r) == "yard.blood:1:14"
+        keys(mut r, "\u{f}")
+        assert at(r) == "yard.blood:5:14"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "a new name goes into every file, also closed ones, and can be taken back" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        assert r.a.open("${r.p}/dog.blood")
+        keys(mut r, "6Gfkb r")
+        assert r.a.docs[0].vim.prompt() is .Some(_)
+        keys(mut r, "\u{17}howl\r")
+        assert r.a.note == "Renamed 3 places in 2 files. :wa saves"
+        assert text(r) == DOG.replace("bark", "howl") && at(r) == "dog.blood:6:12"
+        assert r.a.docs.len() == 2
+        keys(mut r, "gt")
+        assert text(r) == YARD.replace("bark", "howl")
+        keys(mut r, "u")
+        assert text(r) == YARD
+        // Nothing is on the disk yet.
+        assert (std.sys.Fs.read_text("${r.p}/dog.blood") catch { _ => "" }) == DOG
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "if a file isn't what it was, nothing at all gets renamed" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        assert r.a.open("${r.p}/dog.blood")
+        let p = r.p.clone()
+        r.a.change_all([bled.seer.Rewrite { path: "$p/dog.blood", swaps: [bled.seer.Swap { from: 0, to: 9, old: "namespace", text: "x" }] }, bled.seer.Rewrite { path: "$p/yard.blood", swaps: [bled.seer.Swap { from: 0, to: 9, old: "something", text: "x" }] }], [])
+        assert text(r) == DOG && r.a.docs.len() == 1 && r.a.note.contains("yard.blood has changed")
+        // Places that lie over each other can't both be right.
+        r.a.change_all([bled.seer.Rewrite { path: "${r.p}/dog.blood", swaps: [bled.seer.Swap { from: 0, to: 5, old: "names", text: "x" }, bled.seer.Swap { from: 3, to: 6, old: "esp", text: "y" }] }], [])
+        assert text(r) == DOG
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "suggestions come while you type and only change what you ask them to" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        assert r.a.open("${r.p}/yard.blood")
+        keys(mut r, "5GA + d.")
+        assert r.a.sense.pop.on && r.a.sense.pop.best.len() >= 3
+        keys(mut r, "ba")
+        assert r.a.sense.pop.on && r.a.sense.pop.list[r.a.sense.pop.best[0]].name == "bark"
+        assert r.a.pop_box() is .Some(_)
+        keys(mut r, "\t(1)")
+        assert !r.a.sense.pop.on && text(r).contains("loud + d.bark(3) + d.bark(1)\n")
+        // Enter is a new line as long as you haven't chosen anything.
+        keys(mut r, " + d.a\r")
+        assert text(r).contains("d.bark(1) + d.a\n")
+        keys(mut r, "d.\u{e}\u{10}\r")
+        assert !text(r).contains("d.\n")
+        // Escape leaves, and `.` does all of it again, the suggestion included.
+        let b = r.a.docs[0].vim.buf.now
+        keys(mut r, "\u{1b}od.ba\t\u{1b}.")
+        assert text(r).contains("    d.bark\n    d.bark\n")
+        assert !r.a.sense.pop.on && r.a.docs[0].vim.buf.now != b
+        // Backspace over the whole word closes it, and there's nothing to offer after a digit.
+        keys(mut r, "olou\u{7f}\u{7f}\u{7f}")
+        assert !r.a.sense.pop.on
+        keys(mut r, "12")
+        assert !r.a.sense.pop.on
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "without suggestions while typing you can still ask" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        r.a.conf.suggest = false
+        put("${r.p}/a.txt.lua", "local heart = 1\nlocal hearth = 2\n")
+        assert r.a.open("${r.p}/a.txt.lua")
+        keys(mut r, "Ghe")
+        keys(mut r, "Ohea")
+        assert !r.a.sense.pop.on
+        r.a.key(bled.vim.K_ASK)
+        talk(mut r)
+        assert r.a.sense.pop.on && r.a.sense.pop.best.len() == 2
+        // Down to the second one.
+        r.a.key(bled.vim.K_DOWN)
+        r.a.key(bled.vim.ENTER)
+        assert text(r).starts_with("local heart = 1\nhearth\nlocal") || text(r).starts_with("local heart = 1\nheart\nlocal")
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "mistakes move with the text, and old news about them doesn't count" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        let f = "${r.p}/a.c"
+        put(f, "one\ntwo\nthree\n")
+        assert r.a.open(f)
+        talk(mut r)
+        let now = r.a.docs[0].vim.buf.revision
+        assert r.a.hear_sight(.Issues { path: f.clone(), revision: .Some(now), list: [issue(8, 13, .Warning, "odd"), issue(4, 7, .Error, "wrong\nvery")] })
+        assert r.a.sense.bad == 1 && r.a.sense.odd == 1
+        r.a.prepare()
+        assert r.a.panes[0].rows[1].issue == 1 && r.a.panes[0].rows[0].issue == 0 && r.a.panes[0].rows[2].issue == 2
+        keys(mut r, "Oxy\u{1b}")
+        assert r.a.docs[0].issues[0].from == 7 && r.a.docs[0].issues[0].to == 10
+        assert !r.a.hear_sight(.Issues { path: f.clone(), revision: .Some(now), list: [] })
+        assert r.a.docs[0].issues.len() == 2
+        keys(mut r, "gg]d")
+        assert at(r) == "a.c:3:1" && r.a.note == "wrong, very"
+        keys(mut r, "]d]d")
+        assert at(r) == "a.c:3:1"
+        keys(mut r, "[d")
+        assert at(r) == "a.c:4:1"
+        // Problems elsewhere are on the list as well, and mistakes come first.
+        assert r.a.hear_sight(.Issues { path: "${r.p}/b.c", revision: .None, list: [bled.seer.Issue { from: 0, to: 0, line: 3, col: 2, grave: .Error, text: "bad" }] })
+        keys(mut r, " d")
+        assert r.a.finder.count() == 3 && r.a.finder.rows[1].left == "b.c:4" && r.a.finder.rows[2].right == "warning: odd"
+        keys(mut r, "\u{1b}:%d\r")
+        assert r.a.docs[0].issues[0].to == 0
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "an answer that comes too late doesn't open anything" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        assert r.a.open("${r.p}/yard.blood")
+        talk(mut r)
+        r.a.key('K')
+        let turn = r.a.sense.turn
+        r.a.key('j')
+        assert !r.a.hear_sight(.About { turn, text: "old" }) && !r.a.sense.card.on
+        // And one that never comes is given up on.
+        r.a.key('K')
+        assert r.a.sense.pace(r.a.now) == 4
+        assert r.a.tick(r.a.now + TOO_LONG) && r.a.sense.quest is .None && r.a.note.contains("doesn't answer")
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "a server that runs the project's code waits until you trust it" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let r = sit(bled.home.real(dir.path()) catch { _ => "" })
+        let p = r.p.clone()
+        std.sys.Fs.make_dir_all("$p/src") catch { _ => () }
+        std.sys.Fs.make_dir_all("$p/bin") catch { _ => () }
+        put("$p/Cargo.toml", "")
+        put("$p/src/main.rs", "fn main() {}\n")
+        put("$p/bin/rust-analyzer${if std.os.target() is .Windows { ".exe" } else { "" }}", "")
+        r.a.paths = "$p/bin"
+        r.a.recall_trust("$p/state/trusted")
+        assert r.a.open("$p/src/main.rs")
+        r.a.tell()
+        for o in r.a.sense.orders { assert o.0 == CLERK }
+        assert r.a.note.contains(":trust")
+        talk(mut r)
+        r.a.play(":trust\r")
+        while r.a.next_key() is .Some(k) { r.a.key(k) }
+        r.a.tell()
+        let started = false
+        for o in r.a.sense.orders { if o.0 == 0 { if o.1 is .Begin { root, .. } { started = root == p } } }
+        assert started
+        // It's remembered, and for nothing else.
+        let b = App.new(.None, 1)
+        b.recall_trust("$p/state/trusted")
+        assert b.trusts(p) && b.trusts("$p/sub") && !b.trusts("${p}2") && !b.trusts("/")
+        // Turning code help off sends everybody home.
+        r.a.conf.help = false
+        r.a.sense.orders.clear()
+        r.a.tell()
+        assert r.a.sense.known.is_empty() && !r.a.sense.seats[0].up && r.a.sense.pace(0) == 1000
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

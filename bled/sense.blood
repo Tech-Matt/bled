@@ -1,0 +1,878 @@
+/// Code help inside the editor: what goes to the language servers, and what happens with their answers.
+///
+/// Everything here is about texts that keep changing. A question goes out and you type on, so each answer
+/// gets checked against what's there by the time it comes back.
+namespace bled.app
+
+/// That many servers can run at the same time, one for each language. After them comes the clerk.
+pub const SEATS: u64 = 3
+pub const CLERK: u64 = 3
+/// Bigger files don't get any help. They're data, and every server would choke on them.
+priv const MOST_TEXT: u64 = 4_000_000
+/// After this long nobody's going to answer any more.
+const TOO_LONG: u64 = 15_000_000_000
+
+pub struct Seat {
+    lang: str = ""
+    program: str = ""
+    up: bool = false
+    /// Nothing until it said hello.
+    skills: Option<bled.lsp.Skills> = .None
+    /// What it's busy with.
+    words: str = ""
+}
+
+/// A file the servers know about.
+pub struct Known { id: u64, path: str, lang: str, seat: Option<u64> }
+
+pub struct Found { path: str, list: Vec<bled.seer.Issue> }
+
+/// A place you've been.
+pub struct Stop { path: str, line: u64, col: u64 }
+
+/// A question on its way. `again` means the first one we asked didn't know.
+pub struct Quest { turn: u64, what: bled.seer.Want, id: u64, revision: u64, at: u64, since: u64, again: bool }
+
+/// The list of things you could be typing.
+pub struct Pop {
+    on: bool = false
+    /// The answer we're waiting for, or 0.
+    turn: u64 = 0
+    id: u64 = 0
+    /// Where the word begins, and where the cursor was when we asked.
+    from: u64 = 0
+    asked_at: u64 = 0
+    /// You asked for it, so it may also open without any letters.
+    asked: bool = false
+    list: Vec<bled.seer.Offer>
+    names: Vec<str>
+    /// The ones that fit, the best first.
+    best: Vec<u64>
+    at: u64 = 0
+    first: u64 = 0
+    /// You went through the list, so Enter means this one.
+    moved: bool = false
+    /// The server has more than it sent, so it wants to be asked again with every letter.
+    more: bool = false
+    m: fuzzy.Matcher
+}
+
+/// The box that says what something is.
+pub struct Card { on: bool = false, at: u64 = 0, lines: Vec<(str, u8)> }
+
+pub struct Sense {
+    seats: Vec<Seat>
+    known: Vec<Known>
+    /// What has to go out, and to whom.
+    orders: Vec<(u64, bled.seer.Order)>
+    turn: u64 = 0
+    quest: Option<Quest> = .None
+    /// Mistakes in files that aren't open. The open ones have theirs with them.
+    others: Vec<Found>
+    bad: u64 = 0
+    odd: u64 = 0
+    pop: Pop
+    card: Card
+    back: Vec<Stop>
+    ahead: Vec<Stop>
+    /// Places a rename left alone because nobody could say what they mean.
+    unsure: Vec<bled.scout.Hit>
+    /// Answers can come at any moment until then.
+    until: u64 = 0
+    /// Folders whose code may run, and the file that remembers them.
+    trusted: Vec<str>
+    trust_file: str = ""
+    /// The folder and the program that wait for your word.
+    waiting: str = ""
+    /// Things that have been said once already.
+    said: Vec<str>
+}
+
+pub fn Sense.new() -> Sense {
+    Sense { seats: [Seat {}, Seat {}, Seat {}], known: [], orders: [], others: [], pop: Pop { list: [], names: [], best: [], m: fuzzy.Matcher.new(.Smart) }, card: Card { lines: [] }, back: [], ahead: [], unsure: [], trusted: [], said: [] }
+}
+
+/// How long the window may sleep before somebody looks for answers, in milliseconds.
+pub fn Sense.pace(s: Sense, now: u64) -> u64 {
+    if s.known.is_empty() { return 1000 }
+    if s.quest is .Some(_) || s.pop.turn != 0 { return 4 }
+    if now < s.until { return 30 }
+    for x in s.seats { if x.up && (x.skills is .None || !x.words.is_empty()) { return 100 } }
+    1000
+}
+
+priv fn Sense.send(mut s: Sense, to: u64, move o: bled.seer.Order) { s.orders.push((to, move o)) }
+
+// Which files they know.
+
+/// Tells everybody what has changed since the last time. This runs after the frame, so none of it can
+/// hold up a key.
+pub fn App.tell(mut a: App) needs { std.sys.Fs } {
+    if !a.conf.help { if !a.sense.known.is_empty() { a.shut_help() }; return }
+    for i in 0..a.docs.len() {
+        if a.docs[i].path.is_empty() || a.docs[i].passed == a.docs[i].path { continue }
+        let k = a.known(a.docs[i].id)
+        if k is .Some(n) {
+            if a.sense.known[n].path == a.docs[i].path && a.docs[i].news.on {
+                if a.docs[i].news.edits.is_empty() { continue }
+                if a.docs[i].news.edits.len() < 5000 { a.pass_on(i, n); continue }
+            } else { a.forget_file(n) }
+        }
+        a.introduce(i)
+    }
+    let n: u64 = 0
+    while n < a.sense.known.len() {
+        let open = false
+        for d in a.docs { if d.id == a.sense.known[n].id { open = true; break } }
+        if open { n += 1 } else { a.forget_file(n) }
+    }
+}
+
+priv fn App.known(a: App, id: u64) -> Option<u64> { for i in 0..a.sense.known.len() { if a.sense.known[i].id == id { return .Some(i) } }; .None }
+
+priv fn copy(b: std.bytes.Bytes) -> std.bytes.Bytes { let out = std.bytes.Bytes.with_capacity(b.len()); out.push_bytes(b.view_of()); move out }
+
+priv fn App.pass_on(mut a: App, i: u64, n: u64) {
+    let (id, revision) = (a.docs[i].id, a.docs[i].vim.buf.revision)
+    if a.sense.known[n].seat is .Some(s) { let o: bled.seer.Order = .Edit { id, revision, edits: a.docs[i].news.edits.clone(), text: copy(a.docs[i].news.text) }; a.sense.send(s, move o) }
+    let o: bled.seer.Order = .Edit { id, revision, edits: a.docs[i].news.edits.clone(), text: copy(a.docs[i].news.text) }
+    a.sense.send(CLERK, move o)
+    a.docs[i].news.clear()
+    a.sense.until = a.now + 10_000_000_000
+}
+
+/// Shows a file to everybody who might know something about it.
+priv fn App.introduce(mut a: App, i: u64) needs { std.sys.Fs } {
+    let path = a.docs[i].path.clone()
+    let r = a.docs[i].vim.buf.rope
+    let lang = bled.seer.lang_of(path)
+    if lang.is_empty() || r.len() > MOST_TEXT { a.docs[i].passed = move path; return }
+    let id = a.docs[i].id
+    let seat = a.seat_for(lang, path)
+    let revision = a.docs[i].vim.buf.revision
+    let last = a.docs[i].ends.last && r.len() > 0
+    let text = std.bytes.Bytes.with_capacity(a.docs[i].vim.buf.rope.len())
+    a.docs[i].vim.buf.rope.read(0, a.docs[i].vim.buf.rope.len(), mut text)
+    if seat is .Some(s) { let o: bled.seer.Order = .Open { id, path: path.clone(), revision, text: copy(text), last }; a.sense.send(s, move o) }
+    let o: bled.seer.Order = .Open { id, path: path.clone(), revision, text: move text, last }
+    a.sense.send(CLERK, move o)
+    a.docs[i].news.on = true
+    a.docs[i].news.clear()
+    if a.known(id) is .Some(n) { a.sense.known[n].seat = seat } else { a.sense.known.push(Known { id, path: move path, lang: move lang, seat }) }
+    a.sense.until = a.now + 20_000_000_000
+}
+
+priv fn App.forget_file(mut a: App, n: u64) {
+    let k = a.sense.known.remove(n) catch { _ => { return } }
+    if k.seat is .Some(s) { a.sense.send(s, .Shut { id: k.id }) }
+    a.sense.send(CLERK, .Shut { id: k.id })
+}
+
+/// Stops all servers and forgets what they said.
+priv fn App.shut_help(mut a: App) {
+    while !a.sense.known.is_empty() { a.forget_file(0) }
+    for s in 0..SEATS { if !a.sense.seats[s].lang.is_empty() { a.sense.send(s, .Stop); a.sense.seats[s] = Seat {} } }
+    for d in mut a.docs { d.issues.clear(); d.news.on = false; d.news.clear(); d.passed.clear() }
+    a.sense.others.clear()
+    a.sense.said.clear()
+    a.sense.quest = .None
+    a.close_pop()
+    a.recount()
+}
+
+/// Which server has this language. If none does yet, one gets started.
+priv fn App.seat_for(mut a: App, lang: str, path: str) -> Option<u64> needs { std.sys.Fs } {
+    for s in 0..SEATS { if a.sense.seats[s].lang == lang { return if a.sense.seats[s].up { .Some(s) } else { .None } } }
+    let root = root_for(path, lang, a.root)
+    let kit = a.kit_for(lang)
+    if lang == "blood" {
+        // The clerk needs the compiler too, for the names of the standard library.
+        let program = if kit is .Some(k) { k.program.clone() } else { "" }
+        a.sense.send(CLERK, .Begin { kit: bled.seer.Kit { lang: lang.clone(), program: move program, args: [] }, root: root.clone() })
+    }
+    let .Some(k) = kit else { return .None }
+    if runs_code(lang) && !a.trusts(root) {
+        a.sense.waiting = root.clone()
+        a.say_once("trust $root", "${bled.brand.leaf(k.program)} can run code from this project. If you trust ${bled.brand.leaf(root)}, type :trust")
+        return .None
+    }
+    let free: Option<u64> = .None
+    for s in 0..SEATS {
+        let used = false
+        for x in a.sense.known { if x.seat == .Some(s) { used = true } }
+        if a.sense.seats[s].lang.is_empty() { free = .Some(s); break }
+        if !used { free = .Some(s) }
+    }
+    let .Some(s) = free else { return .None }
+    a.sense.seats[s] = Seat { lang: lang.clone(), program: bled.brand.leaf(k.program), up: true, words: "" }
+    a.sense.send(s, .Begin { kit: move k, root: move root })
+    .Some(s)
+}
+
+/// These start the project's own build scripts and plugins as soon as they open it. The others only read.
+pub fn runs_code(lang: str) -> bool { lang != "blood" && lang != "c" && lang != "python" }
+
+fn App.trusts(a: App, root: str) -> bool { for t in a.sense.trusted { if t == root || root.starts_with("$t/") { return true } }; false }
+
+/// The server for a language: yours from the settings, or the one we know, if it's installed.
+priv fn App.kit_for(a: App, lang: str) -> Option<bled.seer.Kit> needs { std.sys.Fs } {
+    for h in a.conf.helpers {
+        if h.lang != lang { continue }
+        if h.program.is_empty() { return .None }
+        return if bled.agent.whole(h.program, a.paths) is .Some(p) { .Some(bled.seer.Kit { lang: lang.clone(), program: move p, args: h.args.clone() }) } else { .None }
+    }
+    for k in bled.seer.KNOWN {
+        if k.lang != lang { continue }
+        let .Some(p) = bled.agent.whole(k.program, a.paths) else { return .None }
+        return .Some(bled.seer.Kit { lang: lang.clone(), program: move p, args: if k.args.is_empty() { [] } else { [k.args.clone()] } })
+    }
+    .None
+}
+
+/// The folder a server should look at: the highest one of the project with a project file in it. Without git
+/// we may only know the folder of the file itself, and then it's the first one above that has such a file.
+pub fn root_for(path: str, lang: str, top: str) -> str needs { std.sys.Fs } {
+    let marks: [str; 2] = match lang { "blood" => ["workspace.blood", "package.blood"], "rust" => ["Cargo.toml", "rust-project.json"], "go" => ["go.work", "go.mod"], "typescript" => ["package.json", "tsconfig.json"], "zig" => ["build.zig", "build.zig"], "c" => ["compile_commands.json", ".clangd"], _ => ["pyproject.toml", "setup.py"] }
+    let within = !top.is_empty() && path.starts_with("$top/")
+    let dir = std.path.parent(path) catch { _ => { return "/" } }
+    let plain = if within { top.clone() } else { dir.clone() }
+    let best = ""
+    loop {
+        for m in marks { if std.sys.Fs.exists("$dir/$m") catch { _ => false } { best = dir.clone() } }
+        if !best.is_empty() && (!within || dir == top || !dir.starts_with(top)) { break }
+        let up = std.path.parent(dir) catch { _ => { break } }
+        if up == dir || up.is_empty() { break }
+        dir = move up
+    }
+    if best.is_empty() { plain } else { best }
+}
+
+priv fn App.say_once(mut a: App, key: str, what: str) {
+    for s in a.sense.said { if s == key { return } }
+    a.sense.said.push(key.clone())
+    a.note = what.clone()
+}
+
+/// `:trust`: servers may run what's in this project, and that's remembered.
+fn App.trust(mut a: App) needs { std.sys.Fs } {
+    let root = if a.sense.waiting.is_empty() { a.root.clone() } else { a.sense.waiting.clone() }
+    if root.is_empty() { return }
+    if !a.trusts(root) { a.sense.trusted.push(root.clone()) }
+    a.sense.waiting.clear()
+    if !a.sense.trust_file.is_empty() {
+        let all = ""
+        for t in a.sense.trusted { all.push(t); all.push("\n") }
+        std.sys.Fs.make_dir_all(std.path.parent(a.sense.trust_file) catch { _ => "/" }) catch { _ => () }
+        std.sys.Fs.write_atomic(a.sense.trust_file, std.bytes.of_str(all).view_of()) catch { e => { a.note = "Can't remember that: ${bled.disk.why(e)}" } }
+    }
+    a.shut_help()
+    if a.note.is_empty() { a.note = "$root may run its own code from now on" }
+}
+
+/// Reads the folders you trusted before.
+pub fn App.recall_trust(mut a: App, file: str) needs { std.sys.Fs } {
+    a.sense.trust_file = file.clone()
+    for l in std.text.split(std.sys.Fs.read_text(file) catch { _ => { return } }, "\n") { if !l.is_empty() { a.sense.trusted.push(l.clone()) } }
+}
+
+/// `:restart` starts all of them again.
+fn App.restart_help(mut a: App) { a.shut_help(); a.note = if a.conf.help { "Starting code help again" } else { "Code help is off. The options turn it on" } }
+
+/// The file was saved, and some servers only then look at it properly.
+fn App.tell_saved(mut a: App, i: u64) {
+    let .Some(n) = a.known(a.docs[i].id) else { return }
+    if a.sense.known[n].seat is .Some(s) { a.sense.send(s, .Saved { id: a.sense.known[n].id }); a.sense.until = a.now + 20_000_000_000 }
+}
+
+// Questions.
+
+/// The seat of the file with the keys, if somebody sits there and is awake.
+priv fn App.awake(a: App) -> Option<u64> {
+    let .Some(n) = a.known(a.docs[a.doc()].id) else { return .None }
+    let .Some(s) = a.sense.known[n].seat else { return .None }
+    if a.sense.seats[s].up && !a.sense.seats[s].skills.is_none() { .Some(s) } else { .None }
+}
+
+priv fn App.lang(a: App) -> str { if a.known(a.docs[a.doc()].id) is .Some(n) { a.sense.known[n].lang.clone() } else { "" } }
+
+priv fn can(s: Seat, w: bled.seer.Want) -> bool {
+    let .Some(k) = s.skills else { return false }
+    match w { .Hover => k.hover, .Define => k.define, .Uses => k.uses, .Offers => k.offers, .Rename { .. } => k.rename }
+}
+
+/// Asks about the name at the cursor.
+fn App.question(mut a: App, move what: bled.seer.Want) needs { std.sys.Fs } {
+    // They have to know the text as it is now.
+    a.tell()
+    let d = a.doc()
+    let id = a.docs[d].id
+    if a.known(id) is .None {
+        a.note = if !a.conf.help { "Code help is off. The options turn it on" } else if a.docs[d].path.is_empty() { "Save this first, so Bled knows what language it is" } else { "Bled doesn't know this kind of file" }
+        if what is .Hover { a.show_card("") }
+        return
+    }
+    a.sense.turn += 1
+    let at = a.docs[d].vim.sels[a.docs[d].vim.main()].head
+    // For Blood our own index knows more than the server, and it's there at once.
+    let to = CLERK
+    if a.lang() != "blood" { if a.awake() is .Some(s) { if can(a.sense.seats[s], what) { to = s } } }
+    a.sense.quest = .Some(Quest { turn: a.sense.turn, what: what.clone(), id, revision: a.docs[d].vim.buf.revision, at, since: a.now, again: false })
+    a.sense.send(to, .Ask { turn: a.sense.turn, id, at, want: move what })
+}
+
+/// The clerk didn't know, so the server gets a try. False if there's nobody left to ask.
+priv fn App.ask_again(mut a: App) -> bool {
+    let .Some(q) = a.sense.quest.clone() else { return false }
+    if q.again || a.docs[a.doc()].id != q.id { return false }
+    let .Some(s) = a.awake() else { return false }
+    if a.lang() != "blood" || !can(a.sense.seats[s], q.what) { return false }
+    a.sense.turn += 1
+    a.sense.quest = .Some(Quest { turn: a.sense.turn, what: q.what.clone(), id: q.id, revision: q.revision, at: q.at, since: a.now, again: true })
+    a.sense.send(s, .Ask { turn: a.sense.turn, id: q.id, at: q.at, want: q.what.clone() })
+    true
+}
+
+/// Why nobody could answer.
+priv fn App.nobody(a: App, why: str) -> str {
+    if !why.is_empty() && why != "nobody here knows this language" { return "Can't tell: $why" }
+    let lang = a.lang()
+    for s in a.sense.seats { if s.lang == lang && s.up && s.skills is .None { return "${s.program} is still starting" } }
+    if !a.sense.waiting.is_empty() { return "That needs a language server, and it may run this project's code. :trust allows it" }
+    if why.is_empty() { return "Nobody knows" }
+    for k in bled.seer.KNOWN { if k.lang == lang { return "For that, Bled needs a program called ${k.program}" } }
+    "Bled only knows the words in this kind of file"
+}
+
+/// Something came from a server or the clerk. True if the window has to be drawn again.
+pub fn App.hear_sight(mut a: App, move s: bled.seer.Sight) -> bool needs { std.sys.Fs } {
+    match move s {
+        .Now { lang, state, skills } => a.hear_state(lang, state, skills)
+        .Issues { path, revision, list } => a.hear_issues(path, revision, list)
+        .Offers { turn, list, more } => a.hear_offers(turn, list, more)
+        .About { turn, text } => {
+            if !a.is_open(turn) { return false }
+            if a.is_late() { a.sense.quest = .None; return false }
+            if text.is_empty() && a.ask_again() { return false }
+            a.sense.quest = .None
+            a.show_card(text)
+            true
+        }
+        .Places { turn, list } => {
+            if !a.is_open(turn) { return false }
+            let .Some(q) = a.sense.quest.clone() else { return false }
+            if list.is_empty() && a.ask_again() { return false }
+            a.sense.quest = .None
+            let uses = q.what is .Uses
+            if list.is_empty() { a.note = if uses { "Nobody uses this" } else { "Bled can't find where this comes from" } }
+            else if list.len() == 1 && !uses { let _ = a.travel(list[0].path, list[0].line, list[0].col) }
+            else { a.show_places(.Places, list) }
+            true
+        }
+        .Changes { turn, files, unsure } => {
+            if !a.is_open(turn) { return false }
+            a.sense.quest = .None
+            a.change_all(files, unsure)
+            true
+        }
+        .Sorry { turn, why } => {
+            if turn == a.sense.pop.turn { a.sense.pop.turn = 0; return false }
+            if !a.is_open(turn) || a.ask_again() { return false }
+            let hover = if a.sense.quest is .Some(q) { q.what is .Hover } else { false }
+            if hover && a.is_late() { a.sense.quest = .None; return false }
+            a.sense.quest = .None
+            if hover { a.show_card(""); if a.sense.card.on { return true } }
+            a.note = a.nobody(why)
+            true
+        }
+    }
+}
+
+priv fn App.is_open(a: App, turn: u64) -> bool { if a.sense.quest is .Some(q) { q.turn == turn && a.docs[a.doc()].id == q.id } else { false } }
+
+/// You've gone on in the meantime, so a box about the place you were at would only be in the way.
+priv fn App.is_late(a: App) -> bool {
+    let .Some(q) = a.sense.quest else { return true }
+    let d = a.doc()
+    a.docs[d].vim.buf.revision != q.revision || a.docs[d].vim.sels[a.docs[d].vim.main()].head != q.at
+}
+
+/// Gives up on answers that don't come.
+fn App.give_up(mut a: App) -> bool {
+    let .Some(q) = a.sense.quest else { return false }
+    if a.now < q.since + TOO_LONG { return false }
+    a.sense.quest = .None
+    a.note = "The language server doesn't answer"
+    true
+}
+
+priv fn App.hear_state(mut a: App, lang: str, state: bled.seer.State, skills: Option<bled.lsp.Skills>) -> bool {
+    for i in 0..SEATS {
+        if a.sense.seats[i].lang != lang { continue }
+        let was = a.sense.seats[i].words.clone()
+        if skills is .Some(k) { a.sense.seats[i].skills = .Some(k.clone()) }
+        match state {
+            .Starting => { a.sense.seats[i].words = "starting" }, .Ready => { a.sense.seats[i].words.clear() }, .Busy { text } => { a.sense.seats[i].words = text.clone() }
+            .Gone { why } => {
+                let name = a.sense.seats[i].program.clone()
+                a.sense.seats[i].up = false
+                a.sense.seats[i].words.clear()
+                a.sense.seats[i].skills = .None
+                a.say_once("gone $lang", "$name stopped: $why. :restart starts it again")
+                return true
+            }
+        }
+        return was != a.sense.seats[i].words
+    }
+    false
+}
+
+// Mistakes.
+
+priv fn App.hear_issues(mut a: App, path: str, revision: Option<u64>, list: Vec<bled.seer.Issue>) -> bool {
+    let all = list.clone()
+    all.sort_by({ x, y => (if revision is .None { x.line } else { x.from }).cmp(if revision is .None { y.line } else { y.from }) })
+    if all.len() > 1000 { all.truncate(1000) }
+    for i in 0..a.docs.len() {
+        if a.docs[i].path != path { continue }
+        // It's about a text that's gone. The answer for the new one is on its way.
+        if revision != .Some(a.docs[i].vim.buf.revision) { return false }
+        if all.is_empty() && a.docs[i].issues.is_empty() { return false }
+        a.docs[i].issues = move all
+        a.recount()
+        return true
+    }
+    let had = false
+    for i in 0..a.sense.others.len() { if a.sense.others[i].path == path { let _ = a.sense.others.remove(i) catch { _ => { break } }; had = true; break } }
+    if !had && all.is_empty() { return false }
+    if !all.is_empty() && a.sense.others.len() < 2000 { a.sense.others.push(Found { path: path.clone(), list: move all }) }
+    a.recount()
+    true
+}
+
+fn App.recount(mut a: App) {
+    let (bad, odd): (u64, u64) = (0, 0)
+    for d in a.docs { for x in d.issues { if x.grave == .Error { bad += 1 } else if x.grave == .Warning { odd += 1 } } }
+    for f in a.sense.others { for x in f.list { if x.grave == .Error { bad += 1 } else if x.grave == .Warning { odd += 1 } } }
+    a.sense.bad = bad
+    a.sense.odd = odd
+}
+
+/// `]d` and `[d`.
+fn App.next_issue(mut a: App, back: bool) {
+    let d = a.doc()
+    let head = a.docs[d].vim.sels[a.docs[d].vim.main()].head
+    let to: Option<u64> = .None
+    let ends: Option<u64> = .None
+    let n = a.docs[d].issues.len()
+    for k in 0..n {
+        let i = if back { n - 1 - k } else { k }
+        let x = a.docs[d].issues[i]
+        if x.grave != .Error && x.grave != .Warning { continue }
+        if ends is .None { ends = .Some(i) }
+        if (if back { x.from < head } else { x.from > head }) { to = .Some(i); break }
+    }
+    // After the last one it goes on with the first.
+    let .Some(i) = if to is .None { ends } else { to } else { a.note = "No problems in this file"; return }
+    let at = a.docs[d].issues[i].from
+    a.note = in_a_line(a.docs[d].issues[i].text)
+    a.mark_place()
+    a.docs[d].vim.jump(at)
+    a.panes[a.at].reveal(a.docs[d])
+}
+
+/// The whole message on one line. Rust says what's wrong in the first one, and what it wanted in the next.
+pub fn in_a_line(s: str) -> str {
+    let out = ""
+    for l in std.text.split(s, "\n") { let t = l.trim(); if t.is_empty() { continue }; if !out.is_empty() { out.push(", ") }; out.push(t); if out.len() > 200 { break } }
+    out
+}
+
+pub fn first_line(s: str) -> str { let i: u64 = 0; while i < s.len() && s.byte(i) != '\n' { i += 1 }; s[0..i].clone() }
+
+/// `Space d`: everything that's wrong in the project, mistakes before warnings.
+fn App.show_issues(mut a: App) {
+    let out: Vec<bled.scout.Hit> = []
+    for want in [bled.lsp.Grave.Error, bled.lsp.Grave.Warning] {
+        for d in a.docs { for x in d.issues { if x.grave == want { let r = d.vim.buf.rope; let line = r.line_of(std.num.min(x.from, r.len())); out.push(issue_hit(d.path, line, std.num.min(x.from, r.len()) - r.line_start(line), x)) } } }
+        for f in a.sense.others { for x in f.list { if x.grave == want { out.push(issue_hit(f.path, x.line, x.col, x)) } } }
+    }
+    if out.is_empty() { a.note = if a.sense.known.is_empty() { "Nobody is looking for problems here" } else { "No problems found" }; return }
+    a.show_places(.Problems, out)
+}
+
+priv fn issue_hit(path: str, line: u64, col: u64, x: bled.seer.Issue) -> bled.scout.Hit {
+    bled.scout.Hit { path: path.clone(), line, col, len: 0, text: "${if x.grave == .Error { "" } else { "warning: " }}${in_a_line(x.text)}", text_col: 0 }
+}
+
+fn App.show_places(mut a: App, kind: bled.finder.Kind, list: Vec<bled.scout.Hit>) {
+    a.finder.open(kind, "")
+    a.finder.all.clear()
+    for h in list { let x = h.clone(); x.path = a.short(h.path); a.finder.all.push(move x) }
+    a.finder.rank()
+}
+
+// Going places.
+
+fn App.here(a: App) -> Stop {
+    let d = a.doc()
+    let r = a.docs[d].vim.buf.rope
+    let head = std.num.min(a.docs[d].vim.sels[a.docs[d].vim.main()].head, r.len())
+    let line = r.line_of(head)
+    Stop { path: a.docs[d].path.clone(), line, col: head - r.line_start(line) }
+}
+
+/// Remembers where you are, for Ctrl-O.
+fn App.mark_place(mut a: App) { let s = a.here(); a.remember(move s) }
+
+fn App.remember(mut a: App, move s: Stop) {
+    if s.path.is_empty() { return }
+    a.sense.ahead.clear()
+    let n = a.sense.back.len()
+    if n > 0 { if a.sense.back[n - 1].path == s.path && a.sense.back[n - 1].line == s.line { return } }
+    if n >= 200 { let _ = a.sense.back.remove(0) catch { _ => { return } } }
+    a.sense.back.push(move s)
+}
+
+/// Opens a file at some line and column. `path` can start at the project or at the top of the disk.
+fn App.travel(mut a: App, path: str, line: u64, col: u64) -> bool needs { std.sys.Fs } {
+    let from = a.here()
+    if !a.land(path, line, col) { return false }
+    a.remember(move from)
+    true
+}
+
+fn App.land(mut a: App, path: str, line: u64, col: u64) -> bool needs { std.sys.Fs } {
+    let whole = if std.path.is_abs(path) { path.clone() } else { "${a.root}/$path" }
+    if a.docs[a.doc()].path != whole { if !a.open_short(whole) { return false } }
+    let d = a.doc()
+    // Something can have moved the line since, so this is only as good as the last look.
+    let r = a.docs[d].vim.buf.rope
+    let at = std.num.min(line, r.line_count() - 1)
+    let to = std.num.min(r.line_start(at) + col, r.line_end(at))
+    a.docs[d].vim.jump(to)
+    a.panes[a.at].reveal(a.docs[d])
+    true
+}
+
+/// Ctrl-O and Ctrl-I.
+fn App.go_back(mut a: App, back: bool) needs { std.sys.Fs } {
+    let n = if back { a.sense.back.len() } else { a.sense.ahead.len() }
+    if n == 0 { a.note = if back { "This is where you started" } else { "There's nowhere further to go" }; return }
+    let s = if back { a.sense.back.remove(n - 1) catch { _ => { return } } } else { a.sense.ahead.remove(n - 1) catch { _ => { return } } }
+    let from = a.here()
+    if !a.land(s.path, s.line, s.col) { return }
+    if back { a.sense.ahead.push(move from) } else { a.sense.back.push(move from) }
+}
+
+// Renaming.
+
+/// Whether all of this can be done to a text. The places have to be in order, without touching each other.
+priv fn fits(r: bled.text.Rope, swaps: Vec<bled.seer.Swap>) -> bool {
+    let last: u64 = 0
+    for s in swaps {
+        if s.from < last || s.to < s.from || s.to > r.len() { return false }
+        let old = ""
+        r.to_text(s.from, s.to, mut old)
+        if old != s.old { return false }
+        last = s.to
+    }
+    true
+}
+
+/// Does a rename in every file it's about, or in none. The files stay open and unsaved, so you can look
+/// at them first, and `u` takes it back.
+fn App.change_all(mut a: App, files: Vec<bled.seer.Rewrite>, unsure: Vec<bled.scout.Hit>) needs { std.sys.Fs } {
+    if files.is_empty() { a.note = "There's nothing to rename here"; return }
+    let todo = files.clone()
+    let places: u64 = 0
+    for f in mut todo {
+        f.swaps.sort_by({ x, y => x.from.cmp(y.from) })
+        places += f.swaps.len()
+        let ok = if a.open_as(f.path) is .Some(d) { fits(a.docs[d].vim.buf.rope, f.swaps) }
+            else if bled.seer.rope_of([], f.path) is .Some(r) { fits(r, f.swaps) } else { false }
+        if !ok { a.note = "${a.short(f.path)} has changed in the meantime, so nothing was renamed. Try it again"; return }
+    }
+    for f in todo {
+        let .Some(d) = a.open_quietly(f.path) else { continue }
+        if !fits(a.docs[d].vim.buf.rope, f.swaps) { continue }
+        a.docs[d].vim.now = a.now
+        let cuts: Vec<(u64, u64, str)> = []
+        for s in f.swaps { cuts.push((s.from, s.to, s.text.clone())) }
+        a.docs[d].vim.put_in(cuts.view_of())
+        a.settle(d)
+    }
+    a.sense.unsure.clear()
+    for h in unsure { a.sense.unsure.push(h.clone()) }
+    a.note = "Renamed ${many(places, "place")} in ${many(todo.len(), "file")}. :wa saves"
+    if !unsure.is_empty() { a.note.push(". ${unsure.len()} more might mean it too, Space R shows them") }
+}
+
+/// A long text ends with three dots.
+fn shortened(s: str, most: u64) -> str {
+    if bled.vim.cells(s) <= most { return s.clone() }
+    let i = std.num.min(most, s.len() - 1)
+    while i > 0 && (s.byte(i) & 0xc0) == 0x80 { i -= 1 }
+    "${s[0..i]}…"
+}
+
+fn many(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+/// Opens a file as a tab without going there.
+priv fn App.open_quietly(mut a: App, path: str) -> Option<u64> needs { std.sys.Fs } {
+    if a.open_as(path) is .Some(d) { return .Some(d) }
+    let f = bled.disk.load(path) catch { _ => { return .None } }
+    let i = a.add_doc()
+    a.docs[i].vim.now = a.now
+    a.docs[i].take(a.short(path), move f)
+    a.indent(i)
+    .Some(i)
+}
+
+/// `Space r` types the command for you, with the old name in it.
+fn App.start_rename(mut a: App) {
+    let d = a.doc()
+    let r = a.docs[d].vim.buf.rope
+    let head = std.num.min(a.docs[d].vim.sels[a.docs[d].vim.main()].head, r.len())
+    let (from, to) = (bled.seer.word_start(r, head), head)
+    while to < r.len() && bled.lsp.is_word(r.byte(to)) { to += 1 }
+    if from == to { a.note = "Put the cursor on the name first"; return }
+    let word = ""
+    r.to_text(from, to, mut word)
+    a.play(":rename $word")
+}
+
+// The box that says what something is.
+
+priv const CARD_W: u64 = 84
+priv const CARD_H: u64 = 18
+
+/// Shows what's known about the cursor's place: what's wrong there, and then what it is.
+priv fn App.show_card(mut a: App, text: str) {
+    let d = a.doc()
+    let head = a.docs[d].vim.sels[a.docs[d].vim.main()].head
+    let lines: Vec<(str, u8)> = []
+    let r = a.docs[d].vim.buf.rope
+    let line = r.line_of(std.num.min(head, r.len()))
+    // Under the cursor if there's something, and otherwise anywhere in this line.
+    for pass in 0..2u64 {
+        for x in a.docs[d].issues {
+            let here = if pass == 0 { x.from <= head && head < std.num.max(x.to, x.from + 1) } else { r.line_of(std.num.min(x.from, r.len())) == line }
+            if here && lines.len() < CARD_H { wrap(mut lines, x.text, match x.grave { .Error => 1, .Warning => 2, _ => 3 }) }
+        }
+        if !lines.is_empty() { break }
+    }
+    if !text.is_empty() {
+        if !lines.is_empty() { lines.push(("", 0)) }
+        // The first part is the code of it, and after an empty line comes what somebody wrote about it.
+        let gap = text.find("\n\n") catch { _ => text.len() }
+        wrap(mut lines, text[0..gap].clone(), 4)
+        if gap < text.len() { lines.push(("", 0)); wrap(mut lines, text[gap..text.len()].trim().clone(), 0) }
+    }
+    if lines.len() > CARD_H { lines.truncate(CARD_H - 1); lines.push(("…", 3)) }
+    a.sense.card = Card { on: !lines.is_empty(), at: head, lines: move lines }
+    if !a.sense.card.on && a.note.is_empty() { a.note = "Nothing is known about this" }
+}
+
+/// Cuts a text into lines that fit, between words if there are any.
+priv fn wrap(mut out: Vec<(str, u8)>, text: str, look: u8) {
+    for l in std.text.split(text, "\n") {
+        let line = l.replace("\t", "    ")
+        loop {
+            if bled.vim.cells(line) <= CARD_W { out.push((move line, look)); break }
+            let (cut, i): (u64, u64) = (0, 0)
+            while i < line.len() && i < CARD_W { if line.byte(i) == ' ' && i > 20 { cut = i }; i += 1 }
+            if cut == 0 { cut = CARD_W; while cut > 0 && (line.byte(cut) & 0xc0) == 0x80 { cut -= 1 } }
+            out.push((line[0..cut].clone(), look))
+            line = line[cut..line.len()].trim().clone()
+            if out.len() > 100 { return }
+        }
+    }
+}
+
+// Suggestions.
+
+fn App.close_pop(mut a: App) { a.sense.pop.on = false; a.sense.pop.turn = 0; a.sense.pop.asked = false; a.sense.pop.list.clear(); a.sense.pop.names.clear(); a.sense.pop.best.clear() }
+
+/// A key while the list is there. True if it was for the list.
+fn App.pop_key(mut a: App, k: u32) -> bool {
+    let n = a.sense.pop.best.len()
+    match k {
+        14 | bled.vim.K_DOWN => { a.sense.pop.at = (a.sense.pop.at + 1) % n; a.sense.pop.moved = true }
+        16 | bled.vim.K_UP => { a.sense.pop.at = (a.sense.pop.at + n - 1) % n; a.sense.pop.moved = true }
+        9 => { a.accept() }
+        bled.vim.ENTER => { if !a.sense.pop.moved { a.close_pop(); return false }; a.accept() }
+        _ => { return false }
+    }
+    true
+}
+
+/// Types the chosen one. It really is typed, key by key, so `.` and macros can do it again.
+fn App.accept(mut a: App) {
+    let d = a.doc()
+    let x = a.sense.pop.list[a.sense.pop.best[a.sense.pop.at]].clone()
+    let asked_at = a.sense.pop.asked_at
+    a.close_pop()
+    a.docs[d].vim.now = a.now
+    // What's behind the cursor and belongs to it as well, in the middle of a word.
+    for _i in asked_at..std.num.max(x.to, asked_at) { let _ = a.docs[d].vim.key(bled.vim.K_DELETE) }
+    loop {
+        let head = a.docs[d].vim.sels[0].head
+        if head <= x.from { break }
+        let _ = a.docs[d].vim.key(bled.vim.DEL)
+        if a.docs[d].vim.sels[0].head >= head { break }
+    }
+    let fresh = false
+    for c in std.text.chars(x.text) {
+        let k: u32 = c
+        // A new line gets its indentation from Vim.
+        if k == '\n' { let _ = a.docs[d].vim.key(bled.vim.ENTER); fresh = true; continue }
+        if fresh && (k == ' ' || k == '\t') { continue }
+        fresh = false
+        let _ = a.docs[d].vim.key(k)
+    }
+    a.settle(d)
+    a.after()
+}
+
+/// After each key in insert mode: keeps the list up to date, opens it, or takes it away.
+fn App.suggest(mut a: App, k: u32, was: u64) needs { std.sys.Fs } {
+    let d = a.doc()
+    if a.docs[d].vim.mode != .Insert || a.docs[d].vim.sels.len() != 1 || !a.conf.help { if a.sense.pop.on || a.sense.pop.turn != 0 { a.close_pop() }; return }
+    if k == bled.vim.K_ASK { a.ask_offers(true); return }
+    if !a.conf.suggest && !a.sense.pop.asked { return }
+    let changed = a.docs[d].vim.buf.revision != was
+    let live = a.sense.pop.on || a.sense.pop.turn != 0
+    if !changed { if live { a.close_pop() }; return }
+    let head = a.docs[d].vim.sels[0].head
+    if live && a.is_in_word(head) {
+        if a.sense.pop.on {
+            if head == a.sense.pop.from && !a.sense.pop.asked { a.close_pop(); return }
+            a.sift()
+            if a.sense.pop.more || !a.sense.pop.on { a.ask_offers(a.sense.pop.asked) }
+        }
+        return
+    }
+    if live { a.close_pop() }
+    if k < 32 || k > 0x10ffff || k == bled.vim.DEL { return }
+    let r = a.docs[d].vim.buf.rope
+    let from = bled.seer.word_start(r, head)
+    if from < head { if r.byte(from) >= '0' && r.byte(from) <= '9' { return }; a.ask_offers(false); return }
+    let dots = if a.awake() is .Some(s) { if a.sense.seats[s].skills is .Some(x) { x.triggers.clone() } else { "" } } else { "" }
+    if a.lang() == "blood" { dots = "." }
+    if k < 128 { for i in 0..dots.len() { if dots.byte(i).to_u32() == k { a.ask_offers(false); return } } }
+}
+
+/// The cursor is still in the word the list is about.
+priv fn App.is_in_word(a: App, head: u64) -> bool {
+    let d = a.doc()
+    if a.docs[d].id != a.sense.pop.id || head < a.sense.pop.from { return false }
+    bled.seer.word_start(a.docs[d].vim.buf.rope, head) <= a.sense.pop.from
+}
+
+priv fn App.ask_offers(mut a: App, asked: bool) needs { std.sys.Fs } {
+    a.tell()
+    let d = a.doc()
+    if a.known(a.docs[d].id) is .None { if asked { a.note = "Bled doesn't know this kind of file" }; return }
+    let r = a.docs[d].vim.buf.rope
+    let head = a.docs[d].vim.sels[0].head
+    let from = bled.seer.word_start(r, head)
+    let to = CLERK
+    if a.lang() != "blood" {
+        if a.awake() is .Some(s) { if can(a.sense.seats[s], .Offers) { to = s } }
+        // Words from the file are a guess. Two letters aren't enough to make one.
+        if to == CLERK && !asked && head < from + 3 { return }
+    }
+    a.sense.turn += 1
+    a.sense.pop.turn = a.sense.turn
+    a.sense.pop.id = a.docs[d].id
+    a.sense.pop.from = from
+    a.sense.pop.asked_at = head
+    a.sense.pop.asked = asked
+    a.sense.send(to, .Ask { turn: a.sense.turn, id: a.docs[d].id, at: head, want: .Offers })
+}
+
+priv fn App.hear_offers(mut a: App, turn: u64, list: Vec<bled.seer.Offer>, more: bool) -> bool {
+    if turn != a.sense.pop.turn { return false }
+    a.sense.pop.turn = 0
+    let d = a.doc()
+    let was = a.sense.pop.on
+    if a.docs[d].vim.mode != .Insert || a.docs[d].vim.sels.len() != 1 || !a.is_in_word(a.docs[d].vim.sels[0].head) { a.close_pop(); return was }
+    a.sense.pop.list = list.clone()
+    a.sense.pop.list.sort_by({ x, y => std.text.cmp(x.order, y.order) })
+    a.sense.pop.names.clear()
+    for x in a.sense.pop.list { a.sense.pop.names.push(x.match_on.clone()) }
+    a.sense.pop.more = more
+    a.sift()
+    if !a.sense.pop.on && a.sense.pop.asked && !was { a.note = "Nothing to suggest here"; return true }
+    was || a.sense.pop.on
+}
+
+/// Picks the ones that fit what's been typed.
+priv fn App.sift(mut a: App) {
+    let d = a.doc()
+    let head = a.docs[d].vim.sels[0].head
+    let typed = ""
+    a.docs[d].vim.buf.rope.to_text(std.num.min(a.sense.pop.from, head), head, mut typed)
+    a.sense.pop.best.clear()
+    a.sense.pop.at = 0
+    a.sense.pop.first = 0
+    a.sense.pop.moved = false
+    if typed.is_empty() { for i in 0..std.num.min(a.sense.pop.names.len(), 1000) { a.sense.pop.best.push(i) } }
+    else { for r in a.sense.pop.m.rank_lines(typed, a.sense.pop.names.view_of(), 200, .Fuzzy) { a.sense.pop.best.push(r.index) } }
+    // What's there already doesn't need to be suggested.
+    let only = a.sense.pop.best.len() == 1
+    if only { only = a.sense.pop.list[a.sense.pop.best[0]].text == typed }
+    a.sense.pop.on = !a.sense.pop.best.is_empty() && !only
+}
+
+// Where these boxes go.
+
+/// Lines of suggestions you see at once.
+priv const POP_H: u64 = 9
+
+/// A box of that many cells next to a place in the text: under its line, or over it if there's no room.
+priv fn App.box_at(a: App, at: u64, cols: u64, rows: u64, over: bool) -> Option<Area> {
+    let p = a.panes[a.at]
+    let d = a.docs[p.doc]
+    let r = d.vim.buf.rope
+    let spot = std.num.min(at, r.len())
+    let y = p.y + (r.line_of(spot).to_f64() * a.line_h.to_f64() - p.top).to_f32()
+    if y < p.y - a.line_h || y > p.y + p.h { return .None }
+    let col = bled.vim.column(r, spot, d.vim.tab)
+    let x = p.x + p.gutter_w(d) + bled.pane.PAD + (col.to_f32() - p.left.to_f32()) * a.cell_w - a.cell_w
+    let (w, h) = (std.num.min(cols.to_f32() * a.cell_w, a.w - 8.0), rows.to_f32() * a.line_h + 8.0)
+    let (above, below) = (y - h - 3.0, y + a.line_h + 3.0)
+    let up = if over { above >= a.top_h() } else { below + h > a.h - BAR_H && above >= a.top_h() }
+    .Some(Area { x: std.num.clamp(x, 4.0, std.num.max(a.w - w - 4.0, 4.0)), y: if up { above } else { below }, w, h })
+}
+
+/// Everything about the list of suggestions that depends on the window.
+pub fn App.pop_box(a: App) -> Option<Area> {
+    let p = a.sense.pop
+    if !p.on || a.is_covered() || a.docs[a.doc()].id != p.id { return .None }
+    let (name, more): (u64, u64) = (0, 0)
+    for i in p.first..std.num.min(p.first + POP_H, p.best.len()) { let x = p.list[p.best[i]]; name = std.num.max(name, bled.vim.cells(x.name)); more = std.num.max(more, bled.vim.cells(x.detail)) }
+    a.box_at(p.from, std.num.min(name, 44) + std.num.min(more, 44) + 5, std.num.min(p.best.len() - p.first, POP_H), false)
+}
+
+pub fn App.card_at(a: App) -> Option<Area> {
+    let c = a.sense.card
+    if !c.on || a.is_covered() { return .None }
+    let w: u64 = 0
+    for l in c.lines { w = std.num.max(w, bled.vim.cells(l.0)) }
+    a.box_at(c.at, w + 3, c.lines.len(), true)
+}
+
+/// Keeps the chosen suggestion in view.
+fn App.prepare_help(mut a: App) {
+    let p = a.sense.pop
+    if !p.on { return }
+    if p.at < p.first { a.sense.pop.first = p.at } else if p.at >= p.first + POP_H { a.sense.pop.first = p.at + 1 - POP_H }
+}
+
+/// What the bar says about the chosen suggestion, and about servers that are busy.
+fn App.pop_words(a: App) -> Option<str> {
+    if !a.sense.pop.on || a.sense.pop.at >= a.sense.pop.best.len() { return .None }
+    let x = a.sense.pop.list[a.sense.pop.best[a.sense.pop.at]]
+    .Some("Tab takes it${if x.detail.is_empty() { "" } else { "   ${first_line(x.detail)}" }}${if x.about.is_empty() { "" } else { "   ${first_line(x.about)}" }}")
+}

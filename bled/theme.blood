@@ -39,6 +39,10 @@ pub struct Theme {
     added: u32 = 0x7fd6c2
     removed: u32 = 0xff6b6b
     wordmark: u32 = 0xffffff
+    /// Mistakes. Everything here is red, so those are light letters on a dark block. Warnings are amber.
+    bad: u32 = 0x9c0c1c
+    bad_text: u32 = 0xff7a7a
+    odd: u32 = 0xffd166
     /// The letter under a block cursor.
     under: u32 = 0x140306
 }

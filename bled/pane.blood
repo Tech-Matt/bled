@@ -4,7 +4,7 @@ namespace bled.pane
 
 /// What a stretch of cells on a row looks like, besides the colour of its code.
 @derive(Copy, Eq)
-pub enum Look { Match, Peek, Select, Cursor, Wet, Prey, Now, Taken, Aim }
+pub enum Look { Match, Peek, Select, Cursor, Wet, Prey, Now, Taken, Aim, Bad, Odd }
 
 @derive(Copy)
 pub struct Mark {
@@ -26,6 +26,9 @@ pub struct Row {
     part_col: u64
     part_at: u64
     is_part: bool
+    /// The worst problem on this line, counted from 1, and the column where the line ends.
+    issue: u64
+    end_col: u64
 }
 
 @derive(Copy, Eq)
@@ -263,6 +266,32 @@ priv fn Pane.hurt(mut p: Pane, d: bled.doc.Doc, i: u64, start: u64, end: u64) {
     }
 }
 
+/// Marks what's wrong on the line that goes from `start` to `end`.
+priv fn Pane.blame(mut p: Pane, d: bled.doc.Doc, k: u64, start: u64, end: u64) {
+    p.rows[k].issue = 0
+    // The first one that doesn't begin before this line. They're in order, so half of them go at a time.
+    let (lo, hi): (u64, u64) = (0, d.issues.len())
+    while lo < hi { let mid = (lo + hi) / 2; if d.issues[mid].from < start { lo = mid + 1 } else { hi = mid } }
+    let r = d.vim.buf.rope
+    let shown: u64 = 0
+    while lo < d.issues.len() && d.issues[lo].from <= end && shown < 50 {
+        let x = d.issues[lo]
+        lo += 1
+        if x.grave != .Error && x.grave != .Warning { continue }
+        shown += 1
+        let best = p.rows[k].issue
+        if best == 0 || (d.issues[best - 1].grave == .Warning && x.grave == .Error) { p.rows[k].issue = lo }
+        // Counting columns in an enormous line would take longer than the frame has.
+        if p.rows[k].is_part { continue }
+        let col: u64 = 0
+        let _ = bled.vim.walk(r, start, x.from, mut col, bled.vim.FAR, d.vim.tab)
+        let from = col
+        let _ = bled.vim.walk(r, x.from, std.num.clamp(x.to, x.from, end), mut col, bled.vim.FAR, d.vim.tab)
+        p.marks.push(Mark { from, to: std.num.max(col, from + 1), look: if x.grave == .Error { .Bad } else { .Odd } })
+    }
+    if p.rows[k].issue > 0 && !p.rows[k].is_part { let col: u64 = 0; let _ = bled.vim.walk(r, start, end, mut col, bled.vim.FAR, d.vim.tab); p.rows[k].end_col = col }
+}
+
 /// How fresh the newest wound on line `i` is, deletions included.
 pub fn Pane.freshness(p: Pane, d: bled.doc.Doc, i: u64) -> u64 {
     if !p.fresh { return bled.wound.DRY.len }
@@ -280,7 +309,7 @@ pub fn Pane.freshness(p: Pane, d: bled.doc.Doc, i: u64) -> u64 {
 /// Finds the marks of line `i`.
 priv fn Pane.mark(mut p: Pane, d: bled.doc.Doc, i: u64) {
     let k = i - p.first
-    while p.rows.len() <= k { p.rows.push(Row { from: 0, to: 0, part: "", part_col: 0, part_at: 0, is_part: false }) }
+    while p.rows.len() <= k { p.rows.push(Row { from: 0, to: 0, part: "", part_col: 0, part_at: 0, is_part: false, issue: 0, end_col: 0 }) }
     let r = d.vim.buf.rope
     let tab = d.vim.tab
     let start = r.line_start(i)
@@ -299,6 +328,7 @@ priv fn Pane.mark(mut p: Pane, d: bled.doc.Doc, i: u64) {
         p.rows[k].part_at = from
         r.to_text(from, to, mut p.rows[k].part)
     }
+    p.blame(d, k, start, end)
     let peeking = p.trial.len() > 0
     if peeking || (d.vim.search.lit && d.vim.search.found.len() > 0) {
         let text = std.bytes.of_str(p.syn.rows[bled.syn.slot(i)].text)

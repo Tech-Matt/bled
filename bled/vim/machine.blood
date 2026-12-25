@@ -301,6 +301,7 @@ fn Vim.go(mut v: Vim, m: Motion, count: u64) -> bool {
 }
 
 fn Vim.run(mut v: Vim, c: Cmd) -> bool {
+    if (c.pre == '[' || c.pre == ']') && c.key == 'd' && c.op == .None { return v.act(if c.pre == '[' { .PrevIssue } else { .NextIssue }) }
     if c.pre == '[' || c.pre == ']' {
         v.wounds.follow(v.buf.log, v.now)
         if v.wounds.list.is_empty() { return v.sorry("Nothing has changed yet") }
@@ -327,6 +328,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
             'v' => v.reselect()
             'i' => v.start_insert(c), 'I' => v.start_insert(c)
             'p' | 'P' => v.paste(c), 'J' => v.join(c)
+            'd' => v.act(.Define), 'r' => v.act(.Uses)
             '-' => v.travel_time(n, false), '+' => v.travel_time(n, true)
             _ => false
         }
@@ -340,6 +342,8 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
         _ => ()
     }
     if c.key == ctrl('r') { return v.redo(n) }
+    if c.key == ctrl('o') { return v.act(.Back) }
+    if c.key == ctrl('i') { return v.act(.Ahead) }
     if c.key == ctrl('v') { return v.start_visual(.VisualBlock, c.count) }
     if c.key == ctrl('a') { return v.add(c, false) }
     if c.key == ctrl('x') { return v.add(c, true) }
@@ -347,7 +351,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
         ESC => { v.sels = [v.sels[v.main()]]; v.search.lit = false; true }
         'i' | 'I' | 'a' | 'A' | 'o' | 'O' | 'R' => v.start_insert(c)
         'p' | 'P' => v.paste(c)
-        'J' => v.join(c)
+        'J' => v.join(c), 'K' => v.act(.Explain)
         'r' => v.replace_chars(c)
         '~' => v.swap_case(c)
         'u' => v.undo(n)
@@ -370,6 +374,7 @@ fn Vim.special(mut v: Vim, k: u32) -> bool {
         'h' => v.start_hunt(), 'v' => v.start_vein()
         'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree), 'x' => v.act(.CloseAsk)
         'p' => v.act(.Palette), ',' => v.act(.Options), '?' => v.act(.Tour), 'B' => v.act(.Blood), 'a' => v.act(.Agent)
+        'r' => v.act(.Rename), 'd' => v.act(.Problems), 'R' => v.act(.Unsure)
         // What's selected, or the word here with `*`.
         '/' | '*' => {
             let text = ""

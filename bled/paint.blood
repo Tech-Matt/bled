@@ -41,6 +41,14 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
                     for k in p.first..p.last { row(mut v, a, grid, p, a.docs[p.doc], k) }
                 })
             }
+            if a.card_at() is .Some(b) {
+                place(mut v, 18, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+                place(mut v, 19, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => explain(mut v, a) })
+            }
+            if a.pop_box() is .Some(b) {
+                place(mut v, 20, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+                place(mut v, 21, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => offers(mut v, a, b) })
+            }
             if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: a.menu_h(), w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
         }
         if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.top_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
@@ -229,7 +237,7 @@ priv fn card(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
 priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
     let t = a.theme
     let f = a.finder
-    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text", .Commands => "do" }
+    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text", .Commands => "do", .Places => "place", .Problems => "wrong" }
     put(mut v, a, bled.pane.PAD, 9.0, sign, t.gutter_now)
     let x = bled.pane.PAD + 6.0 * a.cell_w
     put(mut v, a, x, 9.0, f.text, t.text)
@@ -353,6 +361,43 @@ priv fn closing(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     }
 }
 
+/// What something is, and what's wrong with it.
+priv fn explain(mut v: ui.View<u8>, a: bled.app.App) {
+    let t = a.theme
+    for i in 0..a.sense.card.lines.len() {
+        let l = a.sense.card.lines[i]
+        put(mut v, a, a.cell_w * 1.5, 4.0 + i.to_f32() * a.line_h, l.0, match l.1 { 1 => t.bad_text, 2 => t.odd, 3 => t.comment, 4 => t.function, _ => t.text })
+    }
+}
+
+/// The suggestions, with the letters you've typed in amber.
+priv fn offers(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
+    let t = a.theme
+    let p = a.sense.pop
+    let rows = ((b.h - 8.0) / a.line_h + 0.01).to_u64()
+    let typed = ""
+    let d = a.docs[a.doc()]
+    d.vim.buf.rope.to_text(std.num.min(p.from, d.vim.sels[0].head), d.vim.sels[0].head, mut typed)
+    let wide: u64 = 0
+    for i in p.first..std.num.min(p.first + rows, p.best.len()) { wide = std.num.max(wide, std.num.min(cells(p.list[p.best[i]].name), 44)) }
+    let fit = (b.w / a.cell_w).to_u64()
+    for i in p.first..std.num.min(p.first + rows, p.best.len()) {
+        let x = p.list[p.best[i]]
+        let y = 4.0 + (i - p.first).to_f32() * a.line_h
+        let here = i == p.at
+        if here { rect(mut v, 0.0, y, b.w, a.line_h, t.select) }
+        let lit: Vec<u64> = []
+        if !typed.is_empty() { let k: u64 = 0; for n in 0..x.name.len() { if k < typed.len() && (x.name.byte(n) | 32) == (typed.byte(k) | 32) { lit.push(n); k += 1 } } }
+        letters(mut v, a, a.cell_w, y, x.name, lit.view_of(), true, wide, false, if here { t.raised(kind_ink(t, x.kind)) } else { kind_ink(t, x.kind) })
+        if fit > wide + 4 { letters(mut v, a, (wide + 3).to_f32() * a.cell_w, y, bled.app.first_line(x.detail), [], false, fit - wide - 4, false, if here { t.raised(t.comment) } else { t.comment }) }
+    }
+}
+
+/// Suggestions have the colour the word will have in the code. The numbers are those of the protocol.
+priv fn kind_ink(t: bled.theme.Theme, kind: u64) -> u32 {
+    match kind { 2 | 3 | 4 => t.function, 7 | 8 | 13 | 22 | 25 => t.kind, 14 => t.keyword, 12 | 20 | 21 => t.number, _ => t.text }
+}
+
 /// The name over a pane, so you can tell two of them apart.
 priv fn title(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
     let p = a.panes[i]
@@ -377,9 +422,16 @@ priv fn gutter(mut v: ui.View<u8>, a: bled.app.App, at: u64) {
         let fresh = p.freshness(d, i)
         if fresh < bled.wound.DRY.len { rect(mut v, 0.0, y, 3.0, a.line_h, a.theme.wetted(a.theme.bg, fresh)) }
         number.clear()
-        if a.conf.numbers == .Off { continue }
+        if a.conf.numbers == .Off {
+            let wrong = p.rows[i - p.first].issue
+            if wrong > 0 && wrong <= d.issues.len() { round(mut v, 5.0, y + 4.0, 5.0, a.line_h - 8.0, if d.issues[wrong - 1].grave == .Error { a.theme.bad_text } else { a.theme.odd }) }
+            continue
+        }
+        let wrong = p.rows[i - p.first].issue
+        let bad = if wrong > 0 && wrong <= d.issues.len() { d.issues[wrong - 1].grave == .Error } else { false }
         std.text.push_u64(mut number, if a.conf.numbers == .On || i == now { i + 1 } else if i > now { i - now } else { now - i })
-        put(mut v, a, wide - (number.len() + 1).to_f32() * a.cell_w, y, number, if i == now { a.theme.gutter_now } else { a.theme.gutter })
+        if bad { round(mut v, wide - (number.len().to_f32() + 1.5) * a.cell_w, y + 1.0, (number.len() + 1).to_f32() * a.cell_w, a.line_h - 2.0, a.theme.bad) }
+        put(mut v, a, wide - (number.len() + 1).to_f32() * a.cell_w, y, number, if bad { a.theme.text } else if wrong > 0 { a.theme.odd } else if i == now { a.theme.gutter_now } else { a.theme.gutter })
     }
 }
 
@@ -423,6 +475,9 @@ priv fn row(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, d: 
             .Prey => { rect(mut v, x, y, w, a.line_h, t.select); if a.conf.blood { stroke(mut v, g, i * 131 + mark.from, x, y + a.line_h - 3.0 * g.dot, w, t.ink) } }
             .Taken | .Aim => { if a.conf.blood { stamp(mut v, g, i * 131 + mark.from, x - 0.5, y + 1.0, w + 1.0, a.line_h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else { rect(mut v, x, y, w, a.line_h, t.aim) } }
             .Now => frame(mut v, a, x, y, w, t.aim_text)
+            // While you're typing in the line, half of what's in it is unfinished anyway. Then it's only a line.
+            .Bad => { if is_quiet(a, p, d, i) { rect(mut v, x, y + a.line_h - 2.0, w, 2.0, t.bad_text) } else if a.conf.blood { stamp(mut v, g, i * 131 + mark.from, x - 1.0, y + 1.0, w + 2.0, a.line_h - 2.0, t.bad, TOP | BOTTOM | LEFT | RIGHT) } else { rect(mut v, x, y, w, a.line_h, t.bad) } }
+            .Odd => rect(mut v, x, y + a.line_h - 2.0, w, 2.0, t.odd)
             .Wet => ()
         }
     }
@@ -438,6 +493,17 @@ priv fn row(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, d: 
     let r = p.rows[k]
     if r.is_part { text(mut v, a, p, k, r.part, [], r.part_col, y, end) }
     else { text(mut v, a, p, k, p.syn.rows[bled.syn.slot(i)].text, p.syn.row(i), 0, y, end) }
+    if r.issue == 0 || r.issue > d.issues.len() || r.is_part || is_quiet(a, p, d, i) { return }
+    // What's wrong, behind the line.
+    let from = r.end_col + 4
+    if from < p.left || from + 8 > end { return }
+    let x = d.issues[r.issue - 1]
+    letters(mut v, a, bled.pane.PAD + (from - p.left).to_f32() * a.cell_w, y, bled.app.in_a_line(x.text), [], false, end - from - 1, false, if x.grave == .Error { t.bad_text } else { t.odd })
+}
+
+/// The line that's being typed in right now.
+priv fn is_quiet(a: bled.app.App, p: bled.pane.Pane, d: bled.doc.Doc, i: u64) -> bool {
+    p.active && (d.vim.mode == .Insert || d.vim.mode == .Replace) && i == d.vim.buf.rope.line_of(p.focus(d))
 }
 
 priv fn frame(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, hex: u32) {
@@ -489,6 +555,8 @@ priv struct Zone {
     bright: bool = false
     /// On a block of ink.
     inked: bool = false
+    /// In a mistake.
+    bad: bool = false
     /// Nothing at all, because there's a hint in this place.
     hidden: bool = false
     wet: u64 = 4
@@ -506,7 +574,7 @@ priv fn zone(a: bled.app.App, p: bled.pane.Pane, k: u64, col: u64) -> Zone {
         if inks(a, m.look) { z.inked = true; continue }
         match m.look {
             .Cursor => { z.under = true }, .Wet => { z.wet = m.level }, .Aim => { z.hidden = true }
-            .Taken => { z.bright = true }, .Now => (), _ => { z.raised = true }
+            .Taken => { z.bright = true }, .Now | .Odd => (), .Bad => { z.bad = true }, _ => { z.raised = true }
         }
     }
     z
@@ -538,7 +606,7 @@ priv fn text(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, k: u64, s: 
             // Tabs and runs of spaces are gaps, not glyphs.
             if b[i] == '\t' { col += tab - col % tab; i += 1; continue }
             if b[i] == ' ' { col += 1; i += 1; continue }
-            let ink = if z.under { a.theme.under } else if z.inked { a.theme.black } else if z.bright { a.theme.aim_text } else if z.raised { a.theme.raised(hex) }
+            let ink = if z.under { a.theme.under } else if z.inked { a.theme.black } else if z.bright { a.theme.aim_text } else if z.bad && !is_quiet(a, p, a.docs[p.doc], p.first + k) { a.theme.text } else if z.raised { a.theme.raised(hex) }
                 else if z.wet < 4 { a.theme.wetted(hex, z.wet) } else { hex }
             let x = bled.pane.PAD + (col.to_f32() - p.left.to_f32()) * a.cell_w
             let start = i

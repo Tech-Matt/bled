@@ -218,7 +218,7 @@ pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
     if named != 0 { return .Some(named) }
     // ui counts Space as a named key, not as text. Without this it did nothing at all, in the menu or
     // in the middle of a sentence. With Ctrl or Super held it isn't a space any more.
-    if code == 32 { return if (mods & (1 | SUPER)) == 0 { .Some(32) } else { .None } }
+    if code == 32 { return if (mods & (1 | SUPER)) == 0 { .Some(32) } else if (mods & SUPER) == 0 { .Some(bled.vim.K_ASK) } else { .None } }
     // F keys and other things we have no use for.
     if code >= 0xf700 && code <= 0xf8ff { return .None }
     let c = code.to_u32()
@@ -232,7 +232,10 @@ pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
 /// How long changes may wait before they go to the journal. This is what a crash can cost you.
 priv const HOLD_NS: u64 = 200_000_000
 
-priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, wishes: std.sync.Channel<bled.agent.Order>, words: std.sync.Channel<bled.agent.News>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+/// In a test script, this one isn't typed. It waits for a second, so a server has time to answer.
+priv const PAUSE: u32 = '¤'
+
+priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, wishes: std.sync.Channel<bled.agent.Order>, words: std.sync.Channel<bled.agent.News>, l0: std.sync.Channel<bled.seer.Order>, l1: std.sync.Channel<bled.seer.Order>, l2: std.sync.Channel<bled.seer.Order>, l3: std.sync.Channel<bled.seer.Order>, sights: std.sync.Channel<bled.seer.Sight>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let evs: [ui.engine.HostEvent; 64] = [none; 64]
     let dirty = true
@@ -241,12 +244,17 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
     let typed: Vec<u32> = []
     for c in std.text.chars(script) { let k: u32 = c; typed.push(k) }
     let next: u64 = 0
+    let rest: u64 = 0
     while !a.quit && win.sh.is_open() {
         // A save answers through a channel, and that can't wake us up. So while one is on its way we
         // look often, and otherwise we sleep until there's something to do.
         let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if a.chat.state == .Busy || a.chat.state == .Starting { 16 } else if a.chat.is_busy() { 100 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
         // Test scripts type like a person in a hurry, through the same queue as the real keys.
-        if next < typed.len() {
+        if next < typed.len() && typed[next] == PAUSE {
+            if rest == 0 { rest = a.now + 1_000_000_000 }
+            if a.now >= rest { rest = 0; next += 1 }
+        }
+        if next < typed.len() && typed[next] != PAUSE {
             // Exactly the events a keyboard makes, so a script can't work where a person wouldn't.
             let k = typed[next].to_i32()
             let chord = k < 27 && k != 13 && k != 9
@@ -257,6 +265,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
             let now = std.sys.Clock.now()
             wait = std.num.min(wait, if t > now { (t - now + 999_999) / 1_000_000 } else { 0 })
         }
+        wait = std.num.min(wait, a.sense.pace(a.now))
         let n = win.sh.poll(if next < typed.len() { 10 } else { wait }, mut evs)
         a.now = std.sys.Clock.now()
         let since: u64 = 0
@@ -272,6 +281,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if a.chat.tick(a.now) && a.chat.on { dirty = true }
         if a.held.len() > 0 { let n = a.held.len(); pump(mut win, mut a); if a.held.len() != n { dirty = true } }
         while news.try_recv() is .Ok(n) { if a.hear(move n) { dirty = true } }
+        while sights.try_recv() is .Ok(s) { if a.hear_sight(move s) { dirty = true } }
         while words.try_recv() is .Ok(w) { if a.hear_agent(move w) { dirty = true } }
         if !a.clip.is_empty() { a.note = if win.sh.clipboard_write(std.mem.replace(mut a.clip, "")) { "Copied" } else { "The clipboard didn't take that" }; dirty = true }
         while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
@@ -293,6 +303,10 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if a.focused { a.look_around() }
         for o in move std.mem.take(mut a.chat.orders) { let _ = wishes.send(move o) }
         for q in move std.mem.take(mut a.asks) { let _ = asks.send(move q) }
+        a.tell()
+        for o in move std.mem.take(mut a.sense.orders) {
+            match o.0 { 0 => { let _ = l0.send(move o.1) }, 1 => { let _ = l1.send(move o.1) }, 2 => { let _ = l2.send(move o.1) }, _ => { let _ = l3.send(move o.1) } }
+        }
     }
     if !a.quit { a.flush() }
     send(mut a, jobs)
@@ -300,6 +314,18 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
 
 pub fn send(mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>) {
     for j in move a.orders() { let _ = jobs.send(move j) }
+}
+
+/// Where to look for programs. Compilers like to install themselves in folders of their own, and a desktop
+/// that starts Bled from a menu often doesn't know about those.
+priv fn more_paths(paths: str) -> str needs { std.sys.Env } {
+    let windows = std.os.target() is .Windows
+    let home = bled.home.slashes(std.sys.Env.var_non_empty(if windows { "USERPROFILE" } else { "HOME" }) ?? "")
+    if home.is_empty() { return paths.clone() }
+    let sep = if windows { ";" } else { ":" }
+    let out = paths.clone()
+    for d in [".blood/bin", ".cargo/bin", "go/bin", ".local/bin"] { out.push(sep); out.push("$home/$d") }
+    out
 }
 
 priv fn usage() -> str { "usage: bled [FILE]\n       bled --bench FILE [KEYS] | --bench-offscreen FILE | --bench-text | --bench-find FOLDER | --shot OUT.png FILE [KEYS] | --type KEYS FILE" }
@@ -335,7 +361,8 @@ pub fn main() -> u8 {
         let (paths, tools) = (std.sys.Env.var_non_empty("PATH") ?? "", "${bled.home.data() ?? "."}/agents")
         // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
         let a = bled.app.App.new(state.clone(), pid)
-        a.paths = move paths
+        a.paths = if bench || shot { move paths } else { more_paths(paths) }
+        if state is .Some(s) { if !bench && !shot { a.recall_trust("$s/trusted") } }
         a.tools = move tools
         // A benchmark with somebody's own settings couldn't be compared with anything.
         if !bench {
@@ -380,18 +407,39 @@ pub fn main() -> u8 {
             let wishes: std.sync.Channel<bled.agent.Order> = std.sync.Channel.unbounded()
             let words: std.sync.Channel<bled.agent.News> = std.sync.Channel.unbounded()
             let vars = std.sys.Env.vars()
+            let sights: std.sync.Channel<bled.seer.Sight> = std.sync.Channel.unbounded()
+            let l0: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
+            let l1: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
+            let l2: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
+            let l3: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
+            // Servers call compilers, so they get the longer list of places too.
+            let env: Vec<str> = []
+            for v in vars { if v.0 != "PATH" { env.push("${v.0}=${v.1}") } }
+            env.push("PATH=${a.paths}")
             // Linux can look a process up, so it needs no lock.
             let claim: Option<std.os.Fd> = if std.os.target() is .Linux || state.is_none() { .None } else { bled.home.claim(state ?? "", pid) }
             scope {
                 let keeper = fork { bled.keeper.work(jobs, done, pid) }
                 let scout = fork { bled.scout.work(asks, news) }
                 let agent = fork { bled.agent.work(wishes, words, vars) }
-                run(mut win, mut a, jobs, done, asks, news, wishes, words, if drive { args[1].clone() } else { "" })
+                let s0 = fork { bled.seer.work(l0, sights, env) }
+                let s1 = fork { bled.seer.work(l1, sights, env) }
+                let s2 = fork { bled.seer.work(l2, sights, env) }
+                let clerk = fork { bled.clerk.work(l3, sights, env) }
+                run(mut win, mut a, jobs, done, asks, news, wishes, words, l0, l1, l2, l3, sights, if drive { args[1].clone() } else { "" })
                 // Closing lets the keeper finish what's still in line, and then it stops.
                 std.sync.Channel.close(jobs)
                 std.tasks.Task.join_ok(move keeper)
                 std.sync.Channel.close(asks)
                 std.sync.Channel.close(wishes)
+                std.sync.Channel.close(l0)
+                std.sync.Channel.close(l1)
+                std.sync.Channel.close(l2)
+                std.sync.Channel.close(l3)
+                std.tasks.Task.join_ok(move s0)
+                std.tasks.Task.join_ok(move s1)
+                std.tasks.Task.join_ok(move s2)
+                std.tasks.Task.join_ok(move clerk)
                 std.tasks.Task.join_ok(move agent)
                 std.tasks.Task.join_ok(move scout)
             }
@@ -402,6 +450,11 @@ pub fn main() -> u8 {
             std.sync.Channel.release(move news)
             std.sync.Channel.release(move wishes)
             std.sync.Channel.release(move words)
+            std.sync.Channel.release(move sights)
+            std.sync.Channel.release(move l0)
+            std.sync.Channel.release(move l1)
+            std.sync.Channel.release(move l2)
+            std.sync.Channel.release(move l3)
         }
         win.sh.close()
         0

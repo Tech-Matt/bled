@@ -2,7 +2,7 @@
 namespace bled.finder
 
 @derive(Copy, Eq)
-pub enum Kind { Files, Tabs, Grep, Commands }
+pub enum Kind { Files, Tabs, Grep, Commands, Places, Problems }
 
 pub struct Finder {
     on: bool = false
@@ -14,6 +14,8 @@ pub struct Finder {
     /// What goes at the right end of each, if there's anything.
     notes: Vec<str>
     hits: Vec<bled.scout.Hit>
+    /// All places or problems, while `hits` has the ones that fit what's typed.
+    all: Vec<bled.scout.Hit>
     /// Which names are shown, the best first.
     best: Vec<u64>
     at: u64 = 0
@@ -55,7 +57,7 @@ pub enum How { Here, Right, Below }
 
 priv const KEPT: u64 = 1000
 
-pub fn Finder.new() -> Finder { Finder { names: [], notes: [], hits: [], best: [], rows: [], m: fuzzy.Matcher.new(.Smart) } }
+pub fn Finder.new() -> Finder { Finder { names: [], notes: [], hits: [], all: [], best: [], rows: [], m: fuzzy.Matcher.new(.Smart) } }
 
 pub fn Finder.open(mut f: Finder, kind: Kind, text: str) {
     f.on = true
@@ -68,14 +70,27 @@ pub fn Finder.open(mut f: Finder, kind: Kind, text: str) {
     f.stale = false
 }
 
-pub fn Finder.close(mut f: Finder) { f.on = false; f.hits.clear(); f.rows.clear(); f.busy = false; f.turn += 1 }
+pub fn Finder.close(mut f: Finder) { f.on = false; f.hits.clear(); f.all.clear(); f.rows.clear(); f.busy = false; f.turn += 1 }
 
-pub fn Finder.count(f: Finder) -> u64 { if f.kind == .Grep { f.hits.len() } else { f.best.len() } }
+pub fn Finder.count(f: Finder) -> u64 { if f.has_hits() { f.hits.len() } else { f.best.len() } }
+
+/// It lists places in files, instead of names.
+pub fn Finder.has_hits(f: Finder) -> bool { f.kind == .Grep || f.kind == .Places || f.kind == .Problems }
 
 /// Sorts the names by how well they fit. `rank_lines` takes the shortest first when nothing is typed,
 /// and the order of the list is more useful then.
 pub fn Finder.rank(mut f: Finder) {
     f.best.clear()
+    if f.kind == .Places || f.kind == .Problems {
+        f.hits.clear()
+        f.at = 0
+        f.first = 0
+        if f.text.is_empty() { f.hits = f.all.clone(); return }
+        let names: Vec<str> = []
+        for h in f.all { names.push("${h.path} ${h.text}") }
+        for r in f.m.rank_lines(f.text, names.view_of(), KEPT, .Fuzzy) { f.hits.push(f.all[r.index].clone()) }
+        return
+    }
     if f.text.is_empty() { for i in 0..std.num.min(f.names.len(), KEPT) { f.best.push(i) } }
     else { for r in f.m.rank_lines(f.text, f.names.view_of(), KEPT, .Fuzzy) { f.best.push(r.index) } }
     f.at = 0
@@ -144,7 +159,7 @@ pub fn Finder.prepare(mut f: Finder, room: u64) {
     f.follow_in_view()
     f.rows.clear()
     for i in f.first..std.num.min(f.first + f.room, f.count()) {
-        if f.kind == .Grep {
+        if f.has_hits() {
             let h = f.hits[i]
             let lit: Vec<u64> = []
             for k in h.text_col..std.num.min(h.text_col + h.len, h.text.len()) { lit.push(k) }

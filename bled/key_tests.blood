@@ -6,7 +6,7 @@ test "every key on the keyboard means something" {
     assert bled.vim_key(7, 0, 32) == .Some(32)
     // Held down, it repeats, and Shift doesn't change it.
     assert bled.vim_key(7, 2, 32) == .Some(32)
-    assert bled.vim_key(7, 1, 32) is .None
+    assert bled.vim_key(7, 1, 32) == .Some(bled.vim.K_ASK) && bled.vim_key(7, 8, 32) is .None
     for c in 33..127u32 { assert bled.vim_key(8, 0, c.to_i32()) == .Some(c) }
     assert bled.vim_key(8, 0, 0xe8) == .Some(0xe8)
     assert bled.vim_key(7, 0, 9) == .Some(9) && bled.vim_key(7, 0, 13) == .Some(bled.vim.ENTER)

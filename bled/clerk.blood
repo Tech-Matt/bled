@@ -50,7 +50,7 @@ pub fn Clerk.take(mut c: Clerk, move o: bled.seer.Order, orders: std.sync.Channe
     match move o {
         // Its "server" is the compiler, and the root is the project.
         .Begin { kit, root } => { c.blood = kit.program.clone(); if root != c.root { c.root = root.clone(); c.names.drop_all(); c.seen.clear(); c.loaded = false; c.looked = 0 } }
-        .Open { id, path, revision, text } => {
+        .Open { id, path, revision, text, last: _ } => {
             c.shut(id)
             c.pages.push(bled.seer.Page.new(id, path, revision, text.view_of()))
             if path.ends_with(".blood") { c.load(orders, env); c.names.put(path, c.pages[c.pages.len() - 1].text()) }

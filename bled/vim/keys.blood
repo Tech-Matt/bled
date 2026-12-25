@@ -15,6 +15,8 @@ pub const K_END: u32 = 0x110006
 pub const K_DELETE: u32 = 0x110007
 pub const K_PAGE_UP: u32 = 0x110008
 pub const K_PAGE_DOWN: u32 = 0x110009
+/// Ctrl-Space, which asks for suggestions.
+pub const K_ASK: u32 = 0x11000a
 
 pub fn ctrl(c: u8) -> u32 { (c & 0x1f).to_u32() }
 

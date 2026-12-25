@@ -44,6 +44,11 @@ pub struct Config {
     normal: Vec<Map>
     visual: Vec<Map>
     insert: Vec<Map>
+    /// Language servers, and the list that opens while you type.
+    help: bool = true
+    suggest: bool = true
+    /// Servers of your own choice. One without a program is off.
+    helpers: Vec<Language>
     /// The agent in the panel. Nothing means you haven't picked one.
     agent: str = ""
     /// Agents of your own, and servers with more tools for whichever agent it is.
@@ -64,7 +69,9 @@ pub struct Map { from: Vec<u32>, to: Vec<u32> }
 /// An agent somebody wrote into the settings.
 pub struct Helper { name: str, command: str, args: Vec<str>, env: Vec<(str, str)> }
 
-pub fn Config.new() -> Config { Config { normal: [], visual: [], insert: [], agents: [], servers: [] } }
+pub struct Language { lang: str, program: str, args: Vec<str> }
+
+pub fn Config.new() -> Config { Config { helpers: [], normal: [], visual: [], insert: [], agents: [], servers: [] } }
 
 pub fn place() -> Option<str> needs { std.sys.Env } { if bled.home.config() is .Some(d) { .Some("$d/config.toml") } else { .None } }
 
@@ -110,6 +117,9 @@ pub fn parse(text: str) -> Config {
             "agent" => { if e.value is .Str { v } { c.agent = v.clone() } else { c.wrong("agent", "a name in quotes") } }
             "agents" => { if e.value is .Table { entries: list } { for x in list { c.helper(x) } } else { c.wrong("agents", "a table") } }
             "mcp" => { if e.value is .Table { entries: list } { for x in list { c.server(x) } } else { c.wrong("mcp", "a table") } }
+            "code_help" => { if e.value is .Bool { v } { c.help = v } else { c.wrong("code_help", "true or false") } }
+            "suggestions" => { if e.value is .Bool { v } { c.suggest = v } else { c.wrong("suggestions", "true or false") } }
+            "languages" => { if e.value is .Table { entries: list } { for x in list { c.language(x) } } else { c.wrong("languages", "a table") } }
             "colors" => { if e.value is .Table { entries: list } { for x in list { c.color(x) } } else { c.wrong("colors", "a table") } }
             "keys" => {
                 if e.value is .Table { entries: list } {
@@ -161,6 +171,24 @@ priv fn Config.helper(mut c: Config, e: toml.Entry) {
     if h.command.is_empty() { c.wrong(at, "given a command") } else { c.agents.push(move h) }
 }
 
+priv fn Config.language(mut c: Config, e: toml.Entry) {
+    let l = Language { lang: e.key.clone(), program: "", args: [] }
+    let at = "languages.${e.key}"
+    let known = false
+    for k in bled.seer.KNOWN { if k.lang == e.key { known = true } }
+    if !known { c.wrong(at, "one of blood, rust, c, python, typescript, go and zig"); return }
+    let .Table { entries } = e.value else { c.wrong(at, "a table"); return }
+    let given = false
+    for x in entries {
+        match x.key {
+            "server" => { if x.value is .Str { v } { l.program = if v == "off" { "" } else { v.clone() }; given = true } else { c.wrong("$at.server", "a program in quotes, or \"off\"") } }
+            "args" => { if words(x.value) is .Some(v) { l.args = move v } else { c.wrong("$at.args", "a list of texts") } }
+            _ => c.wrong(at, "made of server and args")
+        }
+    }
+    if given { c.helpers.push(move l) } else { c.wrong(at, "given a server") }
+}
+
 priv fn Config.server(mut c: Config, e: toml.Entry) {
     let s = bled.acp.Server { name: e.key.clone(), command: "", args: [], env: [], url: "", headers: [], sse: false }
     let at = "mcp.${e.key}"
@@ -207,6 +235,7 @@ priv fn Config.color(mut c: Config, e: toml.Entry) {
         "text" => { c.theme.text = x }, "keyword" => { c.theme.keyword = x }, "string" => { c.theme.string = x }, "function" => { c.theme.function = x }
         "type" => { c.theme.kind = x }, "number" => { c.theme.number = x }, "comment" => { c.theme.comment = x }, "punctuation" => { c.theme.punct = x }
         "cursor" => { c.theme.cursor = x }, "ink" => { c.theme.ink = x }
+        "error" => { c.theme.bad = x }, "error_text" => { c.theme.bad_text = x }, "warning" => { c.theme.odd = x }
         _ => { if c.trouble.is_empty() { c.trouble = "config.toml: there's no colour called ${e.key}" } }
     }
 }
@@ -317,6 +346,10 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # How many milliseconds after d, c or y the hints appear.
 # aim_delay = 200
 
+# Mistakes, explanations and suggestions while you type.
+# code_help = true
+# suggestions = true
+
 # Who answers in the panel behind Space a: \"claude\", \"codex\", \"gemini\", \"opencode\", \"copilot\" or one of
 # your own from [agents] below.
 # agent = \"claude\"
@@ -345,6 +378,11 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 
 [keys.visual]
 # \"ctrl-c\" = '\"+y'
+
+# Another program for a language, or \"off\": blood, rust, c, python, typescript, go or zig.
+# [languages.python]
+# server = \"pylsp\"
+# args = []
 
 # An agent of your own. It has to speak the Agent Client Protocol.
 # [agents.mine]

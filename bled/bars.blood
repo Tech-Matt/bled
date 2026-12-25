@@ -179,9 +179,11 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
         return if n < bled.options.count(a.options.page) { .Option { n, up: x < b.x + left - a.cell_w || x > b.x + left + a.cell_w * 2.0 } } else { .None }
     }
     if a.finder.on { return .None }
+    if a.pop_box() is .Some(b) { if is_in(b, x, y) { return .Offer { n: std.num.min(a.sense.pop.first + ((y - b.y - 4.0) / a.line_h).to_u64(), a.sense.pop.best.len() - 1) } } }
     if y >= a.h - BAR_H {
         let col = (x - (a.w - bled.pane.PAD - bled.vim.cells(a.place).to_f32() * a.cell_w)) / a.cell_w
         if col < 0.0 { return .None }
+        if a.chip_bad[1] > 0 && col.to_u64() >= a.chip_bad[0] && col.to_u64() < a.chip_bad[1] { return .Chip { n: 3 } }
         for n in 0..3u64 { let i = 2 - n; if col.to_u64() >= a.chips[i] { return .Chip { n: i } } }
         return .None
     }
