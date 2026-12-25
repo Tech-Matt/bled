@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Bled
+GenericName=Code Editor
+Comment=A Vim-style code editor drawn in blood
+Exec=bled %f
+Icon=bled
+Terminal=false
+StartupWMClass=bled
+Categories=Development;TextEditor;IDE;
+MimeType=text/plain;
+Keywords=vim;code;editor;blood;

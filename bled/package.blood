@@ -4,7 +4,11 @@ Package {
     entry: "bled.main"
     // No C of our own. This only lets us hand `std.os.Libc` to the code that saves files, which needs
     // it to give the new file the permissions of the old one.
-    ffi: .Some { value: Ffi { symbols: [] } }
+    ffi: .Some { value: Ffi {
+        symbols: []
+        // Without this, Windows opens a black console next to the window.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    } }
     deps: [
         Dep { name: "fuzzy", source: .Blood }
         Dep { name: "regex", source: .Blood }

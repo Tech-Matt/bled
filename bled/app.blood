@@ -92,6 +92,10 @@ pub struct App {
     /// Questions for whoever compares files with the last commit, and when to ask for new commits again.
     pasts: Vec<bled.past.Order>
     past_check: u64 = 0
+    /// Orders for the one who looks for new versions, whether it's busy, and which version waits for a restart.
+    fresh: Vec<bled.update.Order>
+    updating: bool = false
+    updated: str = ""
 
     /// How long the last event took to become a frame. Each frame shows the time of the one before,
     /// since its own isn't known until it's finished.
@@ -143,7 +147,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), sense: Sense.new(), chat_saves: [], pasts: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), sense: Sense.new(), chat_saves: [], pasts: [], fresh: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -816,6 +820,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .Problems => a.show_issues(), .NextIssue => a.next_issue(false), .PrevIssue => a.next_issue(true)
         .Unsure => { if a.sense.unsure.is_empty() { a.note = "The last rename got everything" } else { a.show_places(.Places, a.sense.unsure.clone()) } }
         .NextScar => a.next_scar(false), .PrevScar => a.next_scar(true), .ShowScar => a.at_scar(false), .UndoScar => a.at_scar(true)
+        .Update => a.update()
         .Back => a.go_back(true), .Ahead => a.go_back(false), .Trust => a.trust(), .Restart => a.restart_help()
         .Grep => a.open_finder(.Grep, ""), .Palette => a.open_finder(.Commands, "")
         .Options => { a.options.on = true }

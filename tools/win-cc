@@ -32,4 +32,5 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-exec zig cc -target x86_64-windows-gnu -s "${args[@]}" "$here/win-shim.c"
+# The .rc file gives the program its icon.
+exec zig cc -target x86_64-windows-gnu -s "${args[@]}" "$here/win-shim.c" "$here/../assets/bled.rc"

@@ -235,7 +235,7 @@ priv const HOLD_NS: u64 = 200_000_000
 /// In a test script, this one isn't typed. It waits for a second, so a server has time to answer.
 priv const PAUSE: u32 = '¤'
 
-priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, wishes: std.sync.Channel<bled.agent.Order>, words: std.sync.Channel<bled.agent.News>, l0: std.sync.Channel<bled.seer.Order>, l1: std.sync.Channel<bled.seer.Order>, l2: std.sync.Channel<bled.seer.Order>, l3: std.sync.Channel<bled.seer.Order>, sights: std.sync.Channel<bled.seer.Sight>, looks: std.sync.Channel<bled.past.Order>, scars: std.sync.Channel<bled.past.News>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keeper.Order>, done: std.sync.Channel<bled.keeper.Answer>, asks: std.sync.Channel<bled.scout.Job>, news: std.sync.Channel<bled.scout.News>, wishes: std.sync.Channel<bled.agent.Order>, words: std.sync.Channel<bled.agent.News>, l0: std.sync.Channel<bled.seer.Order>, l1: std.sync.Channel<bled.seer.Order>, l2: std.sync.Channel<bled.seer.Order>, l3: std.sync.Channel<bled.seer.Order>, sights: std.sync.Channel<bled.seer.Sight>, looks: std.sync.Channel<bled.past.Order>, scars: std.sync.Channel<bled.past.News>, hunt: std.sync.Channel<bled.update.Order>, finds: std.sync.Channel<bled.update.News>, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let evs: [ui.engine.HostEvent; 64] = [none; 64]
     let dirty = true
@@ -282,6 +282,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if a.held.len() > 0 { let n = a.held.len(); pump(mut win, mut a); if a.held.len() != n { dirty = true } }
         while news.try_recv() is .Ok(n) { if a.hear(move n) { dirty = true } }
         while sights.try_recv() is .Ok(s) { if a.hear_sight(move s) { dirty = true } }
+        while finds.try_recv() is .Ok(n) { a.hear_update(move n); dirty = true }
         while scars.try_recv() is .Ok(s) { if a.hear_past(move s) { dirty = true } }
         while words.try_recv() is .Ok(w) { if a.hear_agent(move w) { dirty = true } }
         if !a.clip.is_empty() { a.note = if win.sh.clipboard_write(std.mem.replace(mut a.clip, "")) { "Copied" } else { "The clipboard didn't take that" }; dirty = true }
@@ -305,6 +306,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         for o in move std.mem.take(mut a.chat.orders) { let _ = wishes.send(move o) }
         for q in move std.mem.take(mut a.asks) { let _ = asks.send(move q) }
         a.look_back()
+        for o in move std.mem.take(mut a.fresh) { let _ = hunt.send(move o) }
         for o in move std.mem.take(mut a.pasts) { let _ = looks.send(move o) }
         a.tell()
         for o in move std.mem.take(mut a.sense.orders) {
@@ -331,7 +333,7 @@ priv fn more_paths(paths: str) -> str needs { std.sys.Env } {
     out
 }
 
-priv fn usage() -> str { "usage: bled [FILE]\n       bled --bench FILE [KEYS] | --bench-offscreen FILE | --bench-text | --bench-find FOLDER | --shot OUT.png FILE [KEYS] | --type KEYS FILE" }
+priv fn usage() -> str { "usage: bled [FILE]\n       bled --version\n       bled --bench FILE [KEYS] | --bench-offscreen FILE | --bench-text | --bench-find FOLDER | --shot OUT.png FILE [KEYS] | --type KEYS FILE" }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks } {
@@ -341,6 +343,7 @@ pub fn main() -> u8 {
         let bench = offscreen || first == "--bench"
         let shot = first == "--shot"
         let drive = first == "--type"
+        if first == "--version" { std.sys.Stdio.write_out("${bled.brand.NAME} ${bled.brand.VERSION}\n") catch { _ => { return 1 } }; return 0 }
         if first == "--bench-text" { bled.bench.text(); return 0 }
         if first == "--bench-find" && args.len() > 1 { bled.bench.find(args[1]); return 0 }
         if first == "--replay" && args.len() > 2 {
@@ -411,6 +414,8 @@ pub fn main() -> u8 {
             let words: std.sync.Channel<bled.agent.News> = std.sync.Channel.unbounded()
             let vars = std.sys.Env.vars()
             let sights: std.sync.Channel<bled.seer.Sight> = std.sync.Channel.unbounded()
+            let hunt: std.sync.Channel<bled.update.Order> = std.sync.Channel.unbounded()
+            let finds: std.sync.Channel<bled.update.News> = std.sync.Channel.unbounded()
             let looks: std.sync.Channel<bled.past.Order> = std.sync.Channel.unbounded()
             let scars: std.sync.Channel<bled.past.News> = std.sync.Channel.unbounded()
             let l0: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
@@ -421,6 +426,8 @@ pub fn main() -> u8 {
             let env: Vec<str> = []
             for v in vars { if v.0 != "PATH" { env.push("${v.0}=${v.1}") } }
             env.push("PATH=${a.paths}")
+            let home = if drive { Option<bled.update.Place>.None } else { bled.update.place(bled.home.data() ?? "", state ?? "", env) }
+            if home is .Some(_) && a.conf.updates != .Off { a.fresh.push(.Look) }
             // Linux can look a process up, so it needs no lock.
             let claim: Option<std.os.Fd> = if std.os.target() is .Linux || state.is_none() { .None } else { bled.home.claim(state ?? "", pid) }
             scope {
@@ -431,8 +438,9 @@ pub fn main() -> u8 {
                 let s1 = fork { bled.seer.work(l1, sights, env) }
                 let s2 = fork { bled.seer.work(l2, sights, env) }
                 let clerk = fork { bled.clerk.work(l3, sights, env) }
+                let update = fork { bled.update.work(hunt, finds, home) }
                 let past = fork { bled.past.work(looks, scars, env) }
-                run(mut win, mut a, jobs, done, asks, news, wishes, words, l0, l1, l2, l3, sights, looks, scars, if drive { args[1].clone() } else { "" })
+                run(mut win, mut a, jobs, done, asks, news, wishes, words, l0, l1, l2, l3, sights, looks, scars, hunt, finds, if drive { args[1].clone() } else { "" })
                 // Closing lets the keeper finish what's still in line, and then it stops.
                 std.sync.Channel.close(jobs)
                 std.tasks.Task.join_ok(move keeper)
@@ -443,11 +451,13 @@ pub fn main() -> u8 {
                 std.sync.Channel.close(l2)
                 std.sync.Channel.close(l3)
                 std.sync.Channel.close(looks)
+                std.sync.Channel.close(hunt)
                 std.tasks.Task.join_ok(move s0)
                 std.tasks.Task.join_ok(move s1)
                 std.tasks.Task.join_ok(move s2)
                 std.tasks.Task.join_ok(move clerk)
                 std.tasks.Task.join_ok(move past)
+                std.tasks.Task.join_ok(move update)
                 std.tasks.Task.join_ok(move agent)
                 std.tasks.Task.join_ok(move scout)
             }
@@ -460,6 +470,8 @@ pub fn main() -> u8 {
             std.sync.Channel.release(move words)
             std.sync.Channel.release(move sights)
             std.sync.Channel.release(move looks)
+            std.sync.Channel.release(move hunt)
+            std.sync.Channel.release(move finds)
             std.sync.Channel.release(move scars)
             std.sync.Channel.release(move l0)
             std.sync.Channel.release(move l1)

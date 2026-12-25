@@ -135,3 +135,23 @@ fn App.at_scar(mut a: App, undo: bool) {
     a.panes[a.at].reveal(a.docs[d])
     a.note = "Put back: $what. u takes that back"
 }
+
+/// `:update`: gets the newest version, if there is one.
+fn App.update(mut a: App) {
+    if a.updating { a.note = "Still at it"; return }
+    if !a.updated.is_empty() { a.note = "Bled ${a.updated} is in place. Restart Bled to use it"; return }
+    a.updating = true
+    a.fresh.push(.Install)
+    a.note = "Looking for a new version. You can go on working"
+}
+
+pub fn App.hear_update(mut a: App, move n: bled.update.News) {
+    match move n {
+        .Newer { version } => {
+            if a.conf.updates == .Auto { if !a.updating && a.updated.is_empty() { a.updating = true; a.fresh.push(.Install) } }
+            else { a.note = "Bled $version is out. :update gets it" }
+        }
+        .Ready { version } => { a.updating = false; a.note = "Bled $version is in place. Restart Bled to use it"; a.updated = move version }
+        .Word { text } => { a.updating = false; a.note = move text }
+    }
+}

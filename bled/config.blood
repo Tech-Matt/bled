@@ -49,6 +49,7 @@ pub struct Config {
     suggest: bool = true
     /// Marks next to the lines that aren't as they were in the last commit.
     git: bool = true
+    updates: Updates = .Ask
     /// Servers of your own choice. One without a program is off.
     helpers: Vec<Language>
     /// The agent in the panel. Nothing means you haven't picked one.
@@ -64,6 +65,10 @@ pub struct Config {
 pub fn Config.moves(c: Config) -> bool { c.blood && c.motion }
 /// What you just changed shows in red.
 pub fn Config.shows_fresh(c: Config) -> bool { c.blood && c.fresh }
+
+/// What to do about new versions: put them in place, only say so, or don't even look.
+@derive(Copy, Eq)
+pub enum Updates { Auto, Ask, Off }
 
 /// Pressing `from` types `to` instead.
 pub struct Map { from: Vec<u32>, to: Vec<u32> }
@@ -122,6 +127,10 @@ pub fn parse(text: str) -> Config {
             "code_help" => { if e.value is .Bool { v } { c.help = v } else { c.wrong("code_help", "true or false") } }
             "suggestions" => { if e.value is .Bool { v } { c.suggest = v } else { c.wrong("suggestions", "true or false") } }
             "git_marks" => { if e.value is .Bool { v } { c.git = v } else { c.wrong("git_marks", "true or false") } }
+            "updates" => {
+                let word = if e.value is .Str { v } { v.clone() } else { "" }
+                match word { "auto" => { c.updates = .Auto }, "ask" => { c.updates = .Ask }, "off" => { c.updates = .Off }, _ => c.wrong("updates", "\"auto\", \"ask\" or \"off\"") }
+            }
             "languages" => { if e.value is .Table { entries: list } { for x in list { c.language(x) } } else { c.wrong("languages", "a table") } }
             "colors" => { if e.value is .Table { entries: list } { for x in list { c.color(x) } } else { c.wrong("colors", "a table") } }
             "keys" => {
@@ -356,6 +365,10 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 
 # Marks next to the lines that are different from the last commit.
 # git_marks = true
+
+# Once a day Bled looks for a new version. \"ask\" tells you and waits for :update, \"auto\" puts it in place for the
+# next start, and \"off\" never looks.
+# updates = \"ask\"
 
 # Who answers in the panel behind Space a: \"claude\", \"codex\", \"gemini\", \"opencode\", \"copilot\" or one of
 # your own from [agents] below.

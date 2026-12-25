@@ -107,6 +107,7 @@ pub fn all() -> Vec<Command> {
     act(mut out, g, "Settings file", ":config", .Config)
     act(mut out, g, "Trust this project", ":trust", .Trust); line(mut out)
     act(mut out, g, "Start code help again", ":restart", .Restart)
+    act(mut out, g, "Get the newest version", ":update", .Update); line(mut out)
     out
 }
 

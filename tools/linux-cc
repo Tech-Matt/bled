@@ -1,0 +1,42 @@
+#!/bin/bash
+# Builds a Bled for other people's Linux: one file that also starts on systems from 2019 on.
+#
+# A normal build only runs where the C library is at least as new as here, which on Arch means almost
+# nowhere else. Zig has the headers and symbols of older ones, so the C files and the linking go through
+# that. wgpu-native goes into the program instead of next to it, so there's nothing else to install.
+# Everything that's still needed (Wayland, X11, fonts, a Vulkan driver) is on any desktop.
+set -euo pipefail
+prefix="${WGPU_NATIVE:-$HOME/.local/wgpu-native}"
+target=x86_64-linux-gnu.2.28
+
+links=true; is_c=false
+for a in "$@"; do case "$a" in -c|-E|-S|-M|-MM|--version|-dumpmachine|-print-*) links=false ;; *.c) is_c=true ;; esac; done
+
+if ! $links; then
+    $is_c || exec clang "$@"
+    args=(); out=""; last=""
+    for a in "$@"; do
+        [ "$last" = -o ] && out="$a"
+        last="$a"
+        case "$a" in --|--target=*|-march=*|-mcpu=*) ;; *) args+=("$a") ;; esac
+    done
+    # The headers of this computer come last, so only the ones Zig doesn't have are taken from here.
+    zig cc -target $target -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -idirafter /usr/include "${args[@]}"
+    # The sources also name their libraries in the object files, and Zig's linker looks for those in the wrong place.
+    # Without those notes Blood doesn't know the libraries either, so they're all named below.
+    if [ -f "$out" ]; then case "$out" in *.d) ;; *) objcopy --remove-section .deplibs "$out" 2>/dev/null || true ;; esac; fi
+    exit 0
+fi
+
+args=()
+for a in "$@"; do
+    case "$a" in
+        -l*) ;;
+        # Smaller, but it needs a C library from 2022.
+        -Wl,-z,pack-relative-relocs|-Wl,--push-state|-Wl,--pop-state|-Wl,--as-needed) ;;
+        -Wl,-rpath,*|-L/usr/local/lib|--target=*|-fuse-ld=*) ;;
+        *) args+=("$a") ;;
+    esac
+done
+for l in wayland-client xkbcommon xcb xcb-randr harfbuzz fontconfig freetype; do args+=("$(clang -print-file-name=lib$l.so)"); done
+exec zig cc -target $target -s "${args[@]}" "$prefix/lib/libwgpu_native.a" -Wl,--allow-shlib-undefined -ldl -lpthread -lm -lunwind

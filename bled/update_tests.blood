@@ -1,0 +1,41 @@
+namespace bled.update
+
+test "versions are compared as numbers" {
+    assert is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.99.99") && is_newer("0.1.2", "0.1.1")
+    assert !is_newer("0.1.1", "0.1.1") && !is_newer("0.1.0", "0.1.1")
+    for s in ["", "1", "1.2", "1.2.3.4", "1.2.x", "v1.2.3", "1..3", "1.2.3-beta", "../../x", "1.2.99999999"] { assert number(s) is .None }
+}
+
+test "only a real list counts" {
+    assert version_in("version 0.2.0\nlinux-x64 abc\n") == .Some("0.2.0")
+    assert version_in("version 0.2.0\r\n") == .Some("0.2.0")
+    for s in ["", "<html>", "0.2.0", "version ", "version ../x\n", "xversion 0.2.0"] { assert version_in(s) is .None }
+    assert ready_in("Downloading Bled 0.2.0\nBled 0.2.0 is ready\nStart it with: bled\n") == .Some("0.2.0")
+    assert ready_in("Bled 0.3.0 is already here\n") == .Some("0.3.0") && ready_in("Downloading Bled 0.2.0\n") is .None
+}
+
+test "a Bled that nobody installed doesn't look for updates" {
+    provide { std.sys.Host, std.os.Libc } {
+        assert !bled.brand.RELEASED
+        let tmp = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let d = tmp.path()
+        assert installed(d, d, []) is .None
+        std.sys.Fs.make_dir_all("$d/app") catch { _ => () }
+        std.sys.Fs.write_atomic("$d/app/installed", std.bytes.of_str("0.1.0\n$d/gone.sh\n").view_of()) catch { _ => () }
+        assert installed(d, d, []) is .None
+        std.sys.Fs.write_atomic("$d/gone.sh", std.bytes.of_str("echo Bled 0.2.0 is ready\n").view_of()) catch { _ => () }
+        let .Some(p) = installed(d, d, []) else { assert false; return }
+        // Even then: this one was built from the source, so it leaves the world alone.
+        assert place(d, d, []) is .None
+        // Once a day is enough, however many windows there are.
+        assert p.is_due() && !p.is_due()
+        if !(std.os.target() is .Windows) {
+            let line: std.sync.Channel<Order> = std.sync.Channel.unbounded()
+            assert p.run(p.script_words().view_of(), 10, line) is .Ok("Bled 0.2.0 is ready\n")
+            std.sys.Fs.write_atomic("$d/gone.sh", std.bytes.of_str("echo 'bled: the disk is full' >&2; exit 1\n").view_of()) catch { _ => () }
+            assert p.run(p.script_words().view_of(), 10, line) is .Err("the disk is full")
+            std.sync.Channel.release(move line)
+        }
+        std.test.TempDir.close_quiet(move tmp)
+    }
+}

@@ -1,0 +1,158 @@
+/// New versions. Once a day Bled looks if there is one, and `:update` puts it in place.
+///
+/// The work itself is done by the script that came with this version, the same one that installed it. All we do
+/// here is ask for the newest version and pass on what the script says. A Bled that you built yourself, or that
+/// came from somebody's package, never asks anybody anything.
+namespace bled.update
+
+pub enum Order {
+    /// Is there something newer? It only looks if it's been a day.
+    Look
+    Install
+}
+
+pub enum News {
+    Newer { version: str }
+    /// It's in place and gets used the next time Bled starts.
+    Ready { version: str }
+    /// How it went otherwise.
+    Word { text: str }
+}
+
+/// What the installer left behind: its script, and where to write down when we looked.
+pub struct Place { script: str, stamp: str, env: Vec<str> }
+
+/// None if this Bled didn't come from the installer.
+pub fn place(data: str, state: str, env: Vec<str>) -> Option<Place> needs { std.sys.Fs } {
+    if !bled.brand.RELEASED { return .None }
+    installed(data, state, env)
+}
+
+fn installed(data: str, state: str, env: Vec<str>) -> Option<Place> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$data/app/installed") catch { _ => { return .None } }
+    let lines: Vec<str> = []
+    for l in text.split("\n") { lines.push(l.trim().clone()) }
+    // Another version than this one can be in there after an update, while the old one is still running.
+    if lines.len() < 2 || number(lines[0]) is .None { return .None }
+    if !(std.sys.Fs.exists(lines[1]) catch { _ => false }) { return .None }
+    .Some(Place { script: lines[1].clone(), stamp: "$state/looked-for-update", env: env.clone() })
+}
+
+/// `0.12.3` as numbers that can be compared.
+pub fn number(s: str) -> Option<(u64, u64, u64)> {
+    let out: [u64; 3] = [0; 3]
+    let k: u64 = 0
+    for part in s.split(".") {
+        if k == 3 || part.is_empty() || part.len() > 6 { return .None }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { return .None } }
+        out[k] = std.num.parse_u64(part) ?? 0
+        k += 1
+    }
+    if k == 3 { .Some((out[0], out[1], out[2])) } else { .None }
+}
+
+pub fn is_newer(a: str, b: str) -> bool {
+    let (.Some(x), .Some(y)) = (number(a), number(b)) else { return false }
+    if x.0 != y.0 { return x.0 > y.0 }
+    if x.1 != y.1 { return x.1 > y.1 }
+    x.2 > y.2
+}
+
+/// The version in the first line of the list that comes with every release.
+pub fn version_in(list: str) -> Option<str> {
+    let end = list.find("\n") catch { _ => list.len() }
+    if !list.starts_with("version ") { return .None }
+    let v = list[8..end].trim().clone()
+    if number(v) is .Some(_) { .Some(v) } else { .None }
+}
+
+/// How often it looks by itself.
+priv const DAY: u64 = 86_400_000_000_000
+
+/// Runs until the channel closes.
+pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, where: Option<Place>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let found = ""
+    loop {
+        let o = orders.recv() catch { std.sync.ChannelClosed { .. } => { return } }
+        let .Some(p) = where else {
+            let _ = news.send(.Word { text: "This Bled didn't come from the installer, so it can't update itself" })
+            continue
+        }
+        match o {
+            // If there's no network it says nothing. Nobody asked, and there's always tomorrow.
+            .Look => {
+                if !p.is_due() { continue }
+                if p.ask(orders) is .Some(v) { if is_newer(v, bled.brand.VERSION) { found = v.clone(); let _ = news.send(.Newer { version: v.clone() }) } }
+            }
+            .Install => {
+                let words = p.script_words()
+                match p.run(words.view_of(), 600, orders) {
+                    .Ok(said) => {
+                        let v = ready_in(said) ?? found.clone()
+                        let _ = news.send(if is_newer(v, bled.brand.VERSION) { .Ready { version: move v } } else { .Word { text: "Bled ${bled.brand.VERSION} is the newest there is" } })
+                    }
+                    .Err(why) => { let _ = news.send(.Word { text: "The update didn't work: $why" }) }
+                }
+            }
+        }
+    }
+}
+
+/// The version the script says it's done with, or that was there already.
+fn ready_in(said: str) -> Option<str> {
+    for l in said.split("\n") {
+        let w = l.trim().split(" ")
+        if w.len() >= 4 && w[0] == "Bled" && w[2] == "is" && number(w[1]) is .Some(_) { return .Some(w[1].clone()) }
+    }
+    .None
+}
+
+/// Has it been a day? It writes down that it looked before it looks, so a computer without a network doesn't
+/// try again with every window.
+fn Place.is_due(p: Place) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns.to_u64()
+    let last = bled.disk.stamp_of(p.stamp).modified
+    if last > 0 && now >= last && now - last < DAY { return false }
+    std.sys.Fs.make_dir_all(std.path.parent(p.stamp) catch { _ => "." }) catch { _ => () }
+    std.sys.Fs.write_atomic(p.stamp, std.bytes.of_str("").view_of()) catch { _ => { return false } }
+    true
+}
+
+/// Nothing about you goes along with this, apart from what any download tells: an address on the internet.
+priv fn Place.ask(p: Place, orders: std.sync.Channel<Order>) -> Option<str> needs { std.sys.Process } {
+    let url = "${bled.brand.RELEASES}/latest/download/latest.txt"
+    let words: [str; 8] = ["curl", "-fsSL", "--proto", "=https", "--max-time", "20", "--", url]
+    match p.run(words, 30, orders) { .Ok(list) => version_in(list), .Err(_) => .None }
+}
+
+fn Place.script_words(p: Place) -> Vec<str> {
+    if std.os.target() is .Windows { return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", p.script.clone()] }
+    ["/bin/sh", p.script.clone()]
+}
+
+/// Runs something to its end and gives back what it said, or its last complaint.
+fn Place.run(p: Place, words: [str], seconds: u64, orders: std.sync.Channel<Order>) -> std.Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len { cmd.args.push(words[i].clone()) }
+    cmd.env = .Some(p.env.clone())
+    let child = std.sys.spawn_io(cmd, bled.agent.options()) catch { _ => { return .Err("there's no ${words[0]} here") } }
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    let grumble = std.bytes.Bytes.new()
+    let done = false
+    for _i in 0..seconds * 10 {
+        // Closing the window doesn't wait for this. The script only changes something in its last second, and
+        // what it has downloaded until then it cleans up itself.
+        if std.sync.Channel.is_closed(orders) { break }
+        let n = child.read_stdout_within(mut out, 100_000_000) catch { e => { if e.kind == .TimedOut { bled.agent.hush(mut child, mut grumble); continue }; break } }
+        if n == 0 { done = true; break }
+    }
+    bled.agent.hush(mut child, mut grumble)
+    let good = false
+    if done { let exit = child.wait_within(5_000_000_000) catch { _ => .None }; if exit is .Some(e) { good = e == (.Code { code: 0 }) } }
+    child.abort()
+    if good { return .Ok(std.text.from_utf8_lossy(out.view_of())) }
+    let why = bled.agent.last_line(std.text.from_utf8_lossy(grumble.view_of()))
+    if why.starts_with("bled: ") { why = why[6..why.len()].clone() }
+    .Err(if why.is_empty() { "it took too long" } else { move why })
+}
