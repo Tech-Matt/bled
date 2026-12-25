@@ -19,6 +19,8 @@ pub struct App {
     size_pt: f32 = 13.0
     /// The size of a grain of ink in points. The window sets it, so that it's whole pixels.
     dot: f32 = 1.0
+    /// The size of one pixel in points.
+    px: f32 = 1.0
     face: u8 = ui.FACE_MONO
     w: f32 = 0.0
     h: f32 = 0.0

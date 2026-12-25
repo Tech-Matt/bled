@@ -75,6 +75,7 @@ priv fn Win.dot(win: Win, w: f32, size: f32) -> f32 needs { ui.WindowHost } {
 pub fn frame(mut win: Win, mut a: bled.app.App, active: bool) -> bool needs { ui.WindowHost } {
     a.prepare()
     a.dot = win.dot(a.w, 1.0)
+    a.px = win.dot(a.w, 0.0)
     win.draw_logo(mut a)
     win.scene.invalidate()
     let kind = win.scene.step_host_with(a, mut win.sh, bled.paint.draw)
