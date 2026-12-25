@@ -1,0 +1,262 @@
+/// What Bled and an agent say to each other, one line of JSON at a time. It's the Agent Client Protocol,
+/// the same one Zed speaks, so every agent that works there works here.
+///
+/// Nothing in this file touches a process or the screen. It only turns lines into values and back, and it
+/// runs in the background, because an agent can send a whole file in one line.
+namespace bled.acp
+
+/// The numbers of our first two questions. Every message you send gets a higher one.
+pub const HELLO: u64 = 1
+pub const OPEN: u64 = 2
+
+@derive(Copy, Eq)
+pub enum Who { Agent, Thought }
+@derive(Copy, Eq)
+pub enum Status { Waiting, Running, Done, Failed }
+
+pub struct Mode { id: str, name: str }
+/// `yes` is true for the kinds that let the agent go on.
+pub struct Choice { id: str, name: str, yes: bool }
+pub struct Step { text: str, status: Status }
+
+/// Something the agent does, like reading a file. In an update only the parts that changed are there.
+pub struct Tool { id: str, title: Option<str>, kind: Option<str>, status: Option<Status>, detail: Option<str> }
+
+pub enum Heard {
+    Ready { embeds: bool, logins: Vec<str> }
+    Opened { session: str, mode: str, modes: Vec<Mode> }
+    Finished { id: u64, reason: str }
+    /// It said no to one of our questions.
+    Refused { id: u64, why: str, login: bool }
+    Text { who: Who, text: str }
+    Tool { tool: Tool }
+    Plan { steps: Vec<Step> }
+    Mode { id: str }
+    /// It wants to be allowed something. `id` is the JSON of its number, which goes back as it came.
+    Permission { id: str, tool: Tool, choices: Vec<Choice> }
+    Read { id: str, path: str, line: u64, limit: u64 }
+    Write { id: str, path: str, text: str }
+    /// A question we have no answer for.
+    Unknown { id: str }
+    Nothing
+}
+
+/// The most text of one tool call we keep. Nobody reads further, and it all has to be wrapped.
+priv const MOST: u64 = 20_000
+
+pub fn hear(line: str) -> Heard {
+    let doc = std.json.Doc.parse(line) catch { _ => { return .Nothing } }
+    let m = doc.root()
+    let method = text_at(m, "method")
+    let id = if m.get("id") is .Some(n) { std.text.from_utf8_lossy(n.raw_bytes()) } else { "" }
+    if method.is_empty() {
+        let n = if m.get("id") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+        if n == 0 { return .Nothing }
+        if m.get("error") is .Some(e) {
+            let why = text_at(e, "message")
+            let code = if e.get("code") is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+            // Many agents hide the real reason in here and only say "Internal error" in the message.
+            if e.get("data") is .Some(d) {
+                let more = if d.as_str() is .Some(s) { s } else { text_at(d, "details") }
+                if !more.is_empty() && more != why { why = if why.is_empty() { more } else { "$why: $more" } }
+            }
+            return .Refused { id: n, why: cut(if why.is_empty() { "it didn't say why" } else { why }), login: code == -32000 }
+        }
+        let Option.Some(r) = m.get("result") else { return .Nothing }
+        if n == HELLO {
+            let embeds = false
+            if r.get("agentCapabilities") is .Some(c) { if c.get("promptCapabilities") is .Some(p) { if p.get("embeddedContext") is .Some(b) { embeds = b.as_bool() ?? false } } }
+            let logins: Vec<str> = []
+            if r.get("authMethods") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(a) { logins.push(text_at(a, "name")) } } }
+            return .Ready { embeds, logins: move logins }
+        }
+        if n == OPEN {
+            let modes: Vec<Mode> = []
+            let mode = ""
+            if r.get("modes") is .Some(all) {
+                mode = text_at(all, "currentModeId")
+                if all.get("availableModes") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { modes.push(Mode { id: text_at(x, "id"), name: text_at(x, "name") }) } } }
+            }
+            return .Opened { session: text_at(r, "sessionId"), mode: move mode, modes: move modes }
+        }
+        return .Finished { id: n, reason: text_at(r, "stopReason") }
+    }
+    let Option.Some(p) = m.get("params") else { return if id.is_empty() { .Nothing } else { .Unknown { id: move id } } }
+    match method {
+        "session/update" => if p.get("update") is .Some(u) { update(u) } else { .Nothing }
+        "session/request_permission" => {
+            let choices: Vec<Choice> = []
+            if p.get("options") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { choices.push(Choice { id: text_at(x, "optionId"), name: text_at(x, "name"), yes: text_at(x, "kind").starts_with("allow") }) } } }
+            let tool = if p.get("toolCall") is .Some(t) { tool_of(t) } else { Tool { id: "", title: .None, kind: .None, status: .None, detail: .None } }
+            .Permission { id: move id, tool: move tool, choices: move choices }
+        }
+        "fs/read_text_file" => .Read { id: move id, path: text_at(p, "path"), line: number_at(p, "line"), limit: number_at(p, "limit") }
+        "fs/write_text_file" => .Write { id: move id, path: text_at(p, "path"), text: text_at(p, "content") }
+        _ => if id.is_empty() { .Nothing } else { .Unknown { id: move id } }
+    }
+}
+
+priv fn update(u: std.json.DocNode) -> Heard {
+    match text_at(u, "sessionUpdate") {
+        "agent_message_chunk" => said(u, .Agent)
+        "agent_thought_chunk" => said(u, .Thought)
+        "tool_call" | "tool_call_update" => .Tool { tool: tool_of(u) }
+        "current_mode_update" => .Mode { id: text_at(u, "currentModeId") }
+        "plan" => {
+            let steps: Vec<Step> = []
+            if u.get("entries") is .Some(list) {
+                for i in 0..list.len() { if list.at(i) is .Some(x) { steps.push(Step { text: text_at(x, "content"), status: match text_at(x, "status") { "completed" => .Done, "in_progress" => .Running, _ => .Waiting } }) } }
+            }
+            .Plan { steps: move steps }
+        }
+        _ => .Nothing
+    }
+}
+
+priv fn said(u: std.json.DocNode, who: Who) -> Heard {
+    let Option.Some(c) = u.get("content") else { return .Nothing }
+    let text = block(c)
+    if text.is_empty() { .Nothing } else { .Text { who, text: move text } }
+}
+
+/// The part of a content block that can be shown as text.
+priv fn block(c: std.json.DocNode) -> str {
+    match text_at(c, "type") {
+        "text" => text_at(c, "text"), "resource_link" => text_at(c, "uri")
+        "resource" => if c.get("resource") is .Some(r) { text_at(r, "uri") } else { "" }
+        "image" => "(a picture)", "audio" => "(a sound)", _ => ""
+    }
+}
+
+priv fn tool_of(t: std.json.DocNode) -> Tool {
+    let status: Option<Status> = match text_at(t, "status") { "pending" => .Some(.Waiting), "in_progress" => .Some(.Running), "completed" => .Some(.Done), "failed" => .Some(.Failed), _ => .None }
+    let out = ""
+    // A command first, whatever the title calls it. The title is only what the agent says about it.
+    if t.get("rawInput") is .Some(r) {
+        if r.is_object() {
+            if r.get("command") is .Some(c) {
+                if c.as_str() is .Some(s) { add(mut out, "$$ $s") }
+                else if c.is_array() { let all = "$$"; for i in 0..c.len() { if c.at(i) is .Some(w) { all.push(" "); all.push(w.as_str() ?? "") } }; add(mut out, all) }
+            }
+            for key in ["file_path", "filePath", "path", "url", "pattern", "query"] { let s = text_at(r, key); if !s.is_empty() { add(mut out, s) } }
+        }
+    }
+    if t.get("locations") is .Some(list) {
+        for i in 0..list.len() { if list.at(i) is .Some(x) { let s = text_at(x, "path"); if !s.is_empty() && !out.contains(s) { add(mut out, s) } } }
+    }
+    if t.get("content") is .Some(list) {
+        for i in 0..list.len() {
+            let Option.Some(x) = list.at(i) else { continue }
+            match text_at(x, "type") {
+                "content" => { if x.get("content") is .Some(c) { add(mut out, block(c)) } }
+                "diff" => { let p = text_at(x, "path"); if !out.contains(p) { add(mut out, p) }; add(mut out, changes(text_at(x, "oldText"), text_at(x, "newText"))) }
+                _ => ()
+            }
+        }
+    }
+    Tool { id: text_at(t, "toolCallId"), title: some(text_at(t, "title")), kind: some(text_at(t, "kind")), status, detail: some(cut(out)) }
+}
+
+priv fn add(mut out: str, s: str) { if s.is_empty() { return }; if !out.is_empty() { out.push("\n") }; out.push(s) }
+priv fn some(s: str) -> Option<str> { if s.is_empty() { .None } else { .Some(s.clone()) } }
+
+priv fn cut(s: str) -> str {
+    if s.len() <= MOST { return s.clone() }
+    let n = MOST
+    while n > 0 && (s.byte(n) & 0xc0) == 0x80 { n -= 1 }
+    "${s[0..n]}\n(${s.len() - n} more bytes that don't fit in here)"
+}
+
+/// The lines two texts don't share, the old ones with a minus and the new ones with a plus. It only skips
+/// what's the same at the start and at the end, which is enough for the small edits agents make.
+pub fn changes(old: str, new: str) -> str {
+    let (a, b) = (lines(old), lines(new))
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && a[n] == b[n] { n += 1 }
+    let m: u64 = 0
+    while m < a.len() - n && m < b.len() - n && a[a.len() - 1 - m] == b[b.len() - 1 - m] { m += 1 }
+    let out = ""
+    for i in n..a.len() - m { add(mut out, "- ${a[i]}") }
+    for i in n..b.len() - m { add(mut out, "+ ${b[i]}") }
+    out
+}
+
+priv fn lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == '\n' { out.push(s[from..i].clone()); from = i + 1 } }
+    if from < s.len() { out.push(s[from..s.len()].clone()) }
+    out
+}
+
+priv fn text_at(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn number_at(n: std.json.DocNode, key: str) -> u64 { if n.get(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+
+// What we say.
+
+/// A server that gives the agent more tools. It's either a program or an address.
+pub struct Server { name: str, command: str, args: Vec<str>, env: Vec<(str, str)>, url: str, headers: Vec<(str, str)>, sse: bool }
+
+/// Some of a file that goes along with a message. Lines count from 1.
+pub struct Scrap { path: str, from: u64, to: u64, text: str }
+
+priv fn q(s: str) -> str { std.json.encode(s) }
+
+pub fn hello() -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$HELLO,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,\"writeTextFile\":true},\"terminal\":false},\"clientInfo\":{\"name\":\"bled\",\"title\":${q(bled.brand.NAME)},\"version\":${q(bled.brand.VERSION)}}}}"
+}
+
+pub fn open(folder: str, servers: [Server]) -> str {
+    let list = ""
+    for s in servers {
+        if !list.is_empty() { list.push(",") }
+        if s.url.is_empty() {
+            let args = ""
+            for a in s.args { if !args.is_empty() { args.push(",") }; args.push(q(a)) }
+            list.push("{\"name\":${q(s.name)},\"command\":${q(s.command)},\"args\":[$args],\"env\":${pairs(s.env.view_of())}}")
+        } else { list.push("{\"type\":\"${if s.sse { "sse" } else { "http" }}\",\"name\":${q(s.name)},\"url\":${q(s.url)},\"headers\":${pairs(s.headers.view_of())}}") }
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$OPEN,\"method\":\"session/new\",\"params\":{\"cwd\":${q(folder)},\"mcpServers\":[$list]}}"
+}
+
+priv fn pairs(all: [(str, str)]) -> str {
+    let out = "["
+    for i in 0..all.len { if i > 0 { out.push(",") }; out.push("{\"name\":${q(all[i].0)},\"value\":${q(all[i].1)}}") }
+    out.push("]")
+    out
+}
+
+/// `embeds` says whether the agent takes pieces of files as such. If not, they go in the text.
+pub fn prompt(id: u64, session: str, text: str, scraps: [Scrap], embeds: bool) -> str {
+    let words = text.clone()
+    let more = ""
+    for s in scraps {
+        let place = "${s.path}:${s.from}-${s.to}"
+        if embeds { more.push(",{\"type\":\"resource\",\"resource\":{\"uri\":${q("${uri(s.path)}#L${s.from}-${s.to}")},\"mimeType\":\"text/plain\",\"text\":${q(s.text)}}}") }
+        else { words.push("\n\n$place\n```\n${s.text}\n```") }
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/prompt\",\"params\":{\"sessionId\":${q(session)},\"prompt\":[{\"type\":\"text\",\"text\":${q(words)}}$more]}}"
+}
+
+pub fn cancel(session: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${q(session)}}}" }
+pub fn set_mode(id: u64, session: str, mode: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":${q(session)},\"modeId\":${q(mode)}}}" }
+
+/// Answers a question about permission. None means the whole turn was stopped.
+pub fn decide(id: str, choice: Option<str>) -> str {
+    let what = if choice is .Some(c) { "{\"outcome\":\"selected\",\"optionId\":${q(c)}}" } else { "{\"outcome\":\"cancelled\"}" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$what}}"
+}
+pub fn give(id: str, text: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":${q(text)}}}" }
+pub fn agree(id: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" }
+pub fn refuse(id: str, code: i64, why: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${q(why)}}}" }
+
+/// `file:///home/me/a%20b.rs`. On Windows a path starts with a letter, and then there's one more slash.
+pub fn uri(path: str) -> str {
+    let out = if path.starts_with("/") { "file://" } else { "file:///" }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '.' || b == '-' || b == '_' || b == '~' || b == ':' { out.push(path[i..i + 1]) }
+        else { let hex = "0123456789ABCDEF"; let (hi, lo) = ((b >> 4).to_u64(), (b & 15).to_u64()); out.push("%"); out.push(hex[hi..hi + 1]); out.push(hex[lo..lo + 1]) }
+    }
+    out
+}
