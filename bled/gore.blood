@@ -96,7 +96,7 @@ fn App.gush(mut a: App) {
     if quiet { return }
     if a.gore.is_flying(now) { a.gore.due = .Some(now + QUICKLY); return }
     // Nobody looks at the cursor while a box is open.
-    if a.conf.cursor == .Plain || a.is_covered() || a.tree.has_keys || a.docs[d].vim.prompt() is .Some(_) { return }
+    if a.conf.cursor == .Plain || a.is_covered() || a.tree.has_keys || a.chat.has_keys || a.docs[d].vim.prompt() is .Some(_) { return }
     if now < a.gore.still + PAUSE { a.gore.due = .Some(a.gore.still + PAUSE) }
     else if now < a.gore.still + PAUSE + a.conf.drip_for * 1_000_000_000 { a.gore.due = .Some(now + SLOWLY) }
 }

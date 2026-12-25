@@ -44,6 +44,11 @@ pub struct Config {
     normal: Vec<Map>
     visual: Vec<Map>
     insert: Vec<Map>
+    /// The agent in the panel. Nothing means you haven't picked one.
+    agent: str = ""
+    /// Agents of your own, and servers with more tools for whichever agent it is.
+    agents: Vec<Helper>
+    servers: Vec<bled.acp.Server>
     /// The first thing that's wrong with the file, if there is one.
     trouble: str = ""
 }
@@ -56,7 +61,10 @@ pub fn Config.shows_fresh(c: Config) -> bool { c.blood && c.fresh }
 /// Pressing `from` types `to` instead.
 pub struct Map { from: Vec<u32>, to: Vec<u32> }
 
-pub fn Config.new() -> Config { Config { normal: [], visual: [], insert: [] } }
+/// An agent somebody wrote into the settings.
+pub struct Helper { name: str, command: str, args: Vec<str>, env: Vec<(str, str)> }
+
+pub fn Config.new() -> Config { Config { normal: [], visual: [], insert: [], agents: [], servers: [] } }
 
 pub fn place() -> Option<str> needs { std.sys.Env } { if bled.home.config() is .Some(d) { .Some("$d/config.toml") } else { .None } }
 
@@ -99,6 +107,9 @@ pub fn parse(text: str) -> Config {
                 match word { "on" => { c.numbers = .On }, "relative" => { c.numbers = .Relative }, "off" => { c.numbers = .Off }, _ => c.wrong("line_numbers", "\"on\", \"relative\" or \"off\"") }
             }
             "spaces" => { if e.value is .Bool { v } { c.spaces = v } else { c.wrong("spaces", "true or false") } }
+            "agent" => { if e.value is .Str { v } { c.agent = v.clone() } else { c.wrong("agent", "a name in quotes") } }
+            "agents" => { if e.value is .Table { entries: list } { for x in list { c.helper(x) } } else { c.wrong("agents", "a table") } }
+            "mcp" => { if e.value is .Table { entries: list } { for x in list { c.server(x) } } else { c.wrong("mcp", "a table") } }
             "colors" => { if e.value is .Table { entries: list } { for x in list { c.color(x) } } else { c.wrong("colors", "a table") } }
             "keys" => {
                 if e.value is .Table { entries: list } {
@@ -120,6 +131,56 @@ pub fn parse(text: str) -> Config {
 }
 
 priv fn Config.wrong(mut c: Config, name: str, want: str) { if c.trouble.is_empty() { c.trouble = "config.toml: $name has to be $want" } }
+
+priv fn words(v: toml.Value) -> Option<Vec<str>> {
+    let .Array { items } = v else { return .None }
+    let out: Vec<str> = []
+    for x in items { if x is .Str { v: s } { out.push(s.clone()) } else { return .None } }
+    .Some(move out)
+}
+
+priv fn pairs(v: toml.Value) -> Option<Vec<(str, str)>> {
+    let .Table { entries } = v else { return .None }
+    let out: Vec<(str, str)> = []
+    for x in entries { if x.value is .Str { v: s } { out.push((x.key.clone(), s.clone())) } else { return .None } }
+    .Some(move out)
+}
+
+priv fn Config.helper(mut c: Config, e: toml.Entry) {
+    let h = Helper { name: e.key.clone(), command: "", args: [], env: [] }
+    let at = "agents.${e.key}"
+    let .Table { entries } = e.value else { c.wrong(at, "a table"); return }
+    for x in entries {
+        match x.key {
+            "command" => { if x.value is .Str { v } { h.command = v.clone() } else { c.wrong("$at.command", "a name in quotes") } }
+            "args" => { if words(x.value) is .Some(v) { h.args = move v } else { c.wrong("$at.args", "a list of texts") } }
+            "env" => { if pairs(x.value) is .Some(v) { h.env = move v } else { c.wrong("$at.env", "a table of texts") } }
+            _ => c.wrong(at, "made of command, args and env")
+        }
+    }
+    if h.command.is_empty() { c.wrong(at, "given a command") } else { c.agents.push(move h) }
+}
+
+priv fn Config.server(mut c: Config, e: toml.Entry) {
+    let s = bled.acp.Server { name: e.key.clone(), command: "", args: [], env: [], url: "", headers: [], sse: false }
+    let at = "mcp.${e.key}"
+    let on = true
+    let .Table { entries } = e.value else { c.wrong(at, "a table"); return }
+    for x in entries {
+        match x.key {
+            "command" => { if x.value is .Str { v } { s.command = v.clone() } else { c.wrong("$at.command", "a name in quotes") } }
+            "url" => { if x.value is .Str { v } { s.url = v.clone() } else { c.wrong("$at.url", "an address in quotes") } }
+            "args" => { if words(x.value) is .Some(v) { s.args = move v } else { c.wrong("$at.args", "a list of texts") } }
+            "env" => { if pairs(x.value) is .Some(v) { s.env = move v } else { c.wrong("$at.env", "a table of texts") } }
+            "headers" => { if pairs(x.value) is .Some(v) { s.headers = move v } else { c.wrong("$at.headers", "a table of texts") } }
+            "sse" => { if x.value is .Bool { v } { s.sse = v } else { c.wrong("$at.sse", "true or false") } }
+            "on" => { if x.value is .Bool { v } { on = v } else { c.wrong("$at.on", "true or false") } }
+            _ => c.wrong(at, "made of command, args and env, or of url and headers")
+        }
+    }
+    if s.command.is_empty() == s.url.is_empty() { c.wrong(at, "given either a command or a url"); return }
+    if on { c.servers.push(move s) }
+}
 
 priv fn look(v: toml.Value) -> Option<Look> {
     let .Str { v: s } = v else { return .None }
@@ -256,6 +317,10 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # How many milliseconds after d, c or y the hints appear.
 # aim_delay = 200
 
+# Who answers in the panel behind Space a: \"claude\", \"codex\", \"gemini\", \"opencode\", \"copilot\" or one of
+# your own from [agents] below.
+# agent = \"claude\"
+
 [colors]
 # background = \"#140306\"
 # text = \"#f4ddd6\"
@@ -280,6 +345,20 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 
 [keys.visual]
 # \"ctrl-c\" = '\"+y'
+
+# An agent of your own. It has to speak the Agent Client Protocol.
+# [agents.mine]
+# command = \"my-agent\"
+# args = [\"--acp\"]
+
+# Servers that give the agent more tools. $$NAME is taken from the environment, so no password has to be here.
+# [mcp.files]
+# command = \"npx\"
+# args = [\"-y\", \"some-mcp-server\"]
+# env = { TOKEN = \"$$MY_TOKEN\" }
+# [mcp.docs]
+# url = \"https://example.com/mcp\"
+# headers = { Authorization = \"Bearer $$MY_TOKEN\" }
 "
 
 /// How a file is indented, from its first lines. None if it doesn't show.

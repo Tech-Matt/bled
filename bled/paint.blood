@@ -44,6 +44,7 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: a.menu_h(), w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
         }
         if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.top_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
+        if a.chat.on { let b = a.chat_box(); place(mut v, 15, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => chatter(mut v, a, b) }) }
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
         if a.menu_h() > 0.0 { place(mut v, 6, Spot { x: 0.0, y: 0.0, w: a.w, h: a.menu_h() - 1.0 }, ground, { mut v => menus(mut v, a) }) }
         if a.options.on {
@@ -129,6 +130,12 @@ priv fn icon(mut v: ui.View<u8>, n: u64, on: bool, x: f32, y: f32, hex: u32) {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 2.8, y + 5.2, 10.4, 10.4), fill: bled.theme.ink(hex), radius: 5.2 })
             // Crossed out while there's none.
             if !on { for k in 0..27u64 { let d = k.to_f32() * 0.6; rect(mut v, x + d - 0.5, y + 15.6 - d, 2.4, 2.4, 0x140306) }; for k in 0..27u64 { let d = k.to_f32() * 0.6; rect(mut v, x + d, y + 15.6 - d, 1.3, 1.3, hex) } }
+        }
+        5 => {
+            // A speech bubble.
+            outline(mut v, x, y + 1.0, 16.0, 11.5, 3.0, hex)
+            for k in 0..4u64 { rect(mut v, x + 3.5, y + 12.0 + k.to_f32(), 4.0 - k.to_f32(), 1.0, hex) }
+            for k in 0..3u64 { rect(mut v, x + 4.0 + k.to_f32() * 3.25, y + 6.0, 1.5, 1.5, hex) }
         }
         _ => { for k in 0..3u64 { let yy = y + 3.0 + k.to_f32() * 4.5; rect(mut v, x + 1.0, yy, 14.0, 1.5, hex); round(mut v, x + (if k == 1 { 9.0 } else { 3.0 }), yy - 1.75, 4.0, 5.0, hex) } }
     }
@@ -432,7 +439,7 @@ priv fn frame(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, hex: 
 }
 
 /// The cursor of the pane with the keys, in the window with the keys.
-priv fn is_live(a: bled.app.App, p: bled.pane.Pane) -> bool { a.focused && p.active && !a.finder.on && !a.tree.has_keys && a.docs[p.doc].vim.prompt() is .None }
+priv fn is_live(a: bled.app.App, p: bled.pane.Pane) -> bool { a.focused && p.active && !a.finder.on && !a.tree.has_keys && !a.chat.has_keys && a.docs[p.doc].vim.prompt() is .None }
 priv fn is_thin(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && (a.docs[p.doc].vim.mode == .Insert || a.docs[p.doc].vim.mode == .Replace) }
 priv fn is_solid(a: bled.app.App, p: bled.pane.Pane) -> bool { is_live(a, p) && !is_thin(a, p) }
 

@@ -1,0 +1,119 @@
+/// Paints the panel with the agent.
+namespace bled.paint
+
+fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
+    let t = a.theme
+    let c = a.chat
+    let g = Grid { dot: a.dot, ox: b.x, oy: b.y }
+    let pad = bled.pane.PAD
+    let y0 = (bled.app.TALK_H - a.line_h) / 2.0
+    rect(mut v, 0.0, bled.app.TALK_H - 1.0, b.w, 1.0, t.edge)
+    let hot: Option<bled.app.Part> = if a.hover is .Talk { what } { .Some(what) } else { .None }
+    cross(mut v, b.w - bled.app.CROSS_W, 0.0, bled.app.CROSS_W, bled.app.TALK_H - 1.0, hot == .Some(.Close), t.gutter_now, t)
+    if a.is_picking() { put(mut v, a, pad, y0, "Agent", t.text); pick(mut v, a, b, hot); return }
+    put(mut v, a, pad, y0, c.name, if c.has_keys { t.keyword } else if hot == .Some(.Who) { t.text } else { t.comment })
+    let x = pad + (cells(c.name) + 1).to_f32() * a.cell_w
+    let what = match c.state { .Starting => "starting…", .Off => "not running", _ => c.mode_name() }
+    put(mut v, a, x, y0, what, if hot == .Some(.Mode) { t.text } else { t.comment })
+    put(mut v, a, b.w - bled.app.CROSS_W - 4.0 * a.cell_w, y0, "New", if hot == .Some(.New) { t.text } else { t.comment })
+
+    // The conversation. Only the entries that show get painted.
+    let foot = a.foot_y()
+    let top = c.top()
+    let y: u64 = 0
+    for i in 0..c.list.len() {
+        let e = c.list[i]
+        let all = e.rows.len()
+        let h = e.shown()
+        if y + h > top && y < top + c.room { entry(mut v, a, g, i, y.to_i64() - top.to_i64(), h, all > h) }
+        y += h + 1
+    }
+    if c.list.is_empty() { put(mut v, a, pad, bled.app.TALK_H + 6.0, "It works in ${bled.brand.leaf(a.root)}", t.comment) }
+    if c.up > 0 { let s = "${c.up} more below"; put(mut v, a, b.w - pad - cells(s).to_f32() * a.cell_w, foot - a.line_h, s, t.gutter_now) }
+
+    // The part at the bottom. The line over it runs with blood while the agent is at work.
+    rect(mut v, 0.0, foot, b.w, 1.0, if c.has_keys { t.gutter } else { t.edge })
+    if c.is_busy() { if a.conf.blood { stroke(mut v, g, c.turn + 11, pad, foot - 2.0, b.w - pad * 2.0, t.ink) } else { rect(mut v, 0.0, foot, b.w, 2.0, t.ink) } }
+    let line = foot + 6.0
+    if !c.asks.is_empty() {
+        put(mut v, a, pad, line, "Is that all right?", t.number)
+        line += a.line_h
+        for n in 0..c.asks[0].choices.len() {
+            let ch = c.asks[0].choices[n]
+            if hot == .Some(.Choice { n }) { rect(mut v, 0.0, line, b.w, a.line_h, t.select) }
+            put(mut v, a, pad, line, "${n + 1}", t.number)
+            put(mut v, a, pad + a.cell_w * 3.0, line, clip(ch.name, a.chat_cols() - 3), if ch.yes { t.text } else { t.keyword })
+            line += a.line_h
+        }
+    }
+    if !c.scraps.is_empty() {
+        let s = ""
+        for p in c.scraps { if !s.is_empty() { s.push("  ") }; s.push("${bled.brand.leaf(p.path)}:${p.from}-${p.to}") }
+        put(mut v, a, pad, line, clip(s, a.chat_cols()), if hot == .Some(.Scraps) { t.text } else { t.string })
+        line += a.line_h
+    }
+    let (rows, at, col) = a.typing()
+    let (_, _, room) = a.foot_rows()
+    let first = if at >= room { at + 1 - room } else { 0 }
+    if c.input.is_empty() {
+        let s = if !c.asks.is_empty() { "Press the number, or Escape to stop" } else if c.state == .Busy { "Escape stops it" } else if c.state == .Off { "Enter starts it" } else { "What should it do?" }
+        put(mut v, a, pad + a.cell_w * 1.5, line, s, t.comment)
+    }
+    for n in first..std.num.min(first + room, rows.len()) { put(mut v, a, pad, line + (n - first).to_f32() * a.line_h, c.input[rows[n].from..rows[n].to], t.text) }
+    if c.has_keys && a.focused { rect(mut v, pad + col.to_f32() * a.cell_w, line + (at - first).to_f32() * a.line_h, 2.0, a.line_h, t.cursor) }
+}
+
+priv fn clip(s: str, room: u64) -> str {
+    if cells(s) <= room || room < 2 { return s.clone() }
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.chars(s) { let k: u32 = c; if n + 2 > room { break }; out.push_scalar(k); n += 1 }
+    "$out…"
+}
+
+/// One thing that was said or done. `at` is the line it starts on, which can be above the window.
+priv fn entry(mut v: ui.View<u8>, a: bled.app.App, g: Grid, i: u64, at: i64, h: u64, more: bool) {
+    let t = a.theme
+    let c = a.chat
+    let e = c.list[i]
+    let pad = bled.pane.PAD
+    let base = bled.app.TALK_H + 6.0
+    for k in 0..h {
+        let n = at + k.to_i64()
+        if n < 0 || n >= c.room.to_i64() { continue }
+        let y = base + n.to_f32() * a.line_h
+        let r = e.rows[k]
+        let hex = match e.kind {
+            .You => t.text, .Thought => t.comment, .Note => t.number, .Plan => t.string
+            .Tool => if k == 0 { if e.status == .Failed { t.removed } else { t.function } } else { t.comment }
+            .Agent => t.text
+        }
+        match r.look { .Head => { hex = t.keyword }, .Code => { hex = t.string }, .Old => { hex = t.removed }, .New => { hex = t.added }, .Quiet => { hex = t.comment }, .Plain => () }
+        // What you said stands on a darker ground, so you find it again in a long conversation.
+        if e.kind == .You { rect(mut v, 0.0, y, a.chat_w(), a.line_h, t.line); rect(mut v, 0.0, y, 3.0, a.line_h, t.ink) }
+        if e.kind == .Tool && (k == 0 || e.asking) { rect(mut v, 0.0, y, 3.0, a.line_h, match e.status { .Done => t.added, .Failed => t.removed, _ => t.number }) }
+        if r.to > r.from { put(mut v, a, pad, y, e.text[r.from..r.to], hex) }
+        if k == 0 && !e.verdict.is_empty() { let s = clip(e.verdict, 24); if r.to - r.from + cells(s) + 2 < a.chat_cols() { put(mut v, a, a.chat_w() - pad - cells(s).to_f32() * a.cell_w, y, s, t.comment) } }
+        if more && k + 1 == h { put(mut v, a, a.chat_w() - pad - a.cell_w, y, "▾", t.gutter_now) }
+    }
+}
+
+/// The list of agents, before there's one.
+priv fn pick(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area, hot: Option<bled.app.Part>) {
+    let t = a.theme
+    let pad = bled.pane.PAD
+    put(mut v, a, pad, bled.app.TALK_H + a.line_h * 0.7, "Who do you want to work with?", t.text)
+    let top = bled.app.TALK_H + a.line_h * 2.5
+    for n in 0..a.agent_count() {
+        let y = top + n.to_f32() * a.item_h()
+        let (name, about) = a.agent_name(n)
+        if n == a.chat.pick || hot == .Some(.Pick { n }) { rect(mut v, 0.0, y, b.w, a.item_h(), if n == a.chat.pick { t.select } else { t.line }) }
+        put(mut v, a, pad, y + 3.0, name, t.keyword)
+        put(mut v, a, pad + a.cell_w * 12.0, y + 3.0, about, if n == a.chat.pick { t.raised(t.comment) } else { t.comment })
+    }
+    let y = top + a.agent_count().to_f32() * a.item_h() + a.line_h
+    let rows: Vec<bled.chat.Row> = []
+    let s = "The agent is a program of its own, and it uses the account you have with it. claude and codex get downloaded by npx the first time. Servers for more tools go under [mcp] in the settings."
+    bled.chat.fold(mut rows, s, 0, a.chat_cols(), .Plain)
+    for k in 0..rows.len() { put(mut v, a, pad, y + k.to_f32() * a.line_h, s[rows[k].from..rows[k].to], t.comment) }
+}
