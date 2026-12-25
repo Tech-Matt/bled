@@ -88,3 +88,42 @@ pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str) needs { ui.WindowH
     std.sys.Stdio.eprintln("window ${a.w} x ${a.h} pt, ${size.w} x ${size.h} px, cell ${a.cell_w}")
     if !win.sh.screenshot(out) { std.sys.Stdio.eprintln("no screenshot") }
 }
+
+/// Times the rope on a 100 MB text, with no window.
+pub fn text() needs { std.sys.Clock, std.sys.Stdio } {
+    let line = "    let total = rows.iter().map(|r| r.len()).sum::<usize>(); // a line like any other\n"
+    let big = std.bytes.Bytes.with_capacity(100_000_000)
+    while big.len() + line.len() <= 100_000_000 { big.push_str(line) }
+
+    let t0 = std.sys.Clock.now()
+    let r = bled.text.Rope.from_bytes(big.view_of())
+    std.sys.Stdio.eprintln("load 100 MB: ${(std.sys.Clock.now() - t0) / 1_000_000} ms, ${r.line_count()} lines")
+
+    let typed: Vec<u64> = Vec.with_capacity(10_000)
+    for i in 0..10_000u64 {
+        let at = (i * 7919 % 1000) * 100_000
+        let t = std.sys.Clock.now()
+        r.insert(at, "x")
+        typed.push(std.sys.Clock.now() - t)
+    }
+    nanos("type one letter", mut typed)
+
+    let found: Vec<u64> = Vec.with_capacity(10_000)
+    let sum: u64 = 0
+    for i in 0..10_000u64 {
+        let t = std.sys.Clock.now()
+        sum += r.line_start(i * 7919 % r.line_count())
+        found.push(std.sys.Clock.now() - t)
+    }
+    nanos("find a line", mut found)
+
+    let t1 = std.sys.Clock.now()
+    r.delete(1000, r.len() - 1000)
+    std.sys.Stdio.eprintln("delete nearly all of it: ${(std.sys.Clock.now() - t1) / 1000} us (${sum % 10})")
+}
+
+priv fn nanos(name: str, mut ns: Vec<u64>) needs { std.sys.Stdio } {
+    ns.sort()
+    let n = ns.len()
+    std.sys.Stdio.eprintln("$name: p50=${ns[n / 2]}ns p99=${ns[n * 99 / 100]}ns max=${ns[n - 1]}ns")
+}

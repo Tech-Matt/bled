@@ -1,0 +1,72 @@
+namespace bled.text_tests
+
+priv fn all(b: bled.text.Buffer) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    b.rope.read(0, b.rope.len(), mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn edit(mut b: bled.text.Buffer, from: u64, to: u64, text: str) {
+    b.begin([bled.text.Sel { anchor: from, head: from }])
+    b.replace(from, to, text)
+    b.commit([bled.text.Sel { anchor: to, head: to }])
+}
+
+test "undo and redo walk back and forth and bring the cursors along" {
+    let b = bled.text.Buffer.from_bytes("one two")
+    edit(mut b, 0, 3, "1")
+    edit(mut b, 2, 5, "2")
+    assert all(b) == std.bytes.of_str("1 2")
+    assert b.undo() is .Some(s) && s[0].head == 2
+    assert all(b) == std.bytes.of_str("1 two")
+    assert b.undo() is .Some(_)
+    assert b.undo() is .None
+    assert !b.is_dirty()
+    assert b.redo() is .Some(s) && s[0].head == 3
+    assert b.redo() is .Some(_)
+    assert b.redo() is .None
+    assert all(b) == std.bytes.of_str("1 2")
+}
+
+test "a typed word is one step, and an empty step is none" {
+    let b = bled.text.Buffer.from_bytes("")
+    b.begin([bled.text.Sel {}])
+    for i in 0..5u64 { b.replace(i, i, "x") }
+    b.commit([bled.text.Sel {}])
+    b.begin([bled.text.Sel {}])
+    b.commit([bled.text.Sel {}])
+    assert b.steps.len() == 2
+    assert b.steps[1].changes.len() == 1
+}
+
+/// Edits, undoes and redoes at random, remembering what the text was at every step. Going back to
+/// any of them, on any branch, has to give exactly that text.
+test "every step in the tree can be reached again" {
+    let d = Dice { s: 5 }
+    let b = bled.text.Buffer.from_bytes("the start\n")
+    let seen: Vec<Vec<u8>> = [all(b)]
+    let wrong: u64 = 0
+    for _i in 0..400u64 {
+        let what = d.roll(5)
+        if what == 0 { let _ = b.undo() } else if what == 1 { let _ = b.redo() } else {
+            let old = b.steps.len()
+            b.begin([bled.text.Sel {}])
+            for _k in 0..(1 + d.roll(3)) {
+                let flat = all(b)
+                let from = floor(flat, d.roll(flat.len() + 1))
+                let to = floor(flat, std.num.min(from + d.roll(9), flat.len()))
+                b.replace(from, std.num.max(from, to), some_text(mut d, 6))
+            }
+            b.commit([bled.text.Sel {}])
+            if b.steps.len() > old { seen.push(all(b)) }
+        }
+        if all(b) != seen[b.now] { wrong += 1 }
+    }
+    for _i in 0..300u64 {
+        let to = d.roll(b.steps.len())
+        b.go_to(to)
+        if b.now != to || all(b) != seen[to] { wrong += 1 }
+    }
+    assert wrong == 0
+    assert b.rope.is_sound()
+}

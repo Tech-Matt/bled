@@ -1,0 +1,117 @@
+namespace bled.text_tests
+
+struct Dice { s: u64 }
+
+fn Dice.roll(mut d: Dice, n: u64) -> u64 {
+    d.s = (d.s * 6364136223 + 1442695041) % 1000000007
+    d.s / 7 % n
+}
+
+priv fn some_text(mut d: Dice, most: u64) -> str {
+    let s = ""
+    for _i in 0..d.roll(most) {
+        s.push(match d.roll(9) { 0 => "\n", 1 => "é", 2 => "→", 3 => "🩸", 4 => " ", _ => "ab" })
+    }
+    s
+}
+
+/// The same edits on a flat string, the slow and obviously right way.
+priv fn flat_edit(old: Vec<u8>, from: u64, to: u64, text: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(old.view_of()[0..from])
+    out.push_str(text)
+    out.push_bytes(old.view_of()[to..old.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn floor(b: Vec<u8>, at: u64) -> u64 {
+    let i = at
+    while i > 0 && i < b.len() && (b[i] & 0xc0) == 0x80 { i -= 1 }
+    i
+}
+
+/// Counts what goes wrong over `steps` random edits, comparing with a flat string each time.
+priv fn torture(seed: u64, cap: u64, steps: u64) -> u64 {
+    let d = Dice { s: seed }
+    let r = bled.text.Rope.with_cap(cap)
+    let flat: Vec<u8> = []
+    let wrong: u64 = 0
+    for step in 0..steps {
+        let a = floor(flat, d.roll(flat.len() + 1))
+        let b = floor(flat, d.roll(flat.len() + 1))
+        let from = std.num.min(a, b)
+        // Mostly small deletions, with a big one now and then to make whole branches disappear.
+        let to = if d.roll(12) == 0 { std.num.max(a, b) } else { floor(flat, std.num.min(from + d.roll(6), flat.len())) }
+        let text = some_text(mut d, if d.roll(10) == 0 { 300 } else { 12 })
+        r.delete(from, std.num.max(from, to))
+        r.insert(from, text)
+        flat = flat_edit(flat, from, std.num.max(from, to), text)
+        if !r.is_sound() || r.len() != flat.len() { wrong += 1 }
+        if step % 8 == 0 { wrong += compare(mut d, r, flat) }
+    }
+    wrong
+}
+
+priv fn compare(mut d: Dice, r: bled.text.Rope, flat: Vec<u8>) -> u64 {
+    let wrong: u64 = 0
+    let all = std.bytes.Bytes.new()
+    r.read(0, r.len(), mut all)
+    if std.bytes.Bytes.into_vec(move all) != flat { wrong += 1 }
+    // Every leaf has to start with a whole character, or drawing a chunk would show half of one.
+    let at: u64 = 0
+    while at < r.len() {
+        let c = r.chunk(at)
+        if (c[0] & 0xc0) == 0x80 { wrong += 1 }
+        at += c.len
+    }
+    let line: u64 = 0
+    if r.line_start(0) != 0 { wrong += 1 }
+    for i in 0..flat.len() {
+        if flat[i] == '\n' {
+            if r.line_end(line) != i || r.line_start(line + 1) != i + 1 { wrong += 1 }
+            line += 1
+        }
+    }
+    if r.line_count() != line + 1 || r.line_end(line) != flat.len() { wrong += 1 }
+    for _k in 0..5u64 {
+        let at = d.roll(flat.len() + 1)
+        if r.before(at) != bled.text.Sum.of(flat.view_of()[0..at]) { wrong += 1 }
+        if at < flat.len() && r.byte(at) != flat[at] { wrong += 1 }
+    }
+    wrong
+}
+
+test "random edits on a rope match the same edits on a flat string" {
+    assert torture(1, 24, 1200) == 0
+    assert torture(2, 40, 1200) == 0
+    assert torture(3, 2048, 600) == 0
+}
+
+test "loading a file at once gives the same text as typing it" {
+    let d = Dice { s: 99 }
+    let text = ""
+    for _i in 0..60u64 { text.push(some_text(mut d, 3000)) }
+    let r = bled.text.Rope.from_bytes(text)
+    assert r.is_sound()
+    assert r.len() == text.len()
+    assert compare(mut d, r, std.bytes.of_str(text)) == 0
+}
+
+test "bytes that aren't UTF-8 survive" {
+    let raw: Vec<u8> = []
+    for i in 0..5000u64 { raw.push((0x80 + i % 0x40).to_u8()) }
+    let r = bled.text.Rope.with_cap(24)
+    r.insert(0, raw.view_of())
+    let out = std.bytes.Bytes.new()
+    r.read(0, r.len(), mut out)
+    assert std.bytes.Bytes.into_vec(move out) == raw
+    assert r.is_sound()
+}
+
+test "typing in a warm rope doesn't touch the heap" {
+    let r = bled.text.Rope.from_bytes("fn main() {}\n")
+    let before = std.perf.heap_allocs()
+    for i in 0..200u64 { r.insert(11 + i, "x") }
+    r.delete(11, 211)
+    assert std.perf.heap_allocs() == before
+}

@@ -1,0 +1,452 @@
+namespace bled.text
+
+/// What a stretch of text adds up to. `units` are UTF-16 code units, which is how language servers
+/// count columns.
+@derive(Copy, Eq, Show)
+pub struct Sum {
+    bytes: u64 = 0
+    /// How many newlines, so one less than the number of lines.
+    lines: u64 = 0
+    units: u64 = 0
+}
+
+pub fn Sum.of(b: [u8]) -> Sum {
+    let units: u64 = 0
+    for c in b { units += (if (c & 0xc0) != 0x80 { 1 } else { 0 }) + (if c >= 0xf0 { 1 } else { 0 }) }
+    Sum { bytes: b.len, lines: std.bytes.count_byte(b, '\n'), units }
+}
+
+pub fn Sum.plus(a: Sum, b: Sum) -> Sum {
+    Sum { bytes: a.bytes + b.bytes, lines: a.lines + b.lines, units: a.units + b.units }
+}
+
+priv const WIDE: u64 = 16
+
+struct Inner {
+    n: u64 = 0
+    kids: [u32; 16] = [0; 16]
+    sums: [Sum; 16] = [Sum {}; 16]
+}
+
+/// The text of a buffer: a B-tree whose leaves are small pieces of the file.
+///
+/// In one flat string, typing at the top of a 100 MB file moves 100 MB for every letter. Here an
+/// edit touches one leaf and the few nodes above it. Every node knows how many bytes and newlines
+/// are below it, so finding line 900,000 takes a handful of steps too.
+///
+/// Leaves hold bytes, not `str`, so a file that isn't quite UTF-8 can still be opened and saved.
+/// Valid characters are never cut in two, though: each leaf starts at the start of one.
+pub struct Rope {
+    inner: Vec<Inner>
+    leaves: Vec<std.bytes.Bytes>
+    free_inner: Vec<u32>
+    free_leaves: Vec<u32>
+    root: u32
+    /// How many levels of `inner` sit above the leaves. At 0 the root is a leaf itself.
+    height: u64
+    total: Sum
+    /// The most bytes one leaf can hold. The tests shrink it to get deep trees from short texts.
+    cap: u64
+}
+
+pub fn Rope.new() -> Rope { Rope.with_cap(2048) }
+
+pub fn Rope.with_cap(cap: u64) -> Rope {
+    let r = Rope { inner: [], leaves: [], free_inner: [], free_leaves: [], root: 0, height: 0, total: Sum {}, cap }
+    r.root = r.new_leaf()
+    r
+}
+
+pub fn Rope.from_bytes(b: [u8]) -> Rope {
+    let r = Rope.new()
+    r.fill(b)
+    r
+}
+
+pub fn Rope.len(r: Rope) -> u64 { r.total.bytes }
+pub fn Rope.line_count(r: Rope) -> u64 { r.total.lines + 1 }
+
+priv fn Rope.new_leaf(mut r: Rope) -> u32 {
+    if r.free_leaves.len() > 0 {
+        let id = r.free_leaves[r.free_leaves.len() - 1]
+        r.free_leaves.truncate(r.free_leaves.len() - 1)
+        return id
+    }
+    r.leaves.push(std.bytes.Bytes.with_capacity(r.cap))
+    (r.leaves.len() - 1).to_u32()
+}
+
+priv fn Rope.new_inner(mut r: Rope) -> u32 {
+    if r.free_inner.len() > 0 {
+        let id = r.free_inner[r.free_inner.len() - 1]
+        r.free_inner.truncate(r.free_inner.len() - 1)
+        r.inner[id.to_u64()].n = 0
+        return id
+    }
+    r.inner.push(Inner {})
+    (r.inner.len() - 1).to_u32()
+}
+
+/// Gives a node and everything below it back for reuse.
+priv fn Rope.release(mut r: Rope, id: u32, level: u64) {
+    let i = id.to_u64()
+    if level == 0 {
+        r.leaves[i].clear()
+        r.free_leaves.push(id)
+        return
+    }
+    for k in 0..r.inner[i].n {
+        let kid = r.inner[i].kids[k]
+        r.release(kid, level - 1)
+    }
+    r.free_inner.push(id)
+}
+
+/// The largest cut at or below `at` that doesn't split a character. Broken UTF-8 can have any
+/// number of continuation bytes in a row, so after three we give up and cut where asked.
+priv fn cut(b: [u8], at: u64) -> u64 {
+    if at >= b.len { return b.len }
+    let i = at
+    while i > 0 && at - i < 4 && (b[i] & 0xc0) == 0x80 { i -= 1 }
+    if at - i > 3 || i == 0 { at } else { i }
+}
+
+/// Builds the tree for a whole file at once, bottom up. Much faster than inserting piece by piece,
+/// and the leaves are left a quarter empty so the first edits don't have to split them.
+priv fn Rope.fill(mut r: Rope, b: [u8]) {
+    if b.len == 0 { return }
+    let want = r.cap * 3 / 4
+    let ids: Vec<u32> = []
+    let sums: Vec<Sum> = []
+    let at: u64 = 0
+    while at < b.len {
+        let rest = b[at..b.len]
+        let n = cut(rest, want)
+        let id = if at == 0 { r.root } else { r.new_leaf() }
+        r.leaves[id.to_u64()].push_bytes(rest[0..n])
+        ids.push(id)
+        sums.push(Sum.of(rest[0..n]))
+        at += n
+    }
+    while ids.len() > 1 {
+        let up: Vec<u32> = []
+        let up_sums: Vec<Sum> = []
+        for k in 0..ids.len() {
+            if k % WIDE == 0 { up.push(r.new_inner()); up_sums.push(Sum {}) }
+            let last = up.len() - 1
+            let node = up[last].to_u64()
+            r.inner[node].kids[k % WIDE] = ids[k]
+            r.inner[node].sums[k % WIDE] = sums[k]
+            r.inner[node].n = k % WIDE + 1
+            up_sums[last] = up_sums[last].plus(sums[k])
+        }
+        ids = move up
+        sums = move up_sums
+        r.height += 1
+    }
+    r.root = ids[0]
+    r.total = sums[0]
+}
+
+pub fn Rope.insert(mut r: Rope, at: u64, text: [u8]) {
+    assert at <= r.total.bytes
+    // Half a leaf at a time, so a full leaf only ever has to split once to make room.
+    let most = r.cap / 2 - 4
+    let done: u64 = 0
+    while done < text.len {
+        let rest = text[done..text.len]
+        let n = cut(rest, most)
+        let piece = rest[0..n]
+        let sum = Sum.of(piece)
+        if r.put(r.root, r.height, at + done, piece, sum) is .Some(right) {
+            let up = r.new_inner()
+            let u = up.to_u64()
+            r.inner[u].n = 2
+            r.inner[u].kids[0] = r.root
+            r.inner[u].sums[0] = Sum {
+                bytes: r.total.bytes + sum.bytes - right.sum.bytes,
+                lines: r.total.lines + sum.lines - right.sum.lines,
+                units: r.total.units + sum.units - right.sum.units,
+            }
+            r.inner[u].kids[1] = right.id
+            r.inner[u].sums[1] = right.sum
+            r.root = up
+            r.height += 1
+        }
+        r.total = r.total.plus(sum)
+        done += n
+    }
+}
+
+/// A new node that has to go right after the one that split.
+@derive(Copy)
+struct Split { id: u32, sum: Sum }
+
+priv fn minus(a: Sum, b: Sum) -> Sum {
+    Sum { bytes: a.bytes - b.bytes, lines: a.lines - b.lines, units: a.units - b.units }
+}
+
+priv fn Rope.put(mut r: Rope, id: u32, level: u64, at: u64, piece: [u8], sum: Sum) -> Option<Split> {
+    let i = id.to_u64()
+    if level == 0 { return r.put_leaf(i, at, piece) }
+    // At the seam between two kids the text goes at the end of the left one, which is where the
+    // letter before it went, so typing keeps filling the same leaf.
+    let k: u64 = 0
+    let off = at
+    while k + 1 < r.inner[i].n && off > r.inner[i].sums[k].bytes { off -= r.inner[i].sums[k].bytes; k += 1 }
+    let kid = r.inner[i].kids[k]
+    let grown = r.inner[i].sums[k].plus(sum)
+    let .Some(right) = r.put(kid, level - 1, off, piece, sum) else {
+        r.inner[i].sums[k] = grown
+        return .None
+    }
+    r.inner[i].sums[k] = minus(grown, right.sum)
+    if r.inner[i].n < WIDE {
+        r.add_kid(i, k + 1, right)
+        return .None
+    }
+    let next = r.new_inner()
+    let j = next.to_u64()
+    let half = WIDE / 2
+    let moved = Sum {}
+    for m in half..WIDE {
+        r.inner[j].kids[m - half] = r.inner[i].kids[m]
+        r.inner[j].sums[m - half] = r.inner[i].sums[m]
+        moved = moved.plus(r.inner[i].sums[m])
+    }
+    r.inner[j].n = WIDE - half
+    r.inner[i].n = half
+    if k + 1 <= half { r.add_kid(i, k + 1, right) } else {
+        r.add_kid(j, k + 1 - half, right)
+        moved = moved.plus(right.sum)
+    }
+    .Some(Split { id: next, sum: moved })
+}
+
+priv fn Rope.add_kid(mut r: Rope, i: u64, k: u64, s: Split) {
+    let m = r.inner[i].n
+    while m > k {
+        r.inner[i].kids[m] = r.inner[i].kids[m - 1]
+        r.inner[i].sums[m] = r.inner[i].sums[m - 1]
+        m -= 1
+    }
+    r.inner[i].kids[k] = s.id
+    r.inner[i].sums[k] = s.sum
+    r.inner[i].n += 1
+}
+
+priv fn Rope.put_leaf(mut r: Rope, i: u64, at: u64, piece: [u8]) -> Option<Split> {
+    if r.leaves[i].len() + piece.len <= r.cap {
+        open_gap(mut r.leaves[i], at, piece)
+        return .None
+    }
+    let half = cut(r.leaves[i].view_of(), r.leaves[i].len() / 2)
+    let next = r.new_leaf()
+    let j = next.to_u64()
+    let tail = std.mem.take(mut r.leaves[j])
+    tail.push_bytes(r.leaves[i].view_of()[half..r.leaves[i].len()])
+    r.leaves[i].truncate(half)
+    if at <= half { open_gap(mut r.leaves[i], at, piece) } else { open_gap(mut tail, at - half, piece) }
+    let sum = Sum.of(tail.view_of())
+    r.leaves[j] = move tail
+    .Some(Split { id: next, sum })
+}
+
+/// Puts `piece` into `v` before byte `at`.
+priv fn open_gap(mut v: std.bytes.Bytes, at: u64, piece: [u8]) {
+    let old = v.len()
+    v.push_bytes(piece)
+    if at == old { return }
+    let b = v.slice_mut(0, old + piece.len)
+    std.slice.copy_within(mut b, at + piece.len, at, old - at)
+    for k in 0..piece.len { b[at + k] = piece[k] }
+}
+
+pub fn Rope.delete(mut r: Rope, from: u64, to: u64) {
+    assert from <= to && to <= r.total.bytes
+    if from == to { return }
+    r.total = r.erase(r.root, r.height, from, to)
+    while r.height > 0 && r.inner[r.root.to_u64()].n <= 1 {
+        let old = r.root
+        if r.inner[old.to_u64()].n == 1 {
+            r.root = r.inner[old.to_u64()].kids[0]
+            r.height -= 1
+        } else {
+            r.root = r.new_leaf()
+            r.height = 0
+        }
+        r.free_inner.push(old)
+    }
+}
+
+/// Removes `from..to` below one node and says what's left there.
+priv fn Rope.erase(mut r: Rope, id: u32, level: u64, from: u64, to: u64) -> Sum {
+    let i = id.to_u64()
+    if level == 0 {
+        let n = r.leaves[i].len()
+        let b = r.leaves[i].slice_mut(0, n)
+        std.slice.copy_within(mut b, from, to, n - to)
+        r.leaves[i].truncate(n - (to - from))
+        return Sum.of(r.leaves[i].view_of())
+    }
+    let left = Sum {}
+    let start: u64 = 0
+    let kept: u64 = 0
+    for k in 0..r.inner[i].n {
+        let kid = r.inner[i].kids[k]
+        let sum = r.inner[i].sums[k]
+        let end = start + sum.bytes
+        if from <= start && end <= to {
+            r.release(kid, level - 1)
+        } else {
+            if from < end && start < to {
+                sum = r.erase(kid, level - 1, std.num.max(from, start) - start, std.num.min(to, end) - start)
+            }
+            r.inner[i].kids[kept] = kid
+            r.inner[i].sums[kept] = sum
+            kept += 1
+            left = left.plus(sum)
+        }
+        start = end
+    }
+    r.inner[i].n = kept
+    r.tidy(i, level)
+    left
+}
+
+/// Joins neighbours that have become so small that they fit in half a node together. Without it,
+/// deleting most of a big file would leave thousands of leaves with a word in each.
+priv fn Rope.tidy(mut r: Rope, i: u64, level: u64) {
+    let k: u64 = 0
+    while k + 1 < r.inner[i].n {
+        let a = r.inner[i].kids[k].to_u64()
+        let b = r.inner[i].kids[k + 1].to_u64()
+        let fits = if level == 1 {
+            r.leaves[a].len() + r.leaves[b].len() <= r.cap / 2
+        } else {
+            r.inner[a].n + r.inner[b].n <= WIDE / 2
+        }
+        if !fits { k += 1; continue }
+        if level == 1 {
+            let tail = std.mem.take(mut r.leaves[b])
+            r.leaves[a].push_bytes(tail.view_of())
+            tail.clear()
+            r.leaves[b] = move tail
+            r.free_leaves.push(b.to_u32())
+        } else {
+            let base = r.inner[a].n
+            for m in 0..r.inner[b].n {
+                r.inner[a].kids[base + m] = r.inner[b].kids[m]
+                r.inner[a].sums[base + m] = r.inner[b].sums[m]
+            }
+            r.inner[a].n = base + r.inner[b].n
+            r.free_inner.push(b.to_u32())
+        }
+        r.inner[i].sums[k] = r.inner[i].sums[k].plus(r.inner[i].sums[k + 1])
+        for m in (k + 2)..r.inner[i].n {
+            r.inner[i].kids[m - 1] = r.inner[i].kids[m]
+            r.inner[i].sums[m - 1] = r.inner[i].sums[m]
+        }
+        r.inner[i].n -= 1
+    }
+}
+
+/// The bytes from `at` to the end of its leaf. Walk a range by calling this again after the end of
+/// what it returns; it's only empty at the end of the text.
+pub fn Rope.chunk(r: Rope, at: u64) -> [u8] {
+    let id = r.root.to_u64()
+    let off = at
+    for _level in 0..r.height {
+        let k: u64 = 0
+        while k + 1 < r.inner[id].n && off >= r.inner[id].sums[k].bytes { off -= r.inner[id].sums[k].bytes; k += 1 }
+        id = r.inner[id].kids[k].to_u64()
+    }
+    r.leaves[id].view_of()[off..r.leaves[id].len()]
+}
+
+/// The byte at `at`, or 0 past the end.
+pub fn Rope.byte(r: Rope, at: u64) -> u8 {
+    if at >= r.total.bytes { return 0 }
+    r.chunk(at)[0]
+}
+
+/// Appends the bytes `from..to` to `out`.
+pub fn Rope.read(r: Rope, from: u64, to: u64, mut out: std.bytes.Bytes) {
+    let at = from
+    while at < to {
+        let c = r.chunk(at)
+        let n = std.num.min(c.len, to - at)
+        out.push_bytes(c[0..n])
+        at += n
+    }
+}
+
+/// Everything before byte `at`, added up: `.lines` is the line it's on.
+pub fn Rope.before(r: Rope, at: u64) -> Sum {
+    let id = r.root.to_u64()
+    let off = std.num.min(at, r.total.bytes)
+    let sum = Sum {}
+    for _level in 0..r.height {
+        let k: u64 = 0
+        while k + 1 < r.inner[id].n && off >= r.inner[id].sums[k].bytes {
+            off -= r.inner[id].sums[k].bytes
+            sum = sum.plus(r.inner[id].sums[k])
+            k += 1
+        }
+        id = r.inner[id].kids[k].to_u64()
+    }
+    sum.plus(Sum.of(r.leaves[id].view_of()[0..off]))
+}
+
+pub fn Rope.line_of(r: Rope, at: u64) -> u64 { r.before(at).lines }
+
+/// Where line `line` starts, counting from 0. Past the last line it's the end of the text.
+pub fn Rope.line_start(r: Rope, line: u64) -> u64 {
+    if line == 0 { return 0 }
+    if line > r.total.lines { return r.total.bytes }
+    let id = r.root.to_u64()
+    let want = line
+    let at: u64 = 0
+    for _level in 0..r.height {
+        let k: u64 = 0
+        while want > r.inner[id].sums[k].lines {
+            want -= r.inner[id].sums[k].lines
+            at += r.inner[id].sums[k].bytes
+            k += 1
+        }
+        id = r.inner[id].kids[k].to_u64()
+    }
+    let b = r.leaves[id].view_of()
+    let i: u64 = 0
+    while want > 0 {
+        i = std.bytes.find_byte(b, i, b.len, '\n') + 1
+        want -= 1
+    }
+    at + i
+}
+
+/// Where line `line` ends, not counting its newline.
+pub fn Rope.line_end(r: Rope, line: u64) -> u64 {
+    if line >= r.total.lines { r.total.bytes } else { r.line_start(line + 1) - 1 }
+}
+
+/// Goes over the whole tree and says whether every count adds up. Only for tests: it's slow.
+pub fn Rope.is_sound(r: Rope) -> bool {
+    if r.recount(r.root, r.height) is .Some(sum) { sum == r.total } else { false }
+}
+
+priv fn Rope.recount(r: Rope, id: u32, level: u64) -> Option<Sum> {
+    let i = id.to_u64()
+    if level == 0 {
+        if r.leaves[i].len() > r.cap { return .None }
+        return .Some(Sum.of(r.leaves[i].view_of()))
+    }
+    if r.inner[i].n == 0 || r.inner[i].n > WIDE { return .None }
+    let sum = Sum {}
+    for k in 0..r.inner[i].n {
+        let .Some(kid) = r.recount(r.inner[i].kids[k], level - 1) else { return .None }
+        if kid != r.inner[i].sums[k] || kid.bytes == 0 { return .None }
+        sum = sum.plus(kid)
+    }
+    .Some(sum)
+}

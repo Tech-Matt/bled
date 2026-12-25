@@ -1,0 +1,166 @@
+namespace bled.text
+
+/// One replacement: `removed` was at byte `at`, and `added` is there now.
+pub struct Change {
+    at: u64
+    removed: std.bytes.Bytes
+    added: std.bytes.Bytes
+}
+
+/// A selection. `head` is where the cursor is, `anchor` the end that stays put. With nothing
+/// selected they're the same.
+///
+/// `want` is the column the cursor would like to be in. Moving down through a short line and out
+/// again brings it back to where it started.
+@derive(Copy, Eq, Show)
+pub struct Sel {
+    anchor: u64 = 0
+    head: u64 = 0
+    want: u64 = 0
+}
+
+/// One step of history: the changes made together, and the step they were made on top of.
+struct Step {
+    parent: u64
+    /// The newest step made on top of this one, which is where redo goes. 0 when there isn't any.
+    next: u64
+    changes: Vec<Change>
+    before: Vec<Sel>
+    after: Vec<Sel>
+}
+
+/// A text with its history. Everything that edits goes through `replace`, so nothing can change
+/// the text without being undoable.
+///
+/// History is a tree: undo three times, type something else, and the old three steps are still
+/// there on their own branch, like in Vim. Step 0 is the text as it was opened.
+pub struct Buffer {
+    rope: Rope
+    steps: Vec<Step>
+    now: u64
+    /// Changes since the last `commit`, not in the history yet.
+    open: Vec<Change>
+    open_before: Vec<Sel>
+    is_open: bool
+    /// The step that's on disk.
+    saved: u64
+    /// Goes up with every change. Background work remembers it, to tell if its result is stale.
+    revision: u64
+}
+
+pub fn Buffer.new(move rope: Rope) -> Buffer {
+    let first = Step { parent: 0, next: 0, changes: [], before: [], after: [] }
+    Buffer { rope: move rope, steps: [move first], now: 0, open: [], open_before: [], is_open: false, saved: 0, revision: 0 }
+}
+
+pub fn Buffer.from_bytes(b: [u8]) -> Buffer { Buffer.new(Rope.from_bytes(b)) }
+
+/// Starts a step of history, if there isn't one going already. `sels` is where undo puts the
+/// cursors back.
+pub fn Buffer.begin(mut b: Buffer, sels: [Sel]) {
+    if b.is_open { return }
+    b.is_open = true
+    b.open_before = sels.to_vec()
+}
+
+/// Replaces `from..to` with `text`. Only between `begin` and `commit`.
+pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, text: [u8]) {
+    assert b.is_open && from <= to && to <= b.rope.len()
+    if from == to && text.len == 0 { return }
+    b.revision += 1
+    let n = b.open.len()
+    // Typing a word is one change that grows, not one change per letter.
+    if n > 0 && from == to && b.open[n - 1].at + b.open[n - 1].added.len() == from {
+        b.open[n - 1].added.push_bytes(text)
+        b.rope.insert(from, text)
+        return
+    }
+    let removed = std.bytes.Bytes.with_capacity(to - from)
+    b.rope.read(from, to, mut removed)
+    let added = std.bytes.Bytes.with_capacity(std.num.max(text.len, 16))
+    added.push_bytes(text)
+    b.rope.delete(from, to)
+    b.rope.insert(from, text)
+    b.open.push(Change { at: from, removed: move removed, added: move added })
+}
+
+/// Ends the step. If nothing changed, history stays as it was.
+pub fn Buffer.commit(mut b: Buffer, sels: [Sel]) {
+    if !b.is_open { return }
+    b.is_open = false
+    if b.open.len() == 0 { return }
+    let changes = std.mem.take(mut b.open)
+    let before = std.mem.take(mut b.open_before)
+    b.steps.push(Step { parent: b.now, next: 0, changes: move changes, before: move before, after: sels.to_vec() })
+    let id = b.steps.len() - 1
+    b.steps[b.now].next = id
+    b.now = id
+}
+
+pub fn Buffer.is_dirty(b: Buffer) -> bool { b.now != b.saved || b.open.len() > 0 }
+
+/// Takes back the last step and says where the cursors were before it, or `None` at the oldest.
+pub fn Buffer.undo(mut b: Buffer) -> Option<Vec<Sel>> {
+    assert !b.is_open
+    if b.now == 0 { return .None }
+    let id = b.now
+    b.take_back(id)
+    b.now = b.steps[id].parent
+    b.steps[b.now].next = id
+    .Some(b.steps[id].before.clone())
+}
+
+pub fn Buffer.redo(mut b: Buffer) -> Option<Vec<Sel>> {
+    assert !b.is_open
+    let id = b.steps[b.now].next
+    if id == 0 { return .None }
+    b.put_back(id)
+    b.now = id
+    .Some(b.steps[id].after.clone())
+}
+
+/// Goes to any step, on any branch: back to where the two branches split, then forward again.
+/// Vim's `g-` and `g+` are this with the step before and after.
+pub fn Buffer.go_to(mut b: Buffer, target: u64) {
+    assert !b.is_open && target < b.steps.len()
+    let path: Vec<u64> = []
+    // A step is always newer than the one it's based on, so the higher number is the one to climb.
+    let up = target
+    while up != b.now {
+        if up > b.now {
+            path.push(up)
+            up = b.steps[up].parent
+        } else {
+            let id = b.now
+            b.take_back(id)
+            b.now = b.steps[id].parent
+        }
+    }
+    while path.len() > 0 {
+        let id = path[path.len() - 1]
+        path.truncate(path.len() - 1)
+        b.put_back(id)
+        b.steps[b.now].next = id
+        b.now = id
+    }
+}
+
+priv fn Buffer.take_back(mut b: Buffer, id: u64) {
+    b.revision += 1
+    let k = b.steps[id].changes.len()
+    while k > 0 {
+        k -= 1
+        let at = b.steps[id].changes[k].at
+        b.rope.delete(at, at + b.steps[id].changes[k].added.len())
+        b.rope.insert(at, b.steps[id].changes[k].removed.view_of())
+    }
+}
+
+priv fn Buffer.put_back(mut b: Buffer, id: u64) {
+    b.revision += 1
+    for k in 0..b.steps[id].changes.len() {
+        let at = b.steps[id].changes[k].at
+        b.rope.delete(at, at + b.steps[id].changes[k].removed.len())
+        b.rope.insert(at, b.steps[id].changes[k].added.view_of())
+    }
+}
