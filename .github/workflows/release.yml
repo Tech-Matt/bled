@@ -1,0 +1,120 @@
+# Builds Bled for all three systems, installs each one the way people will, and puts the files into a draft.
+# Nobody but the owner sees a draft, and publishing it takes a click on GitHub. So nothing here ever releases
+# anything, and it only runs when somebody starts it by hand: on a private repo, minutes on a Mac count ten
+# times and on Windows twice.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "Like 0.1.0", required: true }
+      draft: { description: "Make a draft release at the end", type: boolean, default: false }
+permissions:
+  contents: read
+env:
+  VERSION: ${{ inputs.version }}
+defaults:
+  run: { shell: bash }
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-19 zip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          curl -fsSL --proto '=https' -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig.tar.xz" | sha256sum -c -
+          mkdir "$HOME/zig" && tar -xJf zig.tar.xz -C "$HOME/zig" --strip-components=1 && rm zig.tar.xz
+          tools/setup.sh
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/release.sh "$VERSION" dist linux-x64 windows-x64
+      # Installing 0.0.1 first and then this one is what an update does.
+      - run: |
+          tools/release.sh 0.0.1 old linux-x64
+          tools/release.sh 0.0.1 old list && tools/release.sh "$VERSION" dist list
+          tools/test-install.sh old dist
+          rm dist/latest.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: linux-windows, path: dist, retention-days: 5 }
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Install Blood
+        run: |
+          curl -fsSL --proto '=https' -o install-blood.sh https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+          echo "efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3  install-blood.sh" | shasum -a 256 -c -
+          sh install-blood.sh --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/release.sh "$VERSION" dist macos-arm64
+      - run: |
+          tools/release.sh 0.0.1 old macos-arm64
+          tools/release.sh 0.0.1 old list && tools/release.sh "$VERSION" dist list
+          tools/test-install.sh old dist
+          rm dist/latest.txt
+      - name: Does it draw?
+        run: |
+          mkdir try && tar -xzf dist/bled-macos-arm64.tar.gz -C try
+          try/Bled.app/Contents/MacOS/bled --shot mac.png bled/tree.blood
+      # Older Macs can't be tried here, so a failure doesn't stop the others.
+      - run: tools/release.sh "$VERSION" dist macos-x64
+        continue-on-error: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: mac, path: dist, retention-days: 5 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: mac-picture, path: mac.png, retention-days: 5 }
+
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: linux-windows, path: dist }
+      # The old PowerShell that every Windows comes with, since that's what people have.
+      - shell: powershell
+        run: |
+          $www = "$pwd\www"; New-Item -ItemType Directory "$www\latest\download", "$www\download\v$env:VERSION" | Out-Null
+          Copy-Item dist\bled-windows-x64.zip "$www\download\v$env:VERSION\"
+          $hash = (Get-FileHash dist\bled-windows-x64.zip).Hash.ToLower()
+          Set-Content "$www\latest\download\latest.txt" "version $env:VERSION`nwindows-x64 $hash"
+          $env:BLED_URL = $www
+          .\install.ps1
+          if ((.\install.ps1) -notlike '*already here*') { throw 'it installed the same version twice' }
+          $exe = "$env:LOCALAPPDATA\Programs\Bled\bled.exe"
+          $p = Start-Process $exe -ArgumentList '--shot', "$pwd\windows.png", 'bled\tree.blood' -Wait -PassThru
+          Write-Output "drawing ended with $($p.ExitCode)"
+          .\install.ps1 -Remove
+          if (Test-Path $exe) { throw 'it is still there' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: windows-picture, path: windows.png, retention-days: 5 }
+
+  draft:
+    if: inputs.draft
+    needs: [linux, mac, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: dist, pattern: "{linux-windows,mac}", merge-multiple: true }
+      - run: |
+          tools/release.sh "$VERSION" dist list
+          gh release create "v$VERSION" dist/* --draft --target "$GITHUB_SHA" --title "Bled $VERSION" --notes ""
+        env: { GH_TOKEN: "${{ github.token }}" }

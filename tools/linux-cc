@@ -21,7 +21,7 @@ if ! $links; then
         case "$a" in --|--target=*|-march=*|-mcpu=*) ;; *) args+=("$a") ;; esac
     done
     # The headers of this computer come last, so only the ones Zig doesn't have are taken from here.
-    zig cc -target $target -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -idirafter /usr/include "${args[@]}"
+    zig cc -target $target -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu "${args[@]}"
     # The sources also name their libraries in the object files, and Zig's linker looks for those in the wrong place.
     # Without those notes Blood doesn't know the libraries either, so they're all named below.
     if [ -f "$out" ]; then case "$out" in *.d) ;; *) objcopy --remove-section .deplibs "$out" 2>/dev/null || true ;; esac; fi
