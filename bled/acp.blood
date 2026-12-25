@@ -24,7 +24,10 @@ pub struct Tool { id: str, title: Option<str>, kind: Option<str>, status: Option
 
 pub enum Heard {
     Ready { embeds: bool, logins: Vec<str> }
-    Opened { session: str, mode: str, modes: Vec<Mode> }
+    /// `knob` is empty if the agent has modes in the old way. In the new way they're one of its settings,
+    /// and that's what the setting is called.
+    Opened { session: str, mode: str, modes: Vec<Mode>, knob: str }
+    Knob { mode: str }
     Finished { id: u64, reason: str }
     /// It said no to one of our questions.
     Refused { id: u64, why: str, login: bool }
@@ -77,7 +80,13 @@ pub fn hear(line: str) -> Heard {
                 mode = text_at(all, "currentModeId")
                 if all.get("availableModes") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { modes.push(Mode { id: text_at(x, "id"), name: text_at(x, "name") }) } } }
             }
-            return .Opened { session: text_at(r, "sessionId"), mode: move mode, modes: move modes }
+            let knob = ""
+            if r.get("configOptions") is .Some(all) { if modes.is_empty() { if knob_at(all) is .Some(at) { if all.at(at) is .Some(k) {
+                knob = text_at(k, "id")
+                mode = text_at(k, "currentValue")
+                if k.get("options") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(x) { let id = text_at(x, "value"); if !id.is_empty() { modes.push(Mode { id: move id, name: text_at(x, "name") }) } } } }
+            } } } }
+            return .Opened { session: text_at(r, "sessionId"), mode: move mode, modes: move modes, knob: move knob }
         }
         return .Finished { id: n, reason: text_at(r, "stopReason") }
     }
@@ -101,6 +110,10 @@ priv fn update(u: std.json.DocNode) -> Heard {
         "agent_message_chunk" => said(u, .Agent)
         "agent_thought_chunk" => said(u, .Thought)
         "tool_call" | "tool_call_update" => .Tool { tool: tool_of(u) }
+        "config_option_update" => {
+            if u.get("configOptions") is .Some(all) { if knob_at(all) is .Some(at) { if all.at(at) is .Some(k) { return .Knob { mode: text_at(k, "currentValue") } } } }
+            .Nothing
+        }
         "current_mode_update" => .Mode { id: text_at(u, "currentModeId") }
         "plan" => {
             let steps: Vec<Step> = []
@@ -111,6 +124,12 @@ priv fn update(u: std.json.DocNode) -> Heard {
         }
         _ => .Nothing
     }
+}
+
+/// Which of the agent's settings says how much it may do by itself.
+priv fn knob_at(list: std.json.DocNode) -> Option<u64> {
+    for i in 0..list.len() { if list.at(i) is .Some(o) { if text_at(o, "category") == "mode" { return .Some(i) } } }
+    .None
 }
 
 priv fn said(u: std.json.DocNode, who: Who) -> Heard {
@@ -240,6 +259,8 @@ pub fn prompt(id: u64, session: str, text: str, scraps: [Scrap], embeds: bool) -
 
 pub fn cancel(session: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${q(session)}}}" }
 pub fn set_mode(id: u64, session: str, mode: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":${q(session)},\"modeId\":${q(mode)}}}" }
+
+pub fn turn_knob(id: u64, session: str, knob: str, value: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":${q(session)},\"configId\":${q(knob)},\"value\":${q(value)}}}" }
 
 /// Answers a question about permission. None means the whole turn was stopped.
 pub fn decide(id: str, choice: Option<str>) -> str {

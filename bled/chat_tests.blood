@@ -7,7 +7,7 @@ priv fn talk() -> Chat {
     c.start(bled.agent.Launch { name: "x", program: "x", args: [], env: [], folder: "/p", servers: [] })
     c
 }
-priv fn opened(mut c: Chat) { let _ = c.hear(.Opened { session: "s", mode: "a", modes: [bled.acp.Mode { id: "a", name: "Ask" }, bled.acp.Mode { id: "b", name: "Plan" }] }) }
+priv fn opened(mut c: Chat) { let _ = c.hear(.Opened { session: "s", mode: "a", modes: [bled.acp.Mode { id: "a", name: "Ask" }, bled.acp.Mode { id: "b", name: "Plan" }], knob: "" }) }
 priv fn words(mut c: Chat, s: str) { for x in std.text.chars(s) { let k: u32 = x; c.edit(k) } }
 priv fn said(mut c: Chat) -> str { let out = ""; for o in std.mem.take(mut c.orders) { out.push(match o { .Say { line } => line.clone(), .Start { .. } => "start", .Stop => "stop", .Again => "again", _ => "file" }); out.push("\n") }; out }
 priv fn tool(id: str, detail: Option<str>, status: Option<bled.acp.Status>) -> bled.acp.Tool { bled.acp.Tool { id: id.clone(), title: .Some("Run it"), kind: .None, status, detail: detail.clone() } }

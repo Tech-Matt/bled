@@ -16,13 +16,32 @@ starts it again.
 | Ctrl +, Ctrl -, Ctrl 0 | bigger, smaller, normal text |
 
 The menus show the key for everything, so you can start with the mouse and stop needing it. The buttons on
-the right are the tree, text search, split, commands and options. In the bottom bar, the indentation, the
+the right are the tree, text search, split, commands, the blood, the agent ([AGENTS.md](AGENTS.md)) and options. In the bottom bar, the indentation, the
 language and the position can be clicked. The options change `config.toml` for you and leave the rest of that
 file alone, comments included.
 
 The start screen moves at a third of a 165 Hz screen's rate. It rests half a minute after the last key or
 mouse move and while another window has the keyboard, and then it draws nothing at all. `animation = false`
 keeps it still.
+
+## The blood
+
+The cursor, selections and matches look printed, with ink that didn't quite stay inside the lines. The cursor
+drips while you think, a jump leaves a trail, and what you cut splatters.
+
+The drop in the toolbar, `Space B` or `:blood` turns all of it off and on again. The second page of the
+options (`Space ,`, then Tab) has a line for each part:
+
+| Setting | |
+|---|---|
+| `blood` | the switch for everything |
+| `cursor` | `"ink"`, `"heart"` or `"plain"` |
+| `cursor_trail`, `splatter` | the trail and the splashes |
+| `selection`, `matches` | `"ink"` with black letters, `"soft"` with the colours of the code, or `"plain"` |
+| `gore` | how much of it, from 1 to 3 |
+| `cursor_seconds` | how long the cursor goes on moving after the last key. 0 keeps everything still |
+| `fresh_blood` | what you just changed shows in red |
+| `animation` | the start screen moves |
 
 ## Opening a project
 
@@ -52,7 +71,7 @@ reads the folder again, and `q` or Escape goes back to the text.
 |---|---|---|
 | `gt` `gT` `3gt` | `:tabn` `:tabp` | next, previous, third file |
 | | `:e NAME` | opens a file, or goes to it if it's open |
-| | `:bd` | closes the file |
+| `Space x` | `:bd` | closes the file. So does its cross, or a click with the middle button |
 | `Ctrl-W v` | `:vs [NAME]` | splits side by side |
 | `Ctrl-W s` | `:sp [NAME]` | splits one above the other |
 | `Ctrl-W h j k l` | | goes to the pane on that side, or to the tree |

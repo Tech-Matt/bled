@@ -133,6 +133,30 @@ pub fn drip(mut win: bled.Win, mut a: bled.app.App) needs { ui.WindowHost, std.s
     report("a frame of the start screen", mut took, allocs)
 }
 
+/// Types into the text while a long conversation is open next to it and more of it keeps coming in.
+pub fn talk(mut win: bled.Win, mut a: bled.app.App) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    a.chat.on = true
+    a.chat.name = "x"
+    a.chat.state = .Busy
+    a.conf.agent = "x"
+    for i in 0..300u64 { a.chat.say("Something the agent said, number $i. It goes on for a while, so that it needs more than one line in the panel."); let _ = a.chat.hear(.Tool { tool: bled.acp.Tool { id: "$i", title: .Some("Edit a file"), kind: .None, status: .Some(.Done), detail: .Some("- one\n+ two") } }) }
+    a.key('i')
+    for _i in 0..30u64 { drain(mut win, mut a, 2); let _ = bled.frame(mut win, mut a, false) }
+    let took: Vec<u64> = Vec.with_capacity(1000)
+    let allocs: u64 = 0
+    for i in 0..600u64 {
+        drain(mut win, mut a, 9)
+        a.now = std.sys.Clock.now()
+        let h = std.perf.heap_allocs()
+        let _ = a.chat.hear(.Text { who: .Agent, text: "word " })
+        a.key(if i % 6 == 5 { 32 } else { 'a' })
+        let _ = bled.frame(mut win, mut a, false)
+        took.push(std.sys.Clock.now() - a.now)
+        allocs += std.perf.heap_allocs() - h
+    }
+    report("a key with an agent talking next to it", mut took, allocs)
+}
+
 /// Times the finder and the search on a real folder, with no window.
 pub fn find(root: str) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     let jobs: std.sync.Channel<bled.scout.Job> = std.sync.Channel.unbounded()

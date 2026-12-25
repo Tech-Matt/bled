@@ -2,7 +2,7 @@ namespace bled.acp
 
 test "what an agent says turns into something we can use" {
     assert hear("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"embeddedContext\":true}},\"authMethods\":[{\"id\":\"x\",\"name\":\"Log in\"}]}}") is .Ready { embeds: true, .. }
-    let .Opened { session, mode, modes } = hear("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}}") else { assert false; return }
+    let .Opened { session, mode, modes, .. } = hear("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\",\"modes\":{\"currentModeId\":\"ask\",\"availableModes\":[{\"id\":\"ask\",\"name\":\"Ask\"},{\"id\":\"code\",\"name\":\"Code\"}]}}}") else { assert false; return }
     assert session == "s1" && mode == "ask" && modes.len() == 2 && modes[1].name == "Code"
     let .Text { who, text } = hear("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ciao \\u00e8\"}}}}") else { assert false; return }
     assert who == .Agent && text == "ciao è"
@@ -10,6 +10,11 @@ test "what an agent says turns into something we can use" {
     assert id == 7 && reason == "end_turn"
     let .Refused { why, login, .. } = hear("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}") else { assert false; return }
     assert login && why == "Authentication required"
+}
+
+test "modes can also come as a setting" {
+    let .Opened { mode, modes, knob, .. } = hear("{\"id\":2,\"result\":{\"sessionId\":\"s\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"x\",\"options\":[]},{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\",\"name\":\"Build\"},{\"value\":\"plan\",\"name\":\"Plan\"}]}]}}") else { assert false; return }
+    assert knob == "mode" && mode == "build" && modes.len() == 2 && modes[1].id == "plan"
 }
 
 test "nonsense is nothing, and an unknown question gets told so" {

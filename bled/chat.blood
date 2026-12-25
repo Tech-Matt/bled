@@ -50,6 +50,7 @@ pub struct Chat {
     embeds: bool = false
     mode: str = ""
     modes: Vec<bled.acp.Mode>
+    knob: str = ""
     list: Vec<Entry>
     /// What's being typed, and where in it the cursor is.
     input: str = ""
@@ -147,7 +148,7 @@ pub fn Chat.next_mode(mut c: Chat) {
     let i: u64 = 0
     while i < c.modes.len() && c.modes[i].id != c.mode { i += 1 }
     c.mode = c.modes[(i + 1) % c.modes.len()].id.clone()
-    c.orders.push(.Say { line: bled.acp.set_mode(c.next_id, c.session, c.mode) })
+    c.orders.push(.Say { line: if c.knob.is_empty() { bled.acp.set_mode(c.next_id, c.session, c.mode) } else { bled.acp.turn_knob(c.next_id, c.session, c.knob, c.mode) } })
     c.next_id += 1
 }
 
@@ -160,7 +161,8 @@ pub fn Chat.answer(c: Chat) -> str { for i in 0..c.list.len() { let e = c.list[c
 pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
     match move h {
         .Ready { embeds, .. } => { c.embeds = embeds }
-        .Opened { session, mode, modes } => {
+        .Opened { session, mode, modes, knob } => {
+            c.knob = move knob
             c.session = move session
             c.mode = move mode
             c.modes = move modes
@@ -198,7 +200,7 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
             }
             c.push(.Plan, text)
         }
-        .Mode { id } => { c.mode = move id }
+        .Mode { id } => { c.mode = move id }, .Knob { mode } => { c.mode = move mode }
         .Permission { id, tool, choices } => {
             // If the turn is over already, nobody is left who could answer.
             if c.state != .Busy { c.orders.push(.Say { line: bled.acp.decide(id, .None) }); return false }
