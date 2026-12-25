@@ -18,7 +18,7 @@ pub enum Ask {
 @derive(Copy, Eq, Show)
 pub enum Act {
     GoLeft, GoDown, GoUp, GoRight, NextPane, ClosePane, OnlyPane
-    NextTab, PrevTab, ToTab { n: u64 }, CloseTab { force: bool }
+    NextTab, PrevTab, ToTab { n: u64 }, CloseTab { force: bool }, CloseAsk
     Tree, Files, Tabs, Config
     SaveAll, SaveQuitAll, QuitAll { force: bool }
     NewFile, Save, SplitRight, SplitDown, Grep, Palette, Options, Tour

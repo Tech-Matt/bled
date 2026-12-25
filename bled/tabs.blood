@@ -1,0 +1,80 @@
+/// Closing things with the mouse: the crosses on tabs and panes, and the question that comes up when a
+/// file still has changes.
+namespace bled.app
+
+/// The cross at the end of a tab. It's as high as the tab, so you don't have to aim for it.
+pub const CROSS_W: f32 = 22.0
+
+/// Where the tab `i` begins.
+pub fn App.tab_x(a: App, i: u64) -> f32 {
+    let x = 0.0 - a.tabs_left()
+    for k in 0..i { x += a.tab_w(k) }
+    x
+}
+
+/// Closes a file, however many are open. The last one leaves the start screen behind, because a click
+/// on a cross shouldn't take the whole window with it. With unsaved changes it asks first.
+pub fn App.close_tab(mut a: App, i: u64) {
+    if i >= a.docs.len() { return }
+    if a.docs[i].vim.buf.is_dirty() { a.put(a.at, i); a.closing = .Some(a.docs[i].id); return }
+    a.really_close(i)
+}
+
+fn App.really_close(mut a: App, i: u64) {
+    if a.docs.len() == 1 {
+        // The start screen only shows with a single pane.
+        while a.panes.len() > 1 { a.drop_pane(if a.at == 0 { 1 } else { 0 }) }
+        if a.docs[0].is_blank() { return }
+        let n = a.add_doc()
+        a.put(a.at, n)
+    }
+    a.close_doc(i, true)
+}
+
+/// The answer to "save it?": yes, no, or never mind.
+fn App.answer_closing(mut a: App, n: u64) needs { std.sys.Fs } {
+    let .Some(id) = a.closing else { return }
+    a.closing = .None
+    for i in 0..a.docs.len() {
+        if a.docs[i].id != id { continue }
+        match n {
+            0 => {
+                if a.docs[i].path.is_empty() { a.play(":w "); a.note = "It needs a name first"; return }
+                // It closes when the disk says it's safe there, and stays open if that goes wrong.
+                if a.docs[i].write("", false) { a.docs[i].leaving = true; a.docs[i].by_tab = true }
+                a.take_note(i)
+            }
+            1 => a.really_close(i)
+            _ => ()
+        }
+        return
+    }
+}
+
+fn App.closing_key(mut a: App, k: u32) needs { std.sys.Fs } {
+    match k {
+        's' | 'y' | bled.vim.ENTER => a.answer_closing(0), 'd' | 'n' => a.answer_closing(1)
+        bled.vim.ESC | 'c' | 'q' => a.answer_closing(2), _ => ()
+    }
+}
+
+pub fn App.closing_box(a: App) -> Area {
+    let w = std.num.min(56.0 * a.cell_w, a.w - 20.0)
+    let h = a.line_h * 3.0 + 50.0
+    Area { x: (a.w - w) / 2.0, y: (a.h - h) / 3.0, w, h }
+}
+
+pub const ANSWERS: [str; 3] = ["Save  s", "Don't save  d", "Cancel  Esc"]
+
+pub fn App.closing_button(a: App, n: u64) -> Area {
+    let b = a.closing_box()
+    let x = b.x + b.w - bled.pane.PAD
+    for k in 0..3u64 {
+        let i = 2 - k
+        let w = (ANSWERS[i].len() + 2).to_f32() * a.cell_w
+        x -= w
+        if i == n { return Area { x, y: b.y + b.h - a.line_h - 16.0, w, h: a.line_h + 6.0 } }
+        x -= 8.0
+    }
+    b
+}

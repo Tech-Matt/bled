@@ -368,7 +368,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
 fn Vim.special(mut v: Vim, k: u32) -> bool {
     match k {
         'h' => v.start_hunt(), 'v' => v.start_vein()
-        'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree)
+        'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree), 'x' => v.act(.CloseAsk)
         'p' => v.act(.Palette), ',' => v.act(.Options), '?' => v.act(.Tour)
         // What's selected, or the word here with `*`.
         '/' | '*' => {

@@ -43,6 +43,8 @@ pub struct App {
     /// What the mouse is over, if it does something.
     hover: Spot = .None
     drip: Drip = Drip {}
+    /// The file with unsaved changes that somebody wants to close.
+    closing: Option<u64> = .None
     tour: Tour = Tour {}
     options: bled.options.Options = bled.options.Options {}
     /// In which cell of `place` the parts begin that can be clicked.
@@ -100,7 +102,7 @@ priv const FRAME: u64 = 17_500_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
-pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Hint { n: u64 }, Card { n: u64 } }
+pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 } }
 
 pub const BAR_H: f32 = 26.0
 pub const TABS_H: f32 = 28.0
@@ -438,6 +440,7 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     a.warned = false
     a.wake()
     if a.tour.on { if a.tour_key(k) { return } }
+    if a.closing is .Some(_) { a.closing_key(k); return }
     if a.menu is .Some(g) { a.menu_key(g, k); return }
     if a.options.on { a.options_key(k); return }
     if a.finder.on { a.finder_key(k); return }
@@ -608,6 +611,7 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
     a.note.clear()
     let spot = a.spot(x, y)
     if spot is .Card { n } { a.card(n); return false }
+    if a.closing is .Some(_) { if spot is .Answer { n } { a.answer_closing(n) }; return false }
     if a.menu is .Some(g) {
         a.menu = .None
         match spot { .Item { n } => a.run(a.nth(g, n)), .Menu { n } => { if n != g { a.open_menu(n) } }, _ => () }
@@ -624,6 +628,8 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
             .Tool { n } => { a.act(TOOLS[n]); return false }
             .Chip { n } => { if n == 0 { a.act(.Options) } else if n == 1 { a.act(.Palette) } else { a.play(":") }; return false }
             .Hint { n } => { a.act(HINTS[n]); return false }
+            .Cross { n } => { a.close_tab(n); return false }
+            .PaneCross { n } => { a.drop_pane(n); return false }
             _ => ()
         }
         if y < a.menu_h() || y >= a.h - BAR_H { return false }
@@ -734,7 +740,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .OnlyPane => { while a.panes.len() > 1 { a.drop_pane(if a.at == 0 { 1 } else { 0 }) } }
         .NextTab => a.put(a.at, (d + 1) % n), .PrevTab => a.put(a.at, (d + n - 1) % n)
         .ToTab { n: to } => { if to < n { a.put(a.at, to) } else { a.note = "There are only $n files open" } }
-        .CloseTab { force } => a.close_doc(d, force)
+        .CloseTab { force } => a.close_doc(d, force), .CloseAsk => a.close_tab(d)
         .SaveAll => { let _ = a.save_all() }
         .SaveQuitAll => { if a.save_all() { a.leaving = true; a.maybe_leave() } }
         .QuitAll { force } => {
@@ -796,7 +802,7 @@ priv fn App.go(mut a: App, dx: i64, dy: i64) {
 // Background work.
 
 /// What a document has to say goes in the bar.
-priv fn App.take_note(mut a: App, d: u64) {
+fn App.take_note(mut a: App, d: u64) {
     if !a.docs[d].note.is_empty() { a.note = std.mem.take(mut a.docs[d].note) }
 }
 
@@ -828,7 +834,8 @@ pub fn App.done(mut a: App, move back: bled.keeper.Answer) needs { std.sys.Fs } 
         if a.docs[i].leaving && a.docs[i].saving == 0 {
             a.docs[i].leaving = false
             // A dirty one was typed in while it was being saved, or saved under another name.
-            if !a.docs[i].vim.buf.is_dirty() { if a.panes.len() > 1 && a.doc() == i { a.drop_pane(a.at) } else { a.close_doc(i, false) } }
+            let by_tab = std.mem.replace(mut a.docs[i].by_tab, false)
+            if by_tab { a.close_tab(i) } else if !a.docs[i].vim.buf.is_dirty() { if a.panes.len() > 1 && a.doc() == i { a.drop_pane(a.at) } else { a.close_doc(i, false) } }
         }
         break
     }
@@ -941,7 +948,7 @@ pub fn App.menu_h(a: App) -> f32 { if a.conf.toolbar || a.menu is .Some(_) { MEN
 /// Everything above the panes and the tree.
 pub fn App.top_h(a: App) -> f32 { a.menu_h() + a.tabs_h() }
 
-pub fn App.tabs_h(a: App) -> f32 { if a.docs.len() > 1 { TABS_H } else { 0.0 } }
+pub fn App.tabs_h(a: App) -> f32 { if a.is_empty() { 0.0 } else { TABS_H } }
 
 /// What a tab says, and how wide it is.
 pub fn App.tab_name(a: App, i: u64) -> str {
@@ -952,7 +959,7 @@ pub fn App.tab_name(a: App, i: u64) -> str {
     name
 }
 
-pub fn App.tab_w(a: App, i: u64) -> f32 { (a.tab_name(i).len() + 4).to_f32() * a.cell_w }
+pub fn App.tab_w(a: App, i: u64) -> f32 { (a.tab_name(i).len() + 3).to_f32() * a.cell_w + CROSS_W }
 
 /// How far the tabs are scrolled, so the one with the keys is always in view.
 pub fn App.tabs_left(a: App) -> f32 {
@@ -1076,7 +1083,7 @@ priv fn App.words(mut a: App) {
         if a.docs[d].vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
         a.status.push("   n takes  x skips  a takes all  u goes back")
     }
-    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein  p commands  , options  ? tour") }
+    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein  p commands  x close  , options  ? tour") }
     else if a.docs[d].path.is_empty() { a.status.push(if a.docs[d].vim.buf.is_dirty() { "no name yet" } else { "" }) }
     else { a.status.push(a.docs[d].file) }
 

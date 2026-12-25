@@ -1,0 +1,102 @@
+/// Closing files and panes with the mouse.
+namespace bled.tabs_tests
+
+priv fn sit(dir: str) -> bled.app.App needs { std.sys.Fs, std.test.Asserts } {
+    let a = bled.app.App.new(.None, 1)
+    a.w = 1000.0
+    a.h = 700.0
+    for n in ["a", "b", "c"] {
+        std.sys.Fs.write_atomic("$dir/$n.txt", std.bytes.of_str("$n\n").view_of()) catch { _ => { assert false } }
+        assert a.open("$dir/$n.txt")
+    }
+    a.prepare()
+    a
+}
+
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
+    for c in std.text.chars(s) { let x: u32 = c; a.key(x); settle(mut a) }
+}
+
+priv fn settle(mut a: bled.app.App) needs { std.sys.Fs } {
+    while !a.quit { let .Some(k) = a.next_key() else { break }; a.key(k) }
+    if !a.quit { a.prepare() }
+}
+
+priv fn click(mut a: bled.app.App, x: f32, y: f32) needs { std.sys.Fs } { let _ = a.point_at(x, y); let _ = a.press(x, y); settle(mut a) }
+
+/// The cross on tab `i`.
+priv fn cross(mut a: bled.app.App, i: u64) needs { std.sys.Fs } { click(mut a, a.tab_x(i) + a.tab_w(i) - 8.0, a.menu_h() + 10.0) }
+
+priv fn answer(mut a: bled.app.App, n: u64) needs { std.sys.Fs } { let b = a.closing_button(n); click(mut a, b.x + 5.0, b.y + 5.0) }
+
+test "a cross closes its file, and the last one leaves the start screen" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let a = sit(dir.path())
+        // Next to the cross it only goes there.
+        click(mut a, a.tab_x(0) + 10.0, a.menu_h() + 10.0)
+        assert a.doc() == 0 && a.docs.len() == 3
+        cross(mut a, 1)
+        assert a.docs.len() == 2 && a.docs[a.doc()].file.ends_with("a.txt") && a.docs[1].file.ends_with("c.txt")
+        // Two panes on what's left, and then nothing's left.
+        keys(mut a, "\u{17}v x")
+        assert a.docs.len() == 1 && a.panes.len() == 2
+        cross(mut a, 0)
+        assert !a.quit && a.is_empty() && a.tabs_h() == 0.0
+        // There's nothing to close any more, and that's no reason to leave.
+        keys(mut a, " x")
+        assert !a.quit && a.is_empty()
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "unsaved changes come with a question" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = dir.path()
+        let a = sit(p)
+        let k = bled.keeper.Keepers.new(1)
+        keys(mut a, "ione \u{1b}gtitwo \u{1b}gtithree \u{1b}")
+        // Never mind. Nothing else gets through while it asks.
+        cross(mut a, 0)
+        assert a.closing is .Some(_) && a.doc() == 0
+        keys(mut a, "x")
+        assert a.closing is .Some(_)
+        click(mut a, 5.0, 400.0)
+        assert a.closing is .Some(_)
+        answer(mut a, 2)
+        assert a.closing is .None && a.docs.len() == 3 && a.docs[0].vim.buf.is_dirty()
+        // Don't save.
+        cross(mut a, 0)
+        answer(mut a, 1)
+        assert a.docs.len() == 2 && (std.sys.Fs.read_text("$p/a.txt") catch { _ => "" }) == "a\n"
+        // Save. It's still open until the disk has it.
+        for n in 0..2u64 {
+            cross(mut a, 0)
+            keys(mut a, "s")
+            assert a.closing is .None && a.docs.len() == 2 - n
+            for _i in 0..3u64 { for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } } }
+            a.prepare()
+        }
+        assert !a.quit && a.is_empty()
+        assert (std.sys.Fs.read_text("$p/b.txt") catch { _ => "" }).len() > 2 && (std.sys.Fs.read_text("$p/c.txt") catch { _ => "" }).len() > 2
+        // Without a name it asks for one.
+        keys(mut a, "inew\u{1b} x")
+        assert a.closing is .Some(_)
+        keys(mut a, "s")
+        assert a.closing is .None && a.docs[0].vim.prompt() is .Some(_) && a.docs.len() == 1
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "a cross on a pane closes only the pane" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let a = sit(dir.path())
+        keys(mut a, "\u{17}v")
+        let q = a.panes[0]
+        click(mut a, q.x + q.w - 8.0, q.y - 8.0)
+        assert a.panes.len() == 1 && a.docs.len() == 3 && a.panes[0].w == 1000.0
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

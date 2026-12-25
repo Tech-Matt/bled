@@ -37,7 +37,7 @@ pub fn all() -> Vec<Command> {
     act(mut out, g, "Save", "Ctrl-S", .Save); line(mut out)
     act(mut out, g, "Save all", ":wa", .SaveAll)
     keys(mut out, g, "Load again from disk", ":e", ":e\r")
-    act(mut out, g, "Close file", ":bd", .CloseTab { force: false }); line(mut out)
+    act(mut out, g, "Close file", "Space x", .CloseAsk); line(mut out)
     act(mut out, g, "Quit", "Ctrl-Q", .QuitAll { force: false })
     g = .Edit
     keys(mut out, g, "Undo", "u", "u")

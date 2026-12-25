@@ -55,6 +55,11 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             place(mut v, 4, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
             place(mut v, 5, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => finder(mut v, a, b.w) })
         }
+        if a.closing is .Some(_) {
+            let b = a.closing_box()
+            place(mut v, 13, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+            place(mut v, 14, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => closing(mut v, a, b) })
+        }
         if a.tour.on {
             let b = a.card_box()
             place(mut v, 11, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
@@ -271,9 +276,36 @@ priv fn tabs(mut v: ui.View<u8>, a: bled.app.App) {
         if x + w > 0.0 && x < a.w {
             if here { rect(mut v, x, 0.0, w, bled.app.TABS_H, t.line); rect(mut v, x, 0.0, w, 2.0, t.cursor) }
             if a.docs[i].vim.buf.is_dirty() { put(mut v, a, x + a.cell_w * 0.5, y, "●", t.gutter_now) }
-            put(mut v, a, x + a.cell_w * 2.0, y, a.tab_name(i), if here { t.text } else { t.comment })
+            put(mut v, a, x + a.cell_w * 2.0, y, a.tab_name(i), if here || (a.hover == .Tab { n: i }) { t.text } else { t.comment })
+            cross(mut v, x + w - bled.app.CROSS_W, 0.0, bled.app.CROSS_W, bled.app.TABS_H - 1.0, a.hover == .Cross { n: i }, if here { t.gutter_now } else { t.gutter }, t)
         }
         x += w
+    }
+}
+
+/// A small ×, on a round spot when the mouse is over it.
+priv fn cross(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hot: bool, hex: u32, t: bled.theme.Theme) {
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+    if hot { round(mut v, cx - 9.0, cy - 9.0, 18.0, 18.0, t.select) }
+    // Dots along both diagonals. A font could have any size of × or none.
+    for k in 0..15u64 {
+        let d = k.to_f32() * 0.5 - 3.5
+        rect(mut v, cx + d - 0.75, cy + d - 0.75, 1.5, 1.5, if hot { t.text } else { hex })
+        rect(mut v, cx + d - 0.75, cy - d - 0.75, 1.5, 1.5, if hot { t.text } else { hex })
+    }
+}
+
+/// Save it, throw it away, or never mind.
+priv fn closing(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
+    let t = a.theme
+    let d = a.doc()
+    let name = if a.docs[d].file.is_empty() { "this text" } else { bled.brand.leaf(a.docs[d].file) }
+    letters(mut v, a, bled.pane.PAD, 14.0, "Save the changes to $name?", [], false, ((b.w - bled.pane.PAD * 2.0) / a.cell_w).to_u64(), false, t.text)
+    put(mut v, a, bled.pane.PAD, 18.0 + a.line_h, "Without saving they're gone for good.", t.comment)
+    for n in 0..3u64 {
+        let r = a.closing_button(n)
+        round(mut v, r.x - b.x, r.y - b.y, r.w, r.h, if (a.hover == .Answer { n }) || n == 0 { t.select } else { t.line })
+        put(mut v, a, r.x - b.x + a.cell_w, r.y - b.y + 3.0, bled.app.ANSWERS[n], t.text)
     }
 }
 
@@ -282,7 +314,8 @@ priv fn title(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
     let p = a.panes[i]
     if p.active { rect(mut v, 0.0, 0.0, p.w, p.head, a.theme.line) }
     let name = if a.docs[p.doc].file.is_empty() { "no name" } else { a.docs[p.doc].file.clone() }
-    let room = (std.num.max(p.w - bled.pane.PAD * 2.0, 0.0) / a.cell_w).to_u64()
+    let room = (std.num.max(p.w - bled.pane.PAD * 2.0 - bled.app.CROSS_W, 0.0) / a.cell_w).to_u64()
+    cross(mut v, p.w - bled.app.CROSS_W, 0.0, bled.app.CROSS_W, p.head, a.hover == .PaneCross { n: i }, a.theme.gutter, a.theme)
     letters(mut v, a, bled.pane.PAD, (p.head - a.line_h) / 2.0, name, [], false, room, true, if p.active { a.theme.text } else { a.theme.comment })
 }
 

@@ -9,7 +9,7 @@ pub const HINTS: [bled.vim.Act; 5] = [.Files, .Grep, .Tree, .Tour, .Options]
 pub const TOOL_W: f32 = 32.0
 
 /// Something is open on top of the text and has the keys.
-pub fn App.is_covered(a: App) -> bool { a.finder.on || a.options.on || a.menu is .Some(_) }
+pub fn App.is_covered(a: App) -> bool { a.finder.on || a.options.on || a.menu is .Some(_) || a.closing is .Some(_) }
 
 /// Types keys as if you had. They go through the same line as the real ones, so the clipboard and
 /// everything else works the same.
@@ -143,6 +143,7 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
     if a.tour.on {
         if is_in(a.card_box(), x, y) { for n in 0..3u64 { if is_in(a.card_button(n), x, y) { return if a.tour.offer && n == 0 { .None } else { .Card { n } } } }; return .None }
     }
+    if a.closing is .Some(_) { for n in 0..3u64 { if is_in(a.closing_button(n), x, y) { return .Answer { n } } }; return .None }
     if y < a.menu_h() {
         for n in 0..bled.command.GROUPS.len { let mx = a.menu_x(n); if x >= mx && x < mx + a.menu_w(n) { return .Menu { n } } }
         for n in 0..TOOLS.len { let tx = a.tool_x(n); if x >= tx && x < tx + TOOL_W { return .Tool { n } } }
@@ -170,6 +171,11 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
         for n in 0..3u64 { let i = 2 - n; if col.to_u64() >= a.chips[i] { return .Chip { n: i } } }
         return .None
     }
+    if y < a.top_h() {
+        let .Some(n) = a.tab_at(x) else { return .None }
+        return if x >= a.tab_x(n) + a.tab_w(n) - CROSS_W { .Cross { n } } else { .Tab { n } }
+    }
+    for n in 0..a.panes.len() { let p = a.panes[n]; if p.head > 0.0 && is_in(Area { x: p.x + p.w - CROSS_W, y: p.y - p.head, w: CROSS_W, h: p.head }, x, y) { return .PaneCross { n } } }
     if a.is_empty() { for n in 0..HINTS.len { if is_in(a.hint_area(n), x, y) { return .Hint { n } } } }
     .None
 }
@@ -193,6 +199,9 @@ pub fn App.point_at(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
 pub fn App.tip(a: App) -> Option<str> {
     let act = match a.hover {
         .Tool { n } => TOOLS[n]
+        .Tab { n } => { return .Some(if a.docs[n].path.is_empty() { "no name" } else { a.docs[n].path.clone() }) }
+        .Cross { .. } => { return .Some("Close this file   Space x, or a click with the middle button") }
+        .PaneCross { .. } => { return .Some("Close this pane   Ctrl-W c") }
         .Chip { n } => { return .Some(match n { 0 => "How this file is indented. Click for options", 1 => "The language. Click for all commands", _ => "Click to go to a line" }) }
         _ => { return .None }
     }
@@ -203,6 +212,8 @@ pub fn App.tip(a: App) -> Option<str> {
 /// Keys that work wherever you are, the ones every other editor has. `mods` are ui's bits, 1 for Ctrl and
 /// 2 for Shift. False if it isn't one of them.
 pub fn App.chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sys.Fs } {
+    // The question about unsaved changes wants an answer first.
+    if a.closing is .Some(_) { return code != 13 && code != 27 && (mods & 1) != 0 }
     if code == 0xF70D { let on = a.menu is .Some(_); if on { a.menu = .None } else { a.leave_boxes(); a.open_menu(0) }; return true }
     if code == 0xF704 { a.leave_boxes(); a.act(.Tour); return true }
     if (mods & 1) == 0 || (mods & 12) != 0 { return false }

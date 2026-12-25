@@ -75,7 +75,9 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
         }
         4 => {
             // Bits 16 and up say which button. 0 is the left one.
-            if (ev.mods >> 16) & 0xff != 0 { return false }
+            let button = (ev.mods >> 16) & 3
+            if button == 2 { if a.spot(x, y) is .Tab { n } | .Cross { n } { a.close_tab(n); return true }; return false }
+            if button != 0 { return false }
             win.held = a.press(x, y)
             pump(mut win, mut a)
             true

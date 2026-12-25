@@ -28,6 +28,8 @@ pub struct Doc {
     /// The file was empty the last time we looked, though it wasn't before.
     hollow: bool = false
     note: str = ""
+    /// Whoever closes it after the save clicked on its tab, so Bled itself stays open.
+    by_tab: bool = false
     /// Where a pane had scrolled to when it last showed this, and the colours it had worked out.
     /// Without those, coming back to the end of a big file means colouring everything above it again.
     top: f64 = 0.0
@@ -175,6 +177,7 @@ pub fn Doc.done(mut d: Doc, move back: bled.keeper.Done) {
         .Failed { path, why } => {
             d.saving -= 1
             d.leaving = false
+            d.by_tab = false
             d.note = "Couldn't save $path: $why"
         }
         .Exposed { why } => { d.note = "A crash would lose your changes: $why" }
