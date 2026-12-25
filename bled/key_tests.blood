@@ -1,0 +1,19 @@
+/// Keys the way ui really sends them.
+namespace bled.key_tests
+
+test "every key on the keyboard means something" {
+    // Space is a named key for ui, and once that made it do nothing at all.
+    assert bled.vim_key(7, 0, 32) == .Some(32)
+    // Held down, it repeats, and Shift doesn't change it.
+    assert bled.vim_key(7, 2, 32) == .Some(32)
+    assert bled.vim_key(7, 1, 32) is .None
+    for c in 33..127u32 { assert bled.vim_key(8, 0, c.to_i32()) == .Some(c) }
+    assert bled.vim_key(8, 0, 0xe8) == .Some(0xe8)
+    assert bled.vim_key(7, 0, 9) == .Some(9) && bled.vim_key(7, 0, 13) == .Some(bled.vim.ENTER)
+    assert bled.vim_key(7, 0, 27) == .Some(bled.vim.ESC) && bled.vim_key(7, 0, 127) == .Some(bled.vim.DEL)
+    // Every other key ui has a name for, from its own list.
+    for k in [0xF700i32, 0xF701, 0xF702, 0xF703, 0xF728, 0xF729, 0xF72B, 0xF72C, 0xF72D] { assert bled.vim_key(7, 0, k) is .Some(_) }
+    for k in 97..123u32 { assert bled.vim_key(7, 1, k.to_i32()) == .Some(k & 31) }
+    // Super belongs to the desktop.
+    assert bled.vim_key(7, 8, 'c') is .None
+}

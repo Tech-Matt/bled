@@ -126,6 +126,9 @@ priv fn press(mut win: Win, mut a: bled.app.App, k: u32) needs { ui.WindowHost, 
     }
 }
 
+/// ui's bit for the Super key.
+const SUPER: u32 = 8
+
 /// What Vim calls the key of an event. Named keys come as kind 7 and typed text as kind 8.
 pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
     if code <= 0 { return .None }
@@ -136,6 +139,9 @@ pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
         63276 => bled.vim.K_PAGE_UP, 63277 => bled.vim.K_PAGE_DOWN, _ => 0
     }
     if named != 0 { return .Some(named) }
+    // ui counts Space as a named key, not as text. Without this it did nothing at all, in the menu or
+    // in the middle of a sentence. With Ctrl or Super held it isn't a space any more.
+    if code == 32 { return if (mods & (1 | SUPER)) == 0 { .Some(32) } else { .None } }
     // F keys and other things we have no use for.
     if code >= 0xf700 && code <= 0xf8ff { return .None }
     let c = code.to_u32()
@@ -164,8 +170,10 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
         // Test scripts type like a person in a hurry, through the same queue as the real keys.
         if next < typed.len() {
+            // Exactly the events a keyboard makes, so a script can't work where a person wouldn't.
             let k = typed[next].to_i32()
-            let _ = win.sh.post_event(if k < 32 { 7 } else { 8 }, if k < 27 && k != 13 { 1 } else { 0 }, if k < 27 && k != 13 { k + 96 } else { k }, k)
+            let chord = k < 27 && k != 13 && k != 9
+            let _ = win.sh.post_event(if k <= 32 { 7 } else { 8 }, if chord { 1 } else { 0 }, if chord { k + 96 } else if k <= 32 { k } else { 0 }, if k > 32 { k } else { 0 })
             next += 1
         }
         if a.due() is .Some(t) {
