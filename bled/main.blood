@@ -426,8 +426,8 @@ pub fn main() -> u8 {
             let env: Vec<str> = []
             for v in vars { if v.0 != "PATH" { env.push("${v.0}=${v.1}") } }
             env.push("PATH=${a.paths}")
-            let home = if drive { Option<bled.update.Place>.None } else { bled.update.place(bled.home.data() ?? "", state ?? "", env) }
-            if home is .Some(_) && a.conf.updates != .Off { a.fresh.push(.Look) }
+            let home = bled.update.place(bled.home.data() ?? "", state ?? "", env)
+            if home is .Some(_) && !drive && a.conf.updates != .Off { a.fresh.push(.Look) }
             // Linux can look a process up, so it needs no lock.
             let claim: Option<std.os.Fd> = if std.os.target() is .Linux || state.is_none() { .None } else { bled.home.claim(state ?? "", pid) }
             scope {
