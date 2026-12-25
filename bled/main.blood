@@ -11,6 +11,7 @@ pub struct Win {
     held: bool
     /// Where the mouse was last. Wheel events don't say.
     mouse: [f32; 2]
+    liquid: bled.liquid.Liquid
 }
 
 priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode) -> Win needs { ui.WindowHost } {
@@ -20,7 +21,7 @@ priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode) -> Win needs { ui
     // "Bled". Otherwise every file gets its own id, and window rules can't match any of them.
     let sh = ui.Window.open(a.w, a.h, bled.brand.NAME, .Dark, mode)
     let _ = sh.set_title(bled.brand.title(a.docs[a.doc()].file, false))
-    let win = Win { sh: move sh, scene: ui.Scene.new<u8>(a.w, a.h), held: false, mouse: [0.0, 0.0] }
+    let win = Win { sh: move sh, scene: ui.Scene.new<u8>(a.w, a.h), held: false, mouse: [0.0, 0.0], liquid: bled.liquid.Liquid.new() }
     win.take_font(mut a)
     move win
 }
@@ -44,12 +45,27 @@ priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
     if !a.conf.font.is_empty() && family != a.conf.font { a.note = "There's no font called ${a.conf.font}" }
 }
 
-/// Two pixels on most screens, and one on those that don't have many.
-priv fn Win.dot(win: Win, w: f32) -> f32 needs { ui.WindowHost } {
+/// Computes the logo's picture for this moment, or gives it back when there's no start screen to see.
+priv fn Win.draw_logo(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost } {
+    if !a.is_empty() {
+        if !a.drip.picture.is_none() { win.sh.release_image(a.drip.picture); a.drip.picture = ui.ImageId.none() }
+        return
+    }
+    let grain = win.dot(a.w, 1.5)
+    let b = a.logo_area()
+    let (w, h) = ((b.w / grain).to_u64(), (b.h / grain).to_u64())
+    if w < 40 || h < 20 { return }
+    let mouse = if a.conf.moves() { a.drip.time - a.drip.stirred } else { 100.0 }
+    if !win.liquid.paint(w, h, if a.conf.moves() { a.drip.time.to_f32() } else { 60.0 }, (a.drip.x - b.x) / b.w, (a.drip.y - b.y) / b.h, mouse.to_f32()) { return }
+    a.drip.picture = win.sh.replace_image(a.drip.picture, win.liquid.pixels.view_of(), w, h)
+}
+
+/// About `size` points, but whole pixels: two of them on most screens, and one on those that don't have many.
+priv fn Win.dot(win: Win, w: f32, size: f32) -> f32 needs { ui.WindowHost } {
     let px = win.sh.pixel_size().w.to_f32()
     if px <= 0.0 || w <= 0.0 { return 1.0 }
     let per = px / w
-    std.num.max(std.f32.floor(per + 0.5), 1.0) / per
+    std.num.max(std.f32.floor(per * size + 0.5), 1.0) / per
 }
 
 /// Draws and submits one frame. False means nobody saw it: when the window is hidden or the screen
@@ -59,7 +75,8 @@ priv fn Win.dot(win: Win, w: f32) -> f32 needs { ui.WindowHost } {
 /// only honest answer. There's no need to retry: ui sends a resize once the window is back.
 pub fn frame(mut win: Win, mut a: bled.app.App, active: bool) -> bool needs { ui.WindowHost } {
     a.prepare()
-    a.dot = win.dot(a.w)
+    a.dot = win.dot(a.w, 1.0)
+    win.draw_logo(mut a)
     win.scene.invalidate()
     let kind = win.scene.step_host_with(a, mut win.sh, bled.paint.draw)
     win.sh.present(mut win.scene, kind, active) > 0

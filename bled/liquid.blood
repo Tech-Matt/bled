@@ -1,0 +1,160 @@
+/// The logo as a liquid. The letters are a surface that waves, drops drift around and melt into it, and
+/// whatever the mouse does, it has a drop of its own.
+///
+/// It's a small picture that gets computed for every frame and printed in square grains: where the light
+/// on the surface is stronger than a pattern of noise, there's ink. That's how the website of the language
+/// draws its liquid, and the light comes from there too.
+namespace bled.liquid
+
+pub struct Liquid {
+    pixels: Vec<u8>
+    /// The surface, one number per grain. See `tools/logo-field.py` for what it means.
+    field: Vec<f32>
+    /// The colour and the amount of ink for each direction a surface can face.
+    light: Vec<Lit>
+    /// How far the waves push each column up or down.
+    lift: Vec<f32>
+    /// What the picture shows already.
+    shown: (u64, u64, f32)
+}
+
+@derive(Copy)
+priv struct Lit { r: u8, g: u8, b: u8, ink: f32 }
+@derive(Copy)
+priv struct Drop { x: f32 = 0.0, y: f32 = 0.0, r: f32 = 0.0 }
+
+/// Directions per side of the table.
+priv const FACES: u64 = 96
+/// How strongly the surface bulges.
+priv const BULGE: f32 = 9.0
+priv const DROPS: u64 = 8
+
+pub fn Liquid.new() -> Liquid { Liquid { pixels: [], field: [], light: [], lift: [], shown: (0, 0, -1.0) } }
+
+/// Paints the word `time` seconds in. The mouse is given in parts of the picture, with the seconds since
+/// it moved. False if the picture is the same as before.
+pub fn Liquid.paint(mut q: Liquid, w: u64, h: u64, time: f32, mouse_x: f32, mouse_y: f32, idle: f32) -> bool {
+    if q.shown == (w, h, time) { return false }
+    q.shown = (w, h, time)
+    if q.light.is_empty() { q.shine() }
+    while q.field.len() < w * h { q.field.push(0.0) }
+    while q.lift.len() < w { q.lift.push(0.0) }
+    q.pixels.truncate(w * h * 4)
+    while q.pixels.len() < w * h * 4 { q.pixels.push(0) }
+
+    let scale = bled.logo.W / w.to_f32()
+    for x in 0..w { let u = x.to_f32() * scale; q.lift[x] = 1.6 * std.f32.sin(u * 0.055 - time * 1.1) + 1.0 * std.f32.sin(u * 0.14 + time * 1.7) }
+    // At the beginning the letters well up out of nothing, and later they swell a little with each beat.
+    let low = 13.0 * (1.0 - smooth((time - 3.1) / 1.5)) - 0.55 * bled.paint.beat(time)
+    for y in 0..h {
+        let v = y.to_f32() * scale
+        let push = 1.5 * std.f32.sin(v * 0.09 + time * 1.3) + 0.9 * std.f32.sin(v * 0.21 + time * 2.1)
+        for x in 0..w { q.field[y * w + x] = height(x.to_f32() * scale + push, v + q.lift[x]) - low }
+    }
+    let drops: [Drop; 8] = [Drop {}; 8]
+    for n in 0..DROPS - 1 {
+        let k = n.to_f32()
+        let turn = k * 2.4 + time * (0.13 + 0.05 * std.f32.sin(k * 7.9)) * (if n % 2 == 0 { 1.0 } else { -1.0 })
+        drops[n] = Drop {
+            x: bled.logo.W * (0.5 + (0.44 + 0.05 * std.f32.sin(k * 4.0 + time * 0.31)) * std.f32.sin(turn))
+            y: bled.logo.H * (0.5 + (0.36 + 0.05 * std.f32.sin(k * 1.3 + time * 0.43)) * std.f32.cos(turn))
+            r: 3.6 + 5.2 * std.f32.abs(std.f32.sin(k * 5.1 + 1.0))
+        }
+    }
+    drops[DROPS - 1] = Drop { x: mouse_x * bled.logo.W, y: mouse_y * bled.logo.H, r: 11.0 * (1.0 - smooth((idle - 0.6) / 1.4)) }
+    for d in drops { if d.r > 0.8 { q.melt(d, w, h, scale) } }
+    q.print(w, h, 1.0 / scale)
+    true
+}
+
+priv fn smooth(x: f32) -> f32 { let c = std.num.clamp(x, 0.0, 1.0); c * c * (3.0 - 2.0 * c) }
+
+/// The baked surface at some place, between the points of its grid.
+priv fn height(x: f32, y: f32) -> f32 {
+    let (u, v) = (x * 0.5 - 0.25, y * 0.5 - 0.25)
+    if u < 0.0 || v < 0.0 { return -20.0 }
+    let (i, j) = (u.to_u64(), v.to_u64())
+    if i + 1 >= bled.logo.COLS || j + 1 >= bled.logo.ROWS { return -20.0 }
+    let at = j * bled.logo.COLS + i
+    let (a, b) = (bled.logo.FIELD[at].to_f32(), bled.logo.FIELD[at + 1].to_f32())
+    let (c, d) = (bled.logo.FIELD[at + bled.logo.COLS].to_f32(), bled.logo.FIELD[at + bled.logo.COLS + 1].to_f32())
+    let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+    let top = a + (b - a) * fu
+    (top + (c + (d - c) * fu - top) * fv) / 256.0
+}
+
+/// Lets a drop flow together with whatever is close to it.
+priv fn Liquid.melt(mut q: Liquid, d: Drop, w: u64, h: u64, scale: f32) {
+    let soft: f32 = 3.5
+    let reach = d.r + 8.0
+    let x0 = (std.num.max(d.x - reach, 0.0) / scale).to_u64()
+    let x1 = std.num.min((std.num.max(d.x + reach, 0.0) / scale).to_u64(), w)
+    let y0 = (std.num.max(d.y - reach, 0.0) / scale).to_u64()
+    let y1 = std.num.min((std.num.max(d.y + reach, 0.0) / scale).to_u64(), h)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (dx, dy) = (x.to_f32() * scale - d.x, y.to_f32() * scale - d.y)
+            let far = dx * dx + dy * dy
+            let b = if far < d.r * d.r { (d.r * d.r - far) / (2.0 * BULGE) } else { d.r - std.f32.sqrt(far) }
+            let a = q.field[y * w + x]
+            let f = std.num.clamp(0.5 + 0.5 * (a - b) / soft, 0.0, 1.0)
+            q.field[y * w + x] = b * (1.0 - f) + a * f + soft * f * (1.0 - f)
+        }
+    }
+}
+
+/// Looks up the light for every place that's wet and turns it into grains.
+priv fn Liquid.print(mut q: Liquid, w: u64, h: u64, zoom: f32) {
+    let half = FACES.to_f32() / 2.0
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            let f = q.field[i]
+            let shade: Lit = Lit { r: 0, g: 0, b: 0, ink: 0.0 }
+            if f > 0.0 && x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+                let gx = (std.num.max(q.field[i - 1], 0.0) - std.num.max(q.field[i + 1], 0.0)) * BULGE * zoom * 0.5
+                let gy = (std.num.max(q.field[i - w], 0.0) - std.num.max(q.field[i + w], 0.0)) * BULGE * zoom * 0.5
+                let up = std.f32.sqrt(f * 2.0 * BULGE) * 0.75 + 0.3
+                let one = 1.0 / std.f32.sqrt(gx * gx + gy * gy + up * up)
+                shade = q.light[((gy * one + 1.0) * half).to_u64() * FACES + ((gx * one + 1.0) * half).to_u64()]
+                if shade.ink <= bled.paint.noise(x.to_f32(), y.to_f32()) { shade = Lit { r: 0, g: 0, b: 0, ink: 0.0 } }
+            }
+            let on = shade.ink > 0.0
+            q.pixels[i * 4] = shade.r
+            q.pixels[i * 4 + 1] = shade.g
+            q.pixels[i * 4 + 2] = shade.b
+            q.pixels[i * 4 + 3] = if on { 255 } else { 0 }
+        }
+    }
+}
+
+/// Fills the table of light. One look at it replaces a dozen exponentials for each grain.
+priv fn Liquid.shine(mut q: Liquid) {
+    for j in 0..FACES {
+        for i in 0..FACES {
+            let nx = (i.to_f32() + 0.5) / FACES.to_f32() * 2.0 - 1.0
+            let ny = (j.to_f32() + 0.5) / FACES.to_f32() * 2.0 - 1.0
+            let nz = std.f32.sqrt(std.num.max(1.0 - nx * nx - ny * ny, 0.0))
+            let (rx, ry, rz) = (2.0 * nx * nz, 2.0 * ny * nz, 2.0 * nz * nz - 1.0)
+            let sun = std.num.max(0.0, 0.30 * nz - 0.56 * nx - 0.77 * ny)
+            let rim = (1.0 - nz) * (1.0 - nz)
+            let under = std.num.max(0.0, 0.36 * nx + 0.91 * ny)
+            let ruby = 0.43 + 0.48 * sun * sun + 0.45 * under * under * under + 0.31 * rim
+            let spec = 1.28 * spot(rx, ry, rz, [-0.41, -0.78, 0.47], [0.38, 0.109, 0.6]) + 0.42 * spot(rx, ry, rz, [-0.46, -0.76, 0.54], [0.68, 0.29, 0.82])
+                + 0.91 * spot(rx, ry, rz, [-0.88, -0.18, -0.17], [0.095, 0.31, 0.7]) + 0.64 * spot(rx, ry, rz, [0.62, 0.63, -0.44], [0.31, 0.11, 0.65]) + rim * sun * 1.4
+            let t = smooth((spec - 0.07) / 0.93)
+            let red = 0.65 + 0.35 * ruby
+            q.light.push(Lit {
+                r: byte(247.0 * red * (1.0 - t) + 247.0 * t), g: byte(9.4 * red * (1.0 - t) + 242.0 * t), b: byte(29.0 * red * (1.0 - t) + 232.0 * t)
+                ink: 0.1 + 0.87 * ruby + 0.42 * spec
+            })
+        }
+    }
+}
+
+priv fn byte(x: f32) -> u8 { std.num.clamp(x, 0.0, 255.0).to_u8() }
+
+priv fn spot(x: f32, y: f32, z: f32, at: [f32; 3], wide: [f32; 3]) -> f32 {
+    let (a, b, c) = ((x - at[0]) / wide[0], (y - at[1]) / wide[1], (z - at[2]) / wide[2])
+    std.f32.exp(0.0 - a * a - b * b - c * c)
+}

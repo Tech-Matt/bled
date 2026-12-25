@@ -131,6 +131,14 @@ pub fn App.stage(a: App) -> Area {
     Area { x, y, w: std.num.max(a.w - x, 0.0), h: std.num.max(a.h - y - BAR_H, 0.0) }
 }
 
+/// Where the logo goes. It keeps its shape, and stays whole points so its grains can be whole pixels.
+pub fn App.logo_area(a: App) -> Area {
+    let s = a.stage()
+    let w = std.f32.floor(std.num.clamp(std.num.min(s.w * 0.72, s.h * 0.95), 150.0, 700.0))
+    let h = std.f32.floor(w * bled.logo.H / bled.logo.W)
+    Area { x: std.f32.floor(s.x + (s.w - w) / 2.0), y: std.f32.floor(s.y + s.h * 0.27 - h / 2.0), w, h }
+}
+
 /// The lines on the start screen, in the window's points.
 pub fn App.hint_area(a: App, n: u64) -> Area {
     let s = a.stage()
@@ -189,7 +197,7 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
 pub fn App.point_at(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
     let was = a.hover
     let woke = a.wake()
-    if a.is_empty() && a.drip.time > a.drip.stirred + 0.35 { a.drip.x = x; a.drip.stirred = a.drip.time }
+    if a.is_empty() { a.drip.x = x; a.drip.y = y; a.drip.stirred = a.drip.time }
     a.hover = a.spot(x, y)
     if a.menu is .Some(g) {
         // With one menu open, going along the others opens them.

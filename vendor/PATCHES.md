@@ -15,6 +15,7 @@ changes. After an upgrade, put back the ones upstream still doesn't have and run
 | Fetch the next frame early | `ui/linux/wgpu_linux.c`, `wayland_linux.c`, `ui_linux.h`, test stubs | It cost up to 0.2 ms between a key press and its frame | ours |
 | Light naps while typing | `ui/linux/shell_linux.[ch]`, one test that replaces `poll()` | Between two keys the CPU went into its deepest sleep and dropped its caches, which doubled the time from a key to its frame. Only keys, text and scrolling count, so an animation doesn't keep it awake | ours |
 | Skip an idle NVIDIA card | `ui/linux/wgpu_linux.c` | Loading its driver took 40 ms of launch on laptops that draw with the other GPU. `BLED_ALL_GPUS=1` turns this off | ours |
+| Crisp enlarged images | `ui/linux/wgpu_linux.c` | The start screen is a small picture drawn larger, and its grains have to stay square | ours |
 | Vulkan only | `ui/linux/wgpu_linux.c` | wgpu started OpenGL too, which slowed down launch | ours |
 
 We tried the text weight formula from #3937 and dropped it. It made light text 10% heavier than dark

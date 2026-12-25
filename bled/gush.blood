@@ -20,16 +20,16 @@ fn Grid.has(g: Grid, x: f32, y: f32, lit: f32) -> bool { lit > noise((x + g.ox) 
 
 /// Jorge Jimenez's interleaved gradient noise. Its values are spread so evenly that a grey made with it
 /// looks like a print, where real random numbers would look like dirt.
-fn noise(x: f32, y: f32) -> f32 { part(52.9829189 * part(0.06711056 * std.f32.floor(x) + 0.00583715 * std.f32.floor(y))) }
+pub fn noise(x: f32, y: f32) -> f32 { part(52.9829189 * part(0.06711056 * std.f32.floor(x) + 0.00583715 * std.f32.floor(y))) }
 priv fn part(x: f32) -> f32 { x - std.f32.floor(x) }
 
 /// A number from 0 to 1 that looks random, but is always the same for the same thing.
 fn chance(k: u64, n: f32) -> f32 { part(std.f32.sin((k % 100_003).to_f32() * 12.9898 + n * 78.233) * 437.585) }
 
-priv const TOP: u32 = 1
-priv const BOTTOM: u32 = 2
-priv const LEFT: u32 = 4
-priv const RIGHT: u32 = 8
+const TOP: u32 = 1
+const BOTTOM: u32 = 2
+const LEFT: u32 = 4
+const RIGHT: u32 = 8
 
 /// A block of ink. The edges in `torn` stick out in some places and have a bite taken out in others.
 fn stamp(mut v: ui.View<u8>, g: Grid, seed: u64, x: f32, y: f32, w: f32, h: f32, hex: u32, torn: u32) {

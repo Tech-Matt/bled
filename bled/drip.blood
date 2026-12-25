@@ -1,193 +1,34 @@
-/// The start screen: the name bleeds, the drops fall into a pool, and the pool ripples.
-///
-/// Where everything is follows from the time alone. Nothing is simulated or remembered between frames, so
-/// a frame costs the same whether it's the first or the thousandth, and a skipped one doesn't matter.
+/// The start screen: the logo, which `liquid.blood` computes, and what you can do from here.
 namespace bled.paint
 
-/// Where a drop hangs, in letters from the left, how thick it is, how far it runs and how often.
-priv struct Vein { at: f32, wide: f32, far: f32, every: f32, late: f32 }
-
-priv const VEINS: [Vein; 9] = [
-    Vein { at: 0.238, wide: 5.5, far: 58.0, every: 7.3, late: 0.10 }
-    Vein { at: 0.47, wide: 3.5, far: 22.0, every: 9.1, late: 0.62 }
-    Vein { at: 0.68, wide: 4.5, far: 36.0, every: 8.3, late: 0.35 }
-    Vein { at: 1.55, wide: 6.5, far: 76.0, every: 6.7, late: 0.48 }
-    Vein { at: 1.76, wide: 3.5, far: 26.0, every: 10.3, late: 0.05 }
-    Vein { at: 2.40, wide: 5.0, far: 44.0, every: 7.9, late: 0.80 }
-    Vein { at: 2.62, wide: 3.5, far: 18.0, every: 9.7, late: 0.27 }
-    Vein { at: 3.40, wide: 4.0, far: 30.0, every: 8.9, late: 0.55 }
-    Vein { at: 3.765, wide: 6.0, far: 66.0, every: 7.1, late: 0.72 }
-]
-/// How much of a round the drop hangs on before it lets go.
-priv const HANGS: f32 = 0.55
-priv const FALL: f32 = 1500.0
-/// Width of one piece of the pool's surface.
-priv const STEP: f32 = 2.0
-
-/// Where one drop is right now.
-@derive(Copy)
-struct Drop {
-    x: f32, r: f32
-    /// How long the thread it hangs from is.
-    thread: f32
-    /// How far it has fallen, and how fast. Not falling is 0.
-    fell: f32, speed: f32
-    /// How long ago it hit the pool, or less than 0.
-    hit: f32
-    loose: bool
-}
-
-/// A number from 0 to 1 that looks random, but is always the same for the same drop.
-priv fn smooth(x: f32) -> f32 { let c = std.num.clamp(x, 0.0, 1.0); c * c * (3.0 - 2.0 * c) }
-
-priv fn drop_at(k: u64, t: f32, scale: f32, foot: f32, pool: f32) -> Drop {
-    let v = VEINS[k]
-    let turn = t / v.every + v.late
-    let n = std.f32.floor(turn)
-    let f = turn - n
-    let far = v.far * scale * (0.7 + 0.6 * chance(k, n))
-    let r = v.wide * scale * 0.95
-    let rest = 7.0 * scale
-    if f < HANGS {
-        // Slow at first, and quicker as it gets heavy.
-        let p = f / HANGS
-        return Drop { x: v.at, r: r * (0.55 + 0.45 * smooth(p)), thread: rest + (far - rest) * p * p * (1.6 - 0.6 * p), fell: 0.0, speed: 0.0, hit: -1.0, loose: false }
-    }
-    let since = (f - HANGS) * v.every
-    let fell = 0.5 * FALL * since * since
-    let way = std.num.max(pool - foot - far, 1.0)
-    let landed = std.f32.sqrt(2.0 * way / FALL)
-    Drop { x: v.at, r, thread: rest + (far - rest) * std.f32.exp(0.0 - since * 3.0), fell: far + fell, speed: FALL * since, hit: since - landed, loose: true }
-}
-
-/// How high the pool's surface is pushed at `x`. Waves run outwards from where drops land, and from the
-/// mouse.
-priv fn ripple(x: f32, at: f32, age: f32, size: f32) -> f32 {
-    if age < 0.0 || age > 2.6 { return 0.0 }
-    let away = (if x > at { x - at } else { at - x }) - 105.0 * age
-    if away > 60.0 || away < -120.0 { return 0.0 }
-    size * std.f32.exp(0.0 - age * 1.9 - (away / 34.0) * (away / 34.0)) * std.f32.cos(away * 0.14)
+/// `s` is the part of the window it gets, and everything here is relative to it.
+fn welcome(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area) {
+    hints(mut v, a, s)
+    if a.drip.picture.is_none() { return }
+    let b = a.logo_area()
+    v.stack_ix(1, ui.Box { h: .Fill, pad: ui.Insets { left: b.x - s.x, top: b.y - s.y } }) { mut v => v.image("logo", ui.Size { w: b.w, h: b.h }, a.drip.picture) }
 }
 
 /// Two beats and a pause, like the real thing.
-fn beat(t: f32) -> f32 {
+pub fn beat(t: f32) -> f32 {
     let p = std.f32.fract(t / 1.25)
     let (a, b) = ((p - 0.08) / 0.055, (p - 0.30) / 0.065)
     std.f32.exp(0.0 - a * a) + 0.55 * std.f32.exp(0.0 - b * b)
 }
 
-/// Rounded to half a point, which is about a pixel.
-priv fn half(y: f32) -> f32 { std.f32.floor(y * 2.0 + 0.5) / 2.0 }
-
-priv fn soft(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, r: f32, hex: u32, alpha: f32) {
-    let c = bled.theme.bytes(hex)
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.srgb(c[0], c[1], c[2], alpha), radius: r })
-}
-
-/// `s` is the part of the window it gets, and everything here is relative to it.
-fn welcome(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area) {
-    let t = a.theme
-    let time = a.drip.time.to_f32()
-    let size = std.num.clamp(std.num.min(s.w / 6.0, s.h / 4.5), 56.0, 150.0)
-    let scale = size / 96.0
-    let big = size / a.size_pt * a.cell_w
-    let x = (s.w - big * 4.0) / 2.0
-    let y = s.h * 0.27 - size * 0.6
-    let foot = y + size * 1.02
-    // The pool fills up a little while you watch.
-    let depth = std.num.min(s.h * 0.16, 34.0 + 34.0 * (1.0 - std.f32.exp(0.0 - time / 30.0)))
-    let pool = s.h - depth
-    let pulse = if a.conf.moves() { beat(time) } else { 0.0 }
-
-    // A glow behind the name that swells with every beat.
-    for k in 0..24u64 {
-        let g = k.to_f32() * 0.37
-        let (gx, gy) = (size * (1.5 - g * 0.17) * (1.0 + pulse * 0.05), size * (0.95 - g * 0.105) * (1.0 + pulse * 0.08))
-        soft(mut v, x - gx, y + size * 0.62 - size * 0.45 - gy, big * 4.0 + gx * 2.0, size * 0.9 + gy * 2.0, gy + size * 0.45, t.cursor, 0.0011 + pulse * 0.0011)
-    }
-
-    let drops: [Drop; 9] = [Drop { x: 0.0, r: 0.0, thread: 0.0, fell: 0.0, speed: 0.0, hit: -1.0, loose: false }; 9]
-    for k in 0..VEINS.len {
-        drops[k] = drop_at(k, time, scale, foot, pool)
-        let d = drops[k]
-        let dx = x + big * d.x
-        let w = VEINS[k].wide * scale
-        // Blood runs together where the thread leaves the letter, so it starts wide.
-        for i in 0..4u64 { let e = (4 - i).to_f32(); let ww = w * (0.75 + e * e * 0.05); blob(mut v, dx - ww / 2.0, foot - 7.0 * scale + i.to_f32() * 2.2 * scale, ww, 5.0 * scale, t.cursor) }
-        blob(mut v, dx - w * 0.36, foot - 5.0 * scale, w * 0.72, d.thread + 5.0 * scale, t.cursor)
-        if d.loose {
-            // What's left of the thread ends in a small bead.
-            blob(mut v, dx - w * 0.45, foot + d.thread - w * 0.5, w * 0.9, w * 0.9, t.cursor)
-            if d.hit < 0.0 {
-                // The faster it falls, the longer it gets.
-                let tall = d.r * 2.0 * (1.0 + std.num.min(d.speed / 1500.0, 0.8))
-                blob(mut v, dx - d.r, foot + d.fell - tall, d.r * 2.0, tall, t.cursor)
-                soft(mut v, dx - d.r * 0.45, foot + d.fell - tall * 0.72, d.r * 0.55, tall * 0.32, d.r * 0.27, 0xffffff, 0.35)
-            } else if d.hit < 0.7 {
-                for i in 0..5u64 {
-                    let c = chance(k * 7 + i, VEINS[k].late)
-                    let side = (i.to_f32() - 2.0) * 34.0 + (c - 0.5) * 24.0
-                    let up = (150.0 + c * 110.0) * d.hit - 0.5 * 760.0 * d.hit * d.hit
-                    let pr = (2.4 - (if i > 2 { i - 2 } else { 2 - i }).to_f32() * 0.5) * scale
-                    if up > 0.0 { blob(mut v, dx + side * d.hit - pr, pool - up - pr, pr * 2.0, pr * 2.0, t.cursor) }
-                }
-            }
-        } else {
-            let r = d.r
-            blob(mut v, dx - r * 0.72, foot + d.thread - r * 1.9, r * 1.44, r * 2.2, t.cursor)
-            blob(mut v, dx - r, foot + d.thread - r, r * 2.0, r * 2.0, t.cursor)
-            soft(mut v, dx - r * 0.5, foot + d.thread - r * 0.55, r * 0.6, r * 0.6, r * 0.3, 0xffffff, 0.40)
-        }
-    }
-
-    // The pool: a dark wave at the back, a brighter one before it, and a shine along the top.
-    let stir = time - a.drip.stirred.to_f32()
-    let n = (s.w / STEP).to_u64() + 1
-    // Neighbours of the same height are drawn as one piece. Most of the pool is nearly flat, so that
-    // saves four in five of them.
-    let from: u64 = 0
-    let level: f32 = 0.0
-    for i in 0..n + 1 {
-        let px = i.to_f32() * STEP
-        let y = if i == n { -1.0 } else { half(pool - 7.0 + std.f32.sin(px * 0.011 - time * 0.55) * 4.0 + std.f32.sin(px * 0.027 + time * 0.8) * 2.0) }
-        if i > 0 && y != level { rect(mut v, from.to_f32() * STEP, level, (i - from).to_f32() * STEP, 20.0, t.select); from = i }
-        level = y
-    }
-    from = 0
-    for i in 0..n + 1 {
-        let px = i.to_f32() * STEP
-        let y: f32 = -1.0
-        if i < n {
-            let up = std.f32.sin(px * 0.016 + time * 0.7) * 2.6 + std.f32.sin(px * 0.041 - time * 1.1) * 1.2
-            for k in 0..VEINS.len { if drops[k].hit >= 0.0 { up += ripple(px, x + big * drops[k].x, drops[k].hit, 9.0 * scale) } }
-            y = half(pool - up - ripple(px, a.drip.x - s.x, stir, 6.0))
-        }
-        if i > 0 && y != level {
-            let (rx, rw) = (from.to_f32() * STEP, (i - from).to_f32() * STEP)
-            rect(mut v, rx, level, rw, s.h - level, t.bar)
-            rect(mut v, rx, level, rw, 2.0, t.cursor)
-            from = i
-        }
-        level = y
-    }
-
-    let hot = bled.theme.mix(0xffffff, t.cursor, (std.num.min(pulse, 1.0) * 34.0).to_u32())
-    let font = ui.Font { face: a.face, size_pt: size, explicit_face: true }
-    let _ = v.paint_text("bled", ui.PaintText { at: ui.Rect.new(x, y, big * 8.0, size * 1.4), color: bled.theme.ink(hot), font, rgb: .Some(bled.theme.bytes(hot)) })
-
-    let lines = [("Find a file", "Space f"), ("Find text in all files", "Space /"), ("Show the folder", "Space e"), ("Take the tour", "Space ?"), ("Options", "Space ,")]
+/// The list under the name.
+priv fn hints(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area) {
+    // While it asks about the tour, the question stands here.
     if a.tour.offer { return }
+    let t = a.theme
+    let lines = [("Find a file", "Space f"), ("Find text in all files", "Space /"), ("Show the folder", "Space e"), ("Take the tour", "Space ?"), ("Options", "Space ,")]
     for i in 0..bled.app.HINTS.len {
         let b = a.hint_area(i)
         let (hx, hy) = (b.x - s.x, b.y - s.y)
         let on = a.hover == .Hint { n: i }
-        if on { round(mut v, hx, hy, b.w, b.h, t.select) }
-        put(mut v, a, hx + a.cell_w, hy + 3.0, lines[i].0, if on { t.text } else { t.function })
-        put(mut v, a, hx + b.w - (lines[i].1.len() + 1).to_f32() * a.cell_w, hy + 3.0, lines[i].1, if on { t.raised(t.comment) } else { t.comment })
+        let inked = on && a.conf.blood
+        if inked { stamp(mut v, Grid { dot: a.dot, ox: s.x, oy: s.y }, i + 21, hx, hy + 1.0, b.w, b.h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else if on { round(mut v, hx, hy, b.w, b.h, t.select) }
+        put(mut v, a, hx + a.cell_w, hy + 3.0, lines[i].0, if inked { t.black } else if on { t.text } else { t.function })
+        put(mut v, a, hx + b.w - (lines[i].1.len() + 1).to_f32() * a.cell_w, hy + 3.0, lines[i].1, if inked { t.black } else if on { t.raised(t.comment) } else { t.comment })
     }
-}
-
-/// A rectangle that's as round as it can be.
-priv fn blob(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hex: u32) {
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: bled.theme.ink(hex), radius: std.num.min(w, h) / 2.0 })
 }

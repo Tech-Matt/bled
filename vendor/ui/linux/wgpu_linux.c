@@ -122,6 +122,7 @@ struct UiGpu {
     WGPUTextureView     atlas_view;
     WGPUSampler         nearest;
     WGPUSampler         linear;
+    WGPUSampler         crisp;   // images: whole texels when enlarged, smooth when shrunk
     WGPUBindGroup       frame_bg;
     Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
     // Headless: the offscreen target every frame draws into and save_png reads.
@@ -716,7 +717,9 @@ static bool make_resources(UiGpu *g) {
     g->nearest = wgpuDeviceCreateSampler(g->device, &sd);
     sd.magFilter = WGPUFilterMode_Linear; sd.minFilter = WGPUFilterMode_Linear;
     g->linear = wgpuDeviceCreateSampler(g->device, &sd);
-    if (!g->atlas_view || !g->nearest || !g->linear) return false;
+    sd.magFilter = WGPUFilterMode_Nearest;
+    g->crisp = wgpuDeviceCreateSampler(g->device, &sd);
+    if (!g->atlas_view || !g->nearest || !g->linear || !g->crisp) return false;
 
     g->frame_bg = make_frame_group(g);
 
@@ -1065,7 +1068,7 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
     WGPUBindGroupEntry be[2];
     memset(be, 0, sizeof(be));
     be[0].binding = 0; be[0].textureView = im.view;
-    be[1].binding = 1; be[1].sampler = g->linear;
+    be[1].binding = 1; be[1].sampler = g->crisp;
     WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
     im.group = im.view ? wgpuDeviceCreateBindGroup(g->device, &bgd) : NULL;
@@ -2063,6 +2066,7 @@ void ui_gpu_destroy(UiGpu *g) {
     if (g->target_tex) wgpuTextureRelease(g->target_tex);
     if (g->frame_bg) wgpuBindGroupRelease(g->frame_bg);
     if (g->linear) wgpuSamplerRelease(g->linear);
+    if (g->crisp) wgpuSamplerRelease(g->crisp);
     if (g->nearest) wgpuSamplerRelease(g->nearest);
     if (g->atlas_view) wgpuTextureViewRelease(g->atlas_view);
     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
