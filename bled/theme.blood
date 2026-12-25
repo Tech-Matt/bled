@@ -45,15 +45,3 @@ pub fn Theme.tone(t: Theme, tone: syntax.Tone) -> u32 {
         _ => t.text
     }
 }
-
-priv fn channel(c: u32) -> f64 {
-    let v = (c & 0xff).to_f64() / 255.0
-    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
-}
-
-/// WCAG contrast between two colours, from 1 (the same) to 21 (black on white).
-pub fn contrast(a: u32, b: u32) -> f64 {
-    let la = 0.2126 * channel(a >> 16) + 0.7152 * channel(a >> 8) + 0.0722 * channel(a) + 0.05
-    let lb = 0.2126 * channel(b >> 16) + 0.7152 * channel(b >> 8) + 0.0722 * channel(b) + 0.05
-    if la > lb { la / lb } else { lb / la }
-}

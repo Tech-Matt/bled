@@ -736,6 +736,10 @@ static WGPUInstance acquire_instance(void) {
     pthread_mutex_lock(&g_instance_mu);
     if (!g_instance) {
         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+        // We only ever ask for a Vulkan adapter, but by default wgpu also starts up OpenGL, and the
+        // window waits for it.
+        WGPUInstanceExtras extras = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan };
+        idesc.nextInChain = &extras.chain;
         g_instance = wgpuCreateInstance(&idesc);
     }
     WGPUInstance instance = g_instance;
