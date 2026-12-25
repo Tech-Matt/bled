@@ -62,9 +62,11 @@
 #  define UI_LINUX_INTERNAL
 #endif
 
-#define INBOX_CAP   256u
+// Bled: 256 upstream, which loses typed letters if the app is busy for a moment (#2859).
+#define INBOX_CAP   4096u
 #define BENCH_MAX   512u
 #define MAX_OUTPUTS 8u
+// Only the fallback for a display that does not say its rate. See tick_ns_of.
 #define TICK_NS     8333333uLL
 #define WL_FRAME_WAIT_NS 100000000uLL
 
@@ -162,6 +164,7 @@ typedef struct LinuxShell {
     int32_t               out_y[MAX_OUTPUTS];
     int32_t               out_w_px[MAX_OUTPUTS];
     int32_t               out_h_px[MAX_OUTPUTS];
+    int32_t               out_mhz[MAX_OUTPUTS]; // refresh rate in mHz, 0 when unknown
     int32_t               out_scale[MAX_OUTPUTS];
     int32_t               out_transform[MAX_OUTPUTS];
     uint32_t              out_name[MAX_OUTPUTS];
@@ -296,6 +299,7 @@ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
 
 // Core dispatcher helpers (shell_linux.c).
 UI_LINUX_INTERNAL uint64_t mono_ns(void);
+UI_LINUX_INTERNAL uint64_t tick_ns_of(const LinuxShell *s);
 #if UI_LINUX_HAS_TEXT_INPUT
 UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev);
 #endif

@@ -475,12 +475,21 @@ fn txb_srgb_cov(a: f32, ink_lin: f32, ink_srgb: f32, bg_srgb: f32) -> f32 {
 
 // Linear-light *_sRGB coverage transfer (matches mac/shaders.metal.inc): analytical IEC 61966-2-1
 // sRGB-blend inverse across light backdrops (pol == 1) and dark backdrops (pol == 2).
+// Bled: light text on a dark background came out too thin, and a dark red theme is nothing but
+// that (#3937). This is DirectWrite's contrast and gamma correction, as in Windows Terminal's
+// dwrite.hlsl (MIT). It only runs for dark backdrops, so dark on light stays as it was.
+fn txb_strengthen(cov: f32, ink: f32) -> f32 {
+    let k = clamp(4.0 * (0.75 - ink), 0.0, 1.0);
+    let a = cov * (k + 1.0) / (cov * k + 1.0);
+    return a + a * (1.0 - a) * ((0.1469 * ink - 0.8911) * a + 1.4644 * ink - 0.3234);
+}
+
 fn txb_text_coverage(cov: f32, luminance: f32, pol: u32) -> f32 {
     let a = clamp(cov, 0.0, 1.0);
     let ink_lin = clamp(luminance, 0.0, 1.0);
     let ink_srgb = txb_srgb_encode(ink_lin);
     if (pol == 1u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.94); }
-    if (pol == 2u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.06); }
+    if (pol == 2u) { return txb_srgb_cov(txb_strengthen(a, ink_srgb), ink_lin, ink_srgb, 0.06); }
     let t = smoothstep(0.35, 0.65, ink_srgb);
     return mix(txb_srgb_cov(a, ink_lin, ink_srgb, 0.94), txb_srgb_cov(a, ink_lin, ink_srgb, 0.06), t);
 }

@@ -28,7 +28,9 @@ UI_LINUX_DEP_LIB("freetype");
 #define GLYPH_BITS   14u
 #define GLYPH_CAP    (1u << GLYPH_BITS)
 #define SHAPE_INIT_CAP 4096u
-#define SHAPE_CACHE_SETS       128u
+// Bled: 128 upstream. A screen of code is 500 or more short coloured runs, so 512 entries kept
+// evicting runs that the very next frame needed again.
+#define SHAPE_CACHE_SETS       1024u
 #define SHAPE_CACHE_WAYS       4u
 #define SHAPE_CACHE_CAP        (SHAPE_CACHE_SETS * SHAPE_CACHE_WAYS)
 #define SHAPE_CACHE_MAX_BYTES  512u

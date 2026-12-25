@@ -174,6 +174,14 @@ UI_LINUX_INTERNAL uint64_t mono_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000uLL + (uint64_t)ts.tv_nsec;
 }
 
+// Bled: how long one refresh of the window's display lasts. Upstream ticks at 120 Hz whatever the
+// display does, so on a 165 Hz laptop animations skip more than a quarter of the frames (#3158).
+UI_LINUX_INTERNAL uint64_t tick_ns_of(const LinuxShell *s) {
+    uint32_t i = s->has_active_out ? s->active_out : 0u;
+    if (i >= s->out_n || s->out_mhz[i] <= 0) return TICK_NS;
+    return 1000000000000uLL / (uint64_t)s->out_mhz[i];
+}
+
 static bool push_ring_locked(HostEvent *ring, uint32_t head, uint32_t *tail, HostEvent ev) {
     if (head != *tail) {
         HostEvent *prev = &ring[(*tail + INBOX_CAP - 1u) % INBOX_CAP];
@@ -1258,7 +1266,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
     }
     if (drive_ticks && now >= s->next_tick_ns) {
         push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
-        s->next_tick_ns = now + TICK_NS;
+        s->next_tick_ns = now + tick_ns_of(s);
     }
     return drain_events(s, host, ev_buf, ev_cap);
 }
@@ -1665,7 +1673,7 @@ static uint64_t present_scene(
     }
     if (!offscreen_only) {
         bool active = (flags & 1uLL) != 0;
-        if (active && !s->animating) s->next_tick_ns = mono_ns() + TICK_NS;
+        if (active && !s->animating) s->next_tick_ns = mono_ns() + tick_ns_of(s);
         s->animating = active;
     }
     if (s->kind == UI_SURFACE_WAYLAND) {

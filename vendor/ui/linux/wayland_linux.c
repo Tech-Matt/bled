@@ -661,12 +661,12 @@ static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int
     }
 }
 static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t refresh) {
-    (void)refresh;
     LinuxShell *s = d;
     for (uint32_t i = 0; i < s->out_n; i++) {
         if (s->wl_out[i] == o && ((flags & WL_OUTPUT_MODE_CURRENT) != 0u || s->out_w_px[i] == 0)) {
             s->out_w_px[i] = w;
             s->out_h_px[i] = h;
+            s->out_mhz[i] = refresh;
         }
     }
 }
@@ -980,6 +980,7 @@ static void drop_output(LinuxShell *s, uint32_t i) {
     s->out_y[i] = 0;
     s->out_w_px[i] = 0;
     s->out_h_px[i] = 0;
+    s->out_mhz[i] = 0;
     s->out_scale[i] = 0;
     s->out_transform[i] = (int32_t)WL_OUTPUT_TRANSFORM_NORMAL;
     s->out_name[i] = 0u;
