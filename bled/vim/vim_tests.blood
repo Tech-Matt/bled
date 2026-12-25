@@ -1,0 +1,132 @@
+namespace bled.vim_tests
+
+/// Two thousand key sequences with the answers a real Neovim gave. tools/vim-check wrote them, and
+/// makes new ones.
+test "the corpus gives the same text, cursor, mode and register as Neovim" {
+    provide { std.sys.Host } {
+        let all = std.sys.Fs.read_text("bled/vim/corpus.txt") catch { _ => { std.sys.Stdio.eprintln("can't read bled/vim/corpus.txt"); "" } }
+        let cases: u64 = 0
+        let wrong: u64 = 0
+        for line in all.split("\n") {
+            if line.len() == 0 { continue }
+            let .Some(c) = read_case(line) else { wrong += 1; continue }
+            cases += 1
+            let out = std.bytes.Bytes.new()
+            bled.vim.answer(c.text, c.keys, c.ours, mut out)
+            if (std.text.from_utf8_lossy(out.view_of())) != c.want {
+                wrong += 1
+                std.sys.Stdio.eprintln("${c.keys.len()} keys: wanted ${c.want}, got ${std.text.from_utf8_lossy(out.view_of())}")
+            }
+        }
+        assert cases > 2000
+        assert wrong == 0
+    }
+}
+
+struct Case { text: str, keys: str, ours: bool, want: str }
+
+priv fn read_case(line: str) -> Option<Case> {
+    let doc = std.json.Doc.parse(line) catch { std.json.Bad { .. } => { return .None } }
+    let r = doc.root()
+    let .Some(text) = r.at(0) else { return .None }
+    let .Some(keys) = r.at(1) else { return .None }
+    let .Some(style) = r.at(2) else { return .None }
+    let .Some(want) = r.at(3) else { return .None }
+    .Some(Case { text: text.as_str() ?? "", keys: keys.as_str() ?? "", ours: style.as_u64() is .Some(1), want: want.as_str() ?? "" })
+}
+
+/// Puts a cursor at each of `at`, plays `keys`, and gives back the text.
+priv fn play(text: str, at: [u64], keys: str) -> str {
+    let v = start(text, at)
+    press(mut v, keys)
+    shown(v)
+}
+
+priv fn start(text: str, at: [u64]) -> bled.vim.Vim {
+    let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(text))
+    v.sels.clear()
+    for p in at { v.sels.push(bled.text.Sel { anchor: p, head: p, want: bled.vim.FROM_POS }) }
+    v
+}
+
+priv fn press(mut v: bled.vim.Vim, keys: str) {
+    for c in std.text.chars(keys) { let k: u32 = c; let _ = v.key(k) }
+}
+
+priv fn shown(v: bled.vim.Vim) -> str {
+    let out = std.bytes.Bytes.new()
+    v.buf.rope.read(0, v.buf.rope.len(), mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "every cursor does the whole command" {
+    let text = "let a = 1\nlet b = 2\nlet c = 3"
+    let at: [u64; 3] = [0, 10, 20]
+    assert play(text, at, "cwvar\u{1b}") == "var a = 1\nvar b = 2\nvar c = 3"
+    assert play(text, at, "wx") == "let  = 1\nlet  = 2\nlet  = 3"
+    assert play(text, at, "A;\u{1b}") == "let a = 1;\nlet b = 2;\nlet c = 3;"
+    assert play(text, at, "$$\u{1}") == "let a = 2\nlet b = 3\nlet c = 4"
+    assert play(text, at, "dd") == ""
+    assert play(text, at, "oX\u{1b}") == "let a = 1\nX\nlet b = 2\nX\nlet c = 3\nX"
+}
+
+test "counts, dot, macros and visual mode work on every cursor too" {
+    let text = "a b c d e\na b c d e"
+    let at: [u64; 2] = [0, 10]
+    assert play(text, at, "2dw") == "c d e\nc d e"
+    assert play(text, at, "dw..") == "d e\nd e"
+    assert play(text, at, "wviwUb~") == "A B c d e\nA B c d e"
+    assert play(text, at, "qqrxwq2@q") == "x x x d e\nx x x d e"
+}
+
+test "each cursor pastes back what it yanked itself" {
+    let at: [u64; 2] = [0, 8]
+    assert play("one two\nsix ten", at, "yiwA \u{1b}p") == "one two one\nsix ten six"
+}
+
+test "one undo takes back what all cursors did" {
+    let at: [u64; 2] = [0, 8]
+    let v = start("one two\nsix ten", at)
+    press(mut v, "cwhey\u{1b}")
+    assert shown(v) == "hey two\nhey ten"
+    press(mut v, "u")
+    assert shown(v) == "one two\nsix ten"
+    assert v.sels.len() == 2
+}
+
+test "cursors that meet become one, and Escape leaves one" {
+    let at: [u64; 3] = [0, 2, 4]
+    let v = start("a b c", at)
+    press(mut v, "0")
+    assert v.sels.len() == 1
+    let v = start("a b c", at)
+    press(mut v, "\u{1b}")
+    assert v.sels.len() == 1
+}
+
+/// Garbage in: random keys on random cursors. There's no right answer to compare with, but the text
+/// has to stay sound, every cursor has to be in it, and undoing everything has to bring it back.
+test "random keys on several cursors never break the text" {
+    let keys = "hjklwbeWBE0^$$fo;,%{}GggdcyxXsSDCJ~pPuU.vViaIAoOrRqq@@\u{12}\u{16}\u{1}\u{18}\u{1b}\u{1b}\u{1b}\r\u{8}\u{17}\u{15}\t\"a123<>'`m()[]é→"
+    let set: Vec<u32> = []
+    for c in std.text.chars(keys) { let k: u32 = c; set.push(k) }
+    let wrong: u64 = 0
+    for round in 0..150u64 {
+        let seed = round * 7919 + 13
+        let text = "fn main() {\n\tlet é = foo(bar, \"a b\");\n\n\tif x > 10 { print(→); }\n}\nlast 007"
+        let at: [u64; 3] = [0, 13, 40]
+        let v = start(text, at)
+        for _k in 0..120u64 {
+            seed = (seed * 6364136223 + 1442695041) % 1000000007
+            let _ = v.key(set[seed / 7 % set.len()])
+            if !v.buf.rope.is_sound() || v.sels.len() == 0 { wrong += 1 }
+            for s in v.sels { if s.head > v.buf.rope.len() || s.anchor > v.buf.rope.len() { wrong += 1 } }
+            // Pasting pastes over and over can grow without end.
+            if v.buf.rope.len() > 100_000 { break }
+        }
+        for _e in 0..3u64 { let _ = v.key(bled.vim.ESC) }
+        v.buf.go_to(0)
+        if shown(v) != text { wrong += 1 }
+    }
+    assert wrong == 0
+}

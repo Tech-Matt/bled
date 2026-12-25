@@ -117,6 +117,11 @@ pub fn text() needs { std.sys.Clock, std.sys.Stdio } {
     }
     nanos("find a line", mut found)
 
+    let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(big.view_of()))
+    vim(mut v, "vim, typing", "i", "x")
+    vim(mut v, "vim, moving by word", "\u{1b}500000G", "w")
+    vim(mut v, "vim, dd and u", "", "ddu")
+
     let t1 = std.sys.Clock.now()
     r.delete(1000, r.len() - 1000)
     std.sys.Stdio.eprintln("delete nearly all of it: ${(std.sys.Clock.now() - t1) / 1000} us (${sum % 10})")
@@ -126,4 +131,22 @@ priv fn nanos(name: str, mut ns: Vec<u64>) needs { std.sys.Stdio } {
     ns.sort()
     let n = ns.len()
     std.sys.Stdio.eprintln("$name: p50=${ns[n / 2]}ns p99=${ns[n * 99 / 100]}ns max=${ns[n - 1]}ns")
+}
+
+/// Times single keys in the middle of the big text.
+priv fn vim(mut v: bled.vim.Vim, name: str, before: str, keys: str) needs { std.sys.Clock, std.sys.Stdio } {
+    for c in std.text.chars(before) { let k: u32 = c; let _ = v.key(k) }
+    let heap = std.perf.heap_allocs()
+    let took: Vec<u64> = Vec.with_capacity(9000)
+    for _i in 0..(9000 / keys.len()) {
+        for c in std.text.chars(keys) {
+            let k: u32 = c
+            let t = std.sys.Clock.now()
+            let _ = v.key(k)
+            took.push(std.sys.Clock.now() - t)
+        }
+    }
+    let n = took.len()
+    std.sys.Stdio.eprintln("  ${(std.perf.heap_allocs() - heap) * 10 / n} heap allocations per 10 keys")
+    nanos(name, mut took)
 }

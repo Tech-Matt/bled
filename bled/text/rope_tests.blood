@@ -1,5 +1,6 @@
 namespace bled.text_tests
 
+@derive(Copy)
 struct Dice { s: u64 }
 
 fn Dice.roll(mut d: Dice, n: u64) -> u64 {

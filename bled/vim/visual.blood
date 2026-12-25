@@ -1,0 +1,372 @@
+namespace bled.vim
+
+fn Vim.run_visual(mut v: Vim, c: Cmd) -> bool {
+    let mode = v.mode
+    if c.op != .None { return v.visual_op(c, c.op, mode) }
+    if c.pre == 0 && (c.key == 'i' || c.key == 'a') { return v.select_object(c) }
+    if c.key == ESC { v.leave_visual(); return true }
+    if v.motion(c) is .Some(m) { if c.key != DEL && c.key != BACK { return v.go(m, c.count) } }
+    if c.pre == 'g' {
+        return match c.key {
+            'v' => v.reselect()
+            'J' => v.visual_join(c)
+            _ => false
+        }
+    }
+    if c.key == ctrl('v') { return v.switch_visual(.VisualBlock) }
+    let lines: Mode = if v.mode == .VisualBlock { .VisualBlock } else { .VisualLine }
+    match c.key {
+        'v' => v.switch_visual(.Visual), 'V' => v.switch_visual(.VisualLine)
+        'o' | 'O' => {
+            for i in 0..v.sels.len() {
+                let s = v.sels[i]
+                if c.key == 'O' && v.mode == .VisualBlock { v.sels[i] = v.other_corner(s); continue }
+                v.sels[i] = bled.text.Sel { anchor: s.head, head: s.anchor, want: FROM_POS }
+            }
+            true
+        }
+        'x' | DEL => v.visual_op(c, .Delete, mode)
+        'X' => v.visual_op(c, .Delete, lines)
+        'D' => { v.to_line_ends(); v.visual_op(c, .Delete, lines) }
+        'Y' => v.visual_op(c, .Yank, lines)
+        's' => v.visual_op(c, .Change, mode)
+        'S' | 'R' => v.visual_op(c, .Change, .VisualLine)
+        'C' => { v.to_line_ends(); v.visual_op(c, .Change, lines) }
+        'u' => v.visual_op(c, .Lower, mode), 'U' => v.visual_op(c, .Upper, mode), '~' => v.visual_op(c, .Swap, mode)
+        'J' => v.visual_join(c)
+        'r' => v.visual_replace(c)
+        'p' | 'P' => v.visual_paste(c)
+        'I' | 'A' => v.visual_insert(c)
+        _ => false
+    }
+}
+
+fn Vim.switch_visual(mut v: Vim, to: Mode) -> bool {
+    if v.mode == to { v.leave_visual() } else { v.mode = to }
+    true
+}
+
+/// In a block, `D` and `C` go on to the end of every line.
+fn Vim.to_line_ends(mut v: Vim) {
+    if v.mode != .VisualBlock { return }
+    for i in 0..v.sels.len() {
+        let s = v.sels[i]
+        let r = v.buf.rope
+        let left = std.num.min(column(r, s.anchor, v.tab), column(r, s.head, v.tab))
+        v.sels[i].anchor = at_column(r, r.line_of(s.anchor), left, true, v.tab)
+        v.sels[i].want = FAR
+    }
+}
+
+fn Vim.other_corner(v: Vim, s: bled.text.Sel) -> bled.text.Sel {
+    let r = v.buf.rope
+    let (a, b) = (column(r, s.anchor, v.tab), column(r, s.head, v.tab))
+    bled.text.Sel {
+        anchor: at_column(r, r.line_of(s.anchor), b, true, v.tab)
+        head: at_column(r, r.line_of(s.head), a, true, v.tab), want: FROM_POS
+    }
+}
+
+/// The text of every selection. A block gives one range for each row.
+fn Vim.selected(v: Vim, mode: Mode) -> Vec<Range> {
+    let r = v.buf.rope
+    let out: Vec<Range> = []
+    for i in 0..v.sels.len() {
+        let s = v.sels[i]
+        let (a, b) = (low(s), high(s))
+        if mode == .VisualLine {
+            let g = whole(r, r.line_of(a), r.line_of(b), a)
+            // Selected downwards, the cursor goes to the start of the line. Upwards, it's already on
+            // the first line and stays where it is.
+            if s.head >= s.anchor { g.cur = g.from }
+            g.sel = i
+            out.push(g)
+        } else if mode == .Visual {
+            out.push(Range { from: a, to: std.num.min(next(r, b), r.len()), cur: a, ok: true, sel: i })
+        } else {
+            let (ca, cb) = (column(r, s.anchor, v.tab), column(r, s.head, v.tab))
+            let left = std.num.min(ca, cb)
+            let right = std.num.max(ca + cell(v, s.anchor, ca), cb + cell(v, s.head, cb))
+            let top = r.line_of(a)
+            for line in top..(r.line_of(b) + 1) {
+                let from = at_column(r, line, left, true, v.tab)
+                let to = if s.want == FAR { r.line_end(line) } else {
+                    let x = at_column(r, line, right - 1, true, v.tab)
+                    if at_eol(r, x) { x } else { next(r, x) }
+                }
+                out.push(Range { from, to, cur: from, ok: true, row: line - top, sel: i })
+            }
+        }
+    }
+    in_order(mut out)
+    out
+}
+
+fn cell(v: Vim, at: u64, col: u64) -> u64 { if at_eol(v.buf.rope, at) { 1 } else { width(v.buf.rope, at, col, v.tab) } }
+
+fn Vim.visual_op(mut v: Vim, c: Cmd, op: Op, mode: Mode) -> bool {
+    let shifts = op == .Right || op == .Left
+    let rs = v.selected(if shifts && mode == .Visual { .VisualLine } else { mode })
+    let extent = v.extent()
+    let shape: Shape = match mode { .VisualLine => .Lines, .VisualBlock => .Block, _ => .Chars }
+    v.leave_visual()
+    let done = c
+    done.op = op
+    if op != .Yank { v.note(c); if !v.replaying { v.dot_extent = extent } }
+    if mode == .VisualBlock && op == .Change { return v.change_block(done, rs.view_of()) }
+    if mode == .VisualBlock && shifts { return v.shift_block(rs.view_of(), op == .Right, std.num.max(c.count, 1)) }
+    v.apply(done, rs.view_of(), shape, false, std.num.max(c.count, 1))
+    true
+}
+
+/// One cursor for each row, all typing at once. Escape brings it back to one.
+fn Vim.spread(mut v: Vim, spots: [u64], corner: u64) {
+    v.sels.clear()
+    for at in spots { v.sels.push(bled.text.Sel { anchor: at, head: at, want: FROM_POS }) }
+    v.begin_insert(1, false)
+    v.ins.block = true
+    v.ins.corner = corner
+}
+
+fn Vim.change_block(mut v: Vim, c: Cmd, rs: [Range]) -> bool {
+    v.store(c, rs, .Block, false)
+    v.put_cursor(0, rs[0].cur)
+    v.buf.begin(v.sels.view_of())
+    let r = v.buf.rope
+    let left = column(r, rs[0].from, v.tab)
+    for g in rs { left = std.num.max(left, column(r, g.from, v.tab)) }
+    let spots: Vec<u64> = []
+    let gone: u64 = 0
+    for k in 0..rs.len {
+        if !rs[k].ok { continue }
+        // Rows that are too short for the block to reach stay as they are.
+        if column(v.buf.rope, rs[k].from, v.tab) == left || k == 0 { spots.push(rs[k].from - gone) }
+        gone += rs[k].to - rs[k].from
+    }
+    let k = rs.len
+    while k > 0 { k -= 1; if rs[k].ok { v.edit(rs[k].from, rs[k].to, "") } }
+    v.spread(spots.view_of(), NOWHERE)
+    true
+}
+
+/// `>` on a block puts the room inside it, at its left edge.
+fn Vim.shift_block(mut v: Vim, rs: [Range], right: bool, times: u64) -> bool {
+    v.put_cursor(0, rs[0].cur)
+    v.buf.begin(v.sels.view_of())
+    let k = rs.len
+    while k > 0 {
+        k -= 1
+        if !rs[k].ok { continue }
+        let r = v.buf.rope
+        let at = rs[k].from
+        if at_eol(r, at) { continue }
+        let end = at
+        while is_blank(r.byte(end)) { end += 1 }
+        let have = column(r, end, v.tab) - column(r, at, v.tab)
+        let step = v.shift * times
+        v.edit(at, end, v.blanks(if right { have + step } else if have > step { have - step } else { 0 }).view_of())
+    }
+    v.put_cursor(0, resting(v.buf.rope, rs[0].cur, false))
+    v.buf.commit(v.sels.view_of())
+    true
+}
+
+fn Vim.visual_insert(mut v: Vim, c: Cmd) -> bool {
+    let after = c.key == 'A'
+    let extent = v.extent()
+    if v.mode != .VisualBlock {
+        let rs = v.selected(v.mode)
+        v.leave_visual()
+        v.note(c)
+        if !v.replaying { v.dot_extent = extent }
+        for g in rs { v.put_cursor(g.sel, if after { g.to } else { g.from }) }
+        v.buf.begin(v.sels.view_of())
+        v.begin_insert(1, false)
+        return true
+    }
+    let rs = v.selected(.VisualBlock)
+    let to_ends = v.sels[0].want == FAR
+    let r = v.buf.rope
+    let s = v.sels[0]
+    let (ca, cb) = (column(r, s.anchor, v.tab), column(r, s.head, v.tab))
+    let right = std.num.max(ca + cell(v, s.anchor, ca), cb + cell(v, s.head, cb))
+    v.leave_visual()
+    v.note(c)
+    if !v.replaying { v.dot_extent = extent }
+    v.put_cursor(0, rs[0].cur)
+    v.buf.begin(v.sels.view_of())
+    let k = rs.len()
+    let spots: Vec<u64> = []
+    while k > 0 {
+        k -= 1
+        let g = rs[k]
+        if !g.ok { continue }
+        if !after {
+            let reached = g.to > g.from || column(v.buf.rope, g.from, v.tab) == std.num.min(ca, cb)
+            if reached || k == 0 { spots.push(g.from) }
+            continue
+        }
+        // `A` reaches rows that are too short by filling them up with spaces.
+        let col = column(v.buf.rope, g.to, v.tab)
+        let grown: u64 = if to_ends || col >= right { 0 } else { right - col }
+        if grown > 0 {
+            let gap = std.bytes.Bytes.new()
+            for _s in 0..grown { gap.push_str(" ") }
+            v.edit(g.to, g.to, gap.view_of())
+        }
+        for s in mut spots { s += grown }
+        spots.push(g.to + grown)
+    }
+    spots.reverse()
+    v.spread(spots.view_of(), rs[0].from)
+    true
+}
+
+fn Vim.visual_join(mut v: Vim, c: Cmd) -> bool {
+    let rs = v.selected(.VisualLine)
+    let extent = v.extent()
+    v.leave_visual()
+    v.note(c)
+    if !v.replaying { v.dot_extent = extent }
+    for g in rs { v.put_cursor(g.sel, g.cur) }
+    v.buf.begin(v.sels.view_of())
+    let k = rs.len()
+    while k > 0 {
+        k -= 1
+        if !rs[k].ok { continue }
+        let r = v.buf.rope
+        let first = r.line_of(rs[k].from)
+        v.join_lines(rs[k].sel, first, std.num.max(r.line_of(rs[k].to) - first + 1, 2), c.pre == 0)
+    }
+    v.buf.commit(v.sels.view_of())
+    true
+}
+
+fn Vim.visual_replace(mut v: Vim, c: Cmd) -> bool {
+    let rs = v.selected(v.mode)
+    let extent = v.extent()
+    v.leave_visual()
+    v.note(c)
+    if !v.replaying { v.dot_extent = extent }
+    for g in rs { if g.row == 0 { v.put_cursor(g.sel, g.cur) } }
+    v.buf.begin(v.sels.view_of())
+    let k = rs.len()
+    while k > 0 {
+        k -= 1
+        let g = rs[k]
+        if !g.ok { continue }
+        let r = v.buf.rope
+        let new = std.bytes.Bytes.new()
+        let at = g.from
+        while at < g.to {
+            if r.byte(at) == '\n' { new.push_str("\n") } else { push_char(mut new, if c.arg == ENTER { '\n' } else { c.arg }) }
+            at = next(r, at)
+        }
+        v.edit(g.from, g.to, new.view_of())
+        if g.row == 0 { v.put_cursor(g.sel, g.cur) }
+    }
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, v.sels[i].head, false)) }
+    v.buf.commit(v.sels.view_of())
+    true
+}
+
+/// Pasting over a selection. `p` swaps: the old text goes in the register. `P` leaves it alone.
+fn Vim.visual_paste(mut v: Vim, c: Cmd) -> bool {
+    let .Some(slot) = v.source(c.reg) else { return false }
+    if v.regs[slot].parts.len() == 0 { return false }
+    let shape = v.regs[slot].shape
+    let mode = v.mode
+    let rs = v.selected(mode)
+    let extent = v.extent()
+    let n = v.sels.len()
+    let texts: Vec<std.bytes.Bytes> = []
+    for i in 0..n { texts.push(v.text_of(slot, i, n)) }
+    v.leave_visual()
+    v.note(c)
+    if !v.replaying { v.dot_extent = extent }
+    if c.key == 'p' {
+        v.store(Cmd { op: .Delete }, rs.view_of(), match mode { .VisualLine => .Lines, .VisualBlock => .Block, _ => .Chars }, false)
+    }
+    for g in rs { if g.row == 0 { v.put_cursor(g.sel, g.cur) } }
+    v.buf.begin(v.sels.view_of())
+    let count = std.num.max(c.count, 1)
+    let k = rs.len()
+    while k > 0 {
+        k -= 1
+        let g = rs[k]
+        if !g.ok { continue }
+        let one = shape == .Chars && std.bytes.count_byte(texts[g.sel].view_of(), '\n') == 0
+        if g.lines {
+            // Over whole lines, a piece of a line becomes a line too.
+            if shape != .Block {
+                let body = std.bytes.Bytes.new()
+                for _n in 0..count {
+                    body.push_bytes(texts[g.sel].view_of())
+                    if shape == .Chars { body.push_str("\n") }
+                }
+                v.edit(g.from, g.to, body.view_of()[0..body.len() - 1])
+                v.put_cursor(g.sel, resting(v.buf.rope, first_text(v.buf.rope, g.from), false))
+            } else {
+                v.edit(g.from, g.to, "")
+                v.put_cursor(g.sel, g.from)
+                v.put(g.sel, texts[g.sel].view_of(), shape, .Before, count, c.pre == 'g')
+            }
+            continue
+        }
+        v.edit(g.from, g.to, "")
+        if mode == .VisualBlock && one {
+            let body = std.bytes.Bytes.new()
+            for _n in 0..count { body.push_bytes(texts[g.sel].view_of()) }
+            v.edit(g.from, g.from, body.view_of())
+            if g.row == 0 { v.put_cursor(g.sel, prev(v.buf.rope, g.from + body.len())) }
+            continue
+        }
+        if g.row > 0 { continue }
+        v.put_cursor(g.sel, g.from)
+        if shape == .Lines && mode == .Visual {
+            // Lines in the middle of a line split it, and go in between.
+            let body = std.bytes.Bytes.new()
+            body.push_str("\n")
+            for _n in 0..count { body.push_bytes(texts[g.sel].view_of()) }
+            v.edit(g.from, g.from, body.view_of())
+            v.put_cursor(g.sel, resting(v.buf.rope, first_text(v.buf.rope, g.from + 1), false))
+        } else { v.put(g.sel, texts[g.sel].view_of(), shape, .Before, count, c.pre == 'g') }
+    }
+    v.buf.commit(v.sels.view_of())
+    true
+}
+
+/// `iw` and friends in visual mode set the selection, or make it bigger if there already is one.
+fn Vim.select_object(mut v: Vim, c: Cmd) -> bool {
+    let any = false
+    for i in 0..v.sels.len() {
+        let s = v.sels[i]
+        let r = v.buf.rope
+        // Paragraphs are about lines, so a selection inside one line doesn't count as a start yet.
+        let grown = if c.arg == 'p' { r.line_of(s.anchor) != r.line_of(s.head) } else { s.anchor != s.head }
+        let have: Option<Piece> = if grown { .Some(Piece { from: low(s), to: next(r, high(s)) }) } else { .None }
+        let word = c.arg == 'w' || c.arg == 'W' || c.arg == 'p'
+        if grown && word {
+            let to = next(r, high(s))
+            if s.head < s.anchor || to >= r.len() { continue }
+            if c.arg == 'p' && !at_bol(r, to) { to = std.num.min(line_end(r, to) + 1, r.len()) }
+            let .Some(p) = object(r, to, c.arg, c.key == 'a', c.count, .None) else { continue }
+            v.sels[i].head = if p.lines { line_start(r, p.to) } else { prev(r, p.to) }
+            v.sels[i].want = FROM_POS
+            if v.mode == .VisualLine && !p.lines { v.mode = .Visual }
+            any = true
+            continue
+        }
+        let .Some(p) = object(r, s.head, c.arg, c.key == 'a', c.count, have) else { continue }
+        if p.to <= p.from && !p.lines { continue }
+        any = true
+        if p.lines {
+            v.mode = .VisualLine
+            v.sels[i] = bled.text.Sel { anchor: p.from, head: line_start(r, p.to), want: FROM_POS }
+        } else {
+            if !word || v.mode == .VisualLine { v.mode = .Visual }
+            v.sels[i] = bled.text.Sel { anchor: p.from, head: prev(r, p.to), want: FROM_POS }
+        }
+    }
+    any
+}

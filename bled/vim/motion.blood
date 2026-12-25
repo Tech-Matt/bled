@@ -1,0 +1,429 @@
+namespace bled.vim
+
+/// Every way to move that also works after an operator.
+@derive(Copy, Eq)
+pub enum Motion {
+    Left, Right, Up, Down
+    LineStart, LineText, LineEnd, LineLastText, Column
+    Word { big: bool }, WordEnd { big: bool }, WordBack { big: bool }, WordEndBack { big: bool }
+    Find { c: u32, back: bool, till: bool, again: bool }
+    Match
+    Paragraph, ParagraphBack
+    First, Last
+    NextLine, PrevLine, ThisLine
+    Spot { at: u64, line: bool }
+    /// `50%`: that far into the file.
+    Percent
+}
+
+/// How much an operator takes along when it's given a motion.
+@derive(Copy, Eq)
+pub enum Reach { Before, Through, Lines }
+
+@derive(Copy)
+pub struct Moved {
+    to: u64
+    reach: Reach = .Before
+    /// The column to remember, or KEEP to leave it.
+    want: u64 = FROM_POS
+    /// It got part of the way and ran out of text, like `9w` in a file with three words. The cursor
+    /// still moves, but it counts as a failure, which is what ends a macro.
+    short: bool = false
+}
+
+pub const FROM_POS: u64 = std.u64.MAX - 1
+pub const KEEP: u64 = std.u64.MAX - 2
+/// The column `$` leaves behind: the end of every line, however long.
+pub const FAR: u64 = std.u64.MAX
+
+// Positions are bytes, and the newline counts as a place of its own. That's the empty spot after
+// the last letter, where Vim's own code sees a NUL.
+
+pub fn at_eol(r: bled.text.Rope, at: u64) -> bool { at >= r.len() || r.byte(at) == '\n' }
+pub fn at_bol(r: bled.text.Rope, at: u64) -> bool { at == 0 || r.byte(at - 1) == '\n' }
+
+pub fn next(r: bled.text.Rope, at: u64) -> u64 {
+    let c = r.byte(at)
+    let n: u64 = if c < 0xc0 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+    for k in 1..n { if (r.byte(at + k) & 0xc0) != 0x80 { return at + k } }
+    std.num.min(at + n, r.len())
+}
+
+pub fn prev(r: bled.text.Rope, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let i = at - 1
+    while i > 0 && at - i < 4 && (r.byte(i) & 0xc0) == 0x80 { i -= 1 }
+    if next(r, i) == at { i } else { at - 1 }
+}
+
+pub fn char(r: bled.text.Rope, at: u64) -> u32 {
+    let c = r.byte(at).to_u32()
+    let n = next(r, at) - at
+    if n < 2 { return c }
+    let v = c & (if n == 2 { 0x1f } else if n == 3 { 0x0f } else { 0x07 })
+    for k in 1..n { v = (v << 6) | (r.byte(at + k) & 0x3f).to_u32() }
+    v
+}
+
+pub fn line_start(r: bled.text.Rope, at: u64) -> u64 { r.line_start(r.line_of(at)) }
+pub fn line_end(r: bled.text.Rope, at: u64) -> u64 { r.line_end(r.line_of(at)) }
+
+pub fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// The first thing on the line of `at` that isn't a blank, or its end when there's nothing.
+pub fn first_text(r: bled.text.Rope, at: u64) -> u64 {
+    let i = line_start(r, at)
+    while is_blank(r.byte(i)) { i += 1 }
+    i
+}
+
+/// Two characters of the same kind belong to the same word. 0 is blank.
+priv fn kind(r: bled.text.Rope, at: u64, big: bool) -> u32 {
+    if at_eol(r, at) { return 0 }
+    let c = char(r, at)
+    if c == ' ' || c == '\t' || c == 0xa0 { return 0 }
+    if big { return 1 }
+    if c < 0x80 {
+        let word = c == '_' || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z')
+        return if word { 2 } else { 1 }
+    }
+    if c < 0x100 { return if c >= 0xc0 || c == 0xb5 { 2 } else { 1 } }
+    // Vim puts scripts without spaces, and emoji, in kinds of their own, so they end a word.
+    if c >= 0x2000 && c <= 0x2bff { return 1 }
+    if c >= 0x3040 && c <= 0x309f { return 0x3040 }
+    if c >= 0x30a0 && c <= 0x30ff { return 0x30a0 }
+    if c >= 0x4e00 && c <= 0x9fff { return 0x4e00 }
+    if c >= 0x1f000 && c <= 0x1faff { return 3 }
+    2
+}
+
+@derive(Copy, Eq)
+priv enum Step { Same, LineEnd, NewLine, Stuck }
+
+priv fn fore(r: bled.text.Rope, mut at: u64) -> Step {
+    if !at_eol(r, at) {
+        at = next(r, at)
+        return if at_eol(r, at) { .LineEnd } else { .Same }
+    }
+    if at >= r.len() { return .Stuck }
+    at += 1
+    .NewLine
+}
+
+priv fn aft(r: bled.text.Rope, mut at: u64) -> Step {
+    if at == 0 { return .Stuck }
+    let crossed = at_bol(r, at)
+    at = prev(r, at)
+    if crossed { .NewLine } else { .Same }
+}
+
+priv fn empty_line(r: bled.text.Rope, at: u64) -> bool { at_bol(r, at) && at_eol(r, at) }
+
+/// `w`. With `in_line` it stops at the end of the line, which is what `dw` on a last word wants.
+/// The bool is false when it started on the very last character and couldn't move.
+priv fn word(r: bled.text.Rope, from: u64, count: u64, big: bool, in_line: bool) -> (u64, bool) {
+    let at = from
+    for n in 0..count {
+        let final = n + 1 == count
+        let was = kind(r, at, big)
+        let last_line = line_end(r, at) == r.len()
+        let s = fore(r, mut at)
+        if s == .Stuck || (s != .Same && last_line) { return (at, false) }
+        if s != .Same && in_line && final { return (at, true) }
+        while was != 0 && kind(r, at, big) == was {
+            s = fore(r, mut at)
+            if s == .Stuck || (s != .Same && in_line && final) { return (at, true) }
+        }
+        while kind(r, at, big) == 0 {
+            if empty_line(r, at) { break }
+            last_line = line_end(r, at) == r.len()
+            s = fore(r, mut at)
+            if s == .Stuck || (s != .Same && last_line) { return (at, true) }
+        }
+    }
+    (at, true)
+}
+
+/// `e`. With `stay`, being on the end of a word already counts, which is how `cw` changes one
+/// letter words. With `blank_lines` it stops at empty lines.
+priv fn word_end(r: bled.text.Rope, from: u64, count: u64, big: bool, stay: bool, blank_lines: bool) -> Option<u64> {
+    let at = from
+    let may_stay = stay
+    for _n in 0..count {
+        let was = kind(r, at, big)
+        if fore(r, mut at) == .Stuck { return .None }
+        let stopped = false
+        if kind(r, at, big) == was && was != 0 {
+            while kind(r, at, big) == was { if fore(r, mut at) == .Stuck { return .None } }
+        } else if !may_stay || was == 0 {
+            while kind(r, at, big) == 0 {
+                if blank_lines && empty_line(r, at) { stopped = true; break }
+                if fore(r, mut at) == .Stuck { return .None }
+            }
+            if !stopped {
+                let now = kind(r, at, big)
+                while kind(r, at, big) == now { if fore(r, mut at) == .Stuck { return .None } }
+            }
+        }
+        if !stopped { let _ = aft(r, mut at) }
+        may_stay = false
+    }
+    .Some(at)
+}
+
+/// `b`. The bool is false when it ran into the start of the file with words still to go.
+priv fn word_back(r: bled.text.Rope, from: u64, count: u64, big: bool) -> (u64, bool) {
+    let at = from
+    for _n in 0..count {
+        if aft(r, mut at) == .Stuck { return (at, false) }
+        let stopped = false
+        while kind(r, at, big) == 0 {
+            if empty_line(r, at) { stopped = true; break }
+            if aft(r, mut at) == .Stuck { return (at, true) }
+        }
+        if stopped { continue }
+        let now = kind(r, at, big)
+        while kind(r, at, big) == now { if aft(r, mut at) == .Stuck { return (at, true) } }
+        let _ = fore(r, mut at)
+    }
+    (at, true)
+}
+
+priv fn word_end_back(r: bled.text.Rope, from: u64, count: u64, big: bool) -> (u64, bool) {
+    let at = from
+    for _n in 0..count {
+        let was = kind(r, at, big)
+        if aft(r, mut at) == .Stuck { return (at, false) }
+        while was != 0 && kind(r, at, big) == was { if aft(r, mut at) == .Stuck { return (at, true) } }
+        while kind(r, at, big) == 0 {
+            if empty_line(r, at) { break }
+            if aft(r, mut at) == .Stuck { return (at, true) }
+        }
+    }
+    (at, true)
+}
+
+/// The bracket that belongs with the one at `at`.
+pub fn partner(r: bled.text.Rope, at: u64) -> Option<u64> {
+    let c = r.byte(at)
+    let (other, ahead): (u8, bool) = match c {
+        '(' => (')', true), '[' => (']', true), '{' => ('}', true)
+        ')' => ('(', false), ']' => ('[', false), '}' => ('{', false)
+        _ => { return .None }
+    }
+    let deep: u64 = 0
+    let i = at
+    loop {
+        let b = r.byte(i)
+        if b == c { deep += 1 } else if b == other { deep -= 1 }
+        if deep == 0 { return .Some(i) }
+        if ahead { i += 1; if i >= r.len() { return .None } } else { if i == 0 { return .None }; i -= 1 }
+    }
+}
+
+/// How many columns the text from the start of the line up to `at` takes on screen.
+pub fn column(r: bled.text.Rope, at: u64, tab: u64) -> u64 {
+    // Undo can leave a cursor past the end for a moment, and `next` never gets there.
+    let to = std.num.min(at, r.len())
+    let i = line_start(r, to)
+    let col: u64 = 0
+    while i < to { col += width(r, i, col, tab); i = next(r, i) }
+    col
+}
+
+pub fn width(r: bled.text.Rope, at: u64, col: u64, tab: u64) -> u64 {
+    let c = char(r, at)
+    if c == '\t' { return tab - col % tab }
+    if (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
+        || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xff60) || (c >= 0x1f300 && c <= 0x1faff) { return 2 }
+    1
+}
+
+/// The place in `line` that covers column `want`. Unless `past`, it's never beyond the last letter.
+pub fn at_column(r: bled.text.Rope, line: u64, want: u64, past: bool, tab: u64) -> u64 {
+    let start = r.line_start(line)
+    let end = r.line_end(line)
+    let i = start
+    let col: u64 = 0
+    if want == FAR { i = end } else {
+        while i < end {
+            let w = width(r, i, col, tab)
+            if col + w > want { return i }
+            col += w
+            i = next(r, i)
+        }
+    }
+    if past || i == start { i } else { prev(r, i) }
+}
+
+/// Where `m` goes from `at`, or `None` if it can't, in which case Vim beeps and drops the command.
+///
+/// `after_op` is for motions that an operator is waiting for, and `past` for visual mode, where
+/// the cursor may sit on the newline.
+priv fn travel(r: bled.text.Rope, at: u64, want: u64, m: Motion, count: u64, after_op: bool, past: bool, tab: u64) -> Option<Moved> {
+    let n = std.num.max(count, 1)
+    let line = r.line_of(at)
+    let last = r.line_count() - 1
+    match m {
+        .Left => {
+            let to = at
+            for _i in 0..n { if at_bol(r, to) { break }; to = prev(r, to) }
+            if to == at && !after_op { .None } else { .Some(Moved { to }) }
+        }
+        .Right => {
+            let to = at
+            for _i in 0..n {
+                if at_eol(r, to) { break }
+                let on = next(r, to)
+                if at_eol(r, on) && !after_op && !past { break }
+                to = on
+            }
+            if to == at && !after_op { .None } else { .Some(Moved { to }) }
+        }
+        .Down => {
+            if line == last { return .None }
+            .Some(Moved { to: at_column(r, std.num.min(line + n, last), want, past, tab), reach: .Lines, want: KEEP })
+        }
+        .Up => {
+            if line == 0 { return .None }
+            .Some(Moved { to: at_column(r, if n > line { 0 } else { line - n }, want, past, tab), reach: .Lines, want: KEEP })
+        }
+        .LineStart => .Some(Moved { to: r.line_start(line) })
+        .LineText => .Some(Moved { to: resting(r, first_text(r, at), past) })
+        .LineEnd => {
+            if n > 1 && line == last { return .None }
+            let to_line = std.num.min(line + n - 1, last)
+            .Some(Moved { to: at_column(r, to_line, FAR, past, tab), reach: .Through, want: FAR })
+        }
+        .LineLastText => {
+            if n > 1 && line == last { return .None }
+            let to_line = std.num.min(line + n - 1, last)
+            let i = r.line_end(to_line)
+            let start = r.line_start(to_line)
+            while i > start && is_blank(r.byte(i - 1)) { i -= 1 }
+            let to = if i > start { prev(r, i) } else { start }
+            .Some(Moved { to, reach: .Through, want: if after_op { FAR } else { FROM_POS } })
+        }
+        .Column => .Some(Moved { to: at_column(r, line, n - 1, past, tab), want: n - 1 })
+        .Word { big } => {
+            let (to, ok) = word(r, at, n, big, after_op)
+            if !ok && !after_op {
+                return if to == at { .None } else { .Some(Moved { to: resting(r, to, past), short: true }) }
+            }
+            if after_op && to > at && at_eol(r, to) && !at_bol(r, to) { return .Some(Moved { to: prev(r, to), reach: .Through }) }
+            .Some(Moved { to: resting(r, to, past) })
+        }
+        .WordEnd { big } => match word_end(r, at, n, big, false, false) {
+            .Some(to) => .Some(Moved { to, reach: .Through })
+            .None => if next(r, at) >= r.len() && !after_op && !past { .None } else { .Some(Moved { to: resting(r, r.len(), past), reach: .Through, short: true }) }
+        }
+        .WordBack { big } => {
+            let (to, ok) = word_back(r, at, n, big)
+            if to == at || (!ok && after_op) { .None } else { .Some(Moved { to, short: !ok }) }
+        }
+        .WordEndBack { big } => {
+            let (to, ok) = word_end_back(r, at, n, big)
+            if to == at || (!ok && after_op) { .None } else { .Some(Moved { to: resting(r, to, past), reach: .Through, short: !ok }) }
+        }
+        .Find { c, back, till, again } => find_in_line(r, at, c, back, till, again, n)
+        .Match => {
+            let i = at
+            while !at_eol(r, i) {
+                if partner(r, i) is .Some(to) { return .Some(Moved { to, reach: .Through }) }
+                match r.byte(i) { '(' | ')' | '[' | ']' | '{' | '}' => { return .None }, _ => () }
+                i += 1
+            }
+            .None
+        }
+        .Paragraph => paragraph(r, line, n, true)
+        .ParagraphBack => paragraph(r, line, n, false)
+        .First => .Some(Moved { to: at_column(r, std.num.min(n - 1, last), want, past, tab), reach: .Lines, want: KEEP })
+        .Last => {
+            let to_line = if count == 0 { last } else { std.num.min(n - 1, last) }
+            .Some(Moved { to: at_column(r, to_line, want, past, tab), reach: .Lines, want: KEEP })
+        }
+        .Percent => {
+            if count > 100 { return .None }
+            let to_line = std.num.max((count * r.line_count() + 99) / 100, 1) - 1
+            .Some(Moved { to: at_column(r, to_line, want, past, tab), reach: .Lines, want: KEEP })
+        }
+        .NextLine => {
+            if line == last { return .None }
+            .Some(Moved { to: resting(r, first_text(r, r.line_start(std.num.min(line + n, last))), past), reach: .Lines })
+        }
+        .PrevLine => {
+            if line == 0 { return .None }
+            .Some(Moved { to: resting(r, first_text(r, r.line_start(if n > line { 0 } else { line - n })), past), reach: .Lines })
+        }
+        .ThisLine => {
+            if n > 1 && line == last { return .None }
+            .Some(Moved { to: resting(r, first_text(r, r.line_start(std.num.min(line + n - 1, last))), past), reach: .Lines })
+        }
+        .Spot { at: spot, line: whole } => {
+            let to = std.num.min(spot, r.len())
+            if whole { .Some(Moved { to: resting(r, first_text(r, to), past), reach: .Lines }) } else { .Some(Moved { to: resting(r, to, past) }) }
+        }
+    }
+}
+
+/// `at`, moved off the newline if the cursor isn't allowed there.
+pub fn resting(r: bled.text.Rope, at: u64, past: bool) -> u64 {
+    if !past && at_eol(r, at) && !at_bol(r, at) { prev(r, at) } else { at }
+}
+
+priv fn find_in_line(r: bled.text.Rope, at: u64, c: u32, back: bool, till: bool, again: bool, n: u64) -> Option<Moved> {
+    let i = at
+    let left = n
+    // `;` after `t` has to step over the letter it stopped in front of, or it would never move.
+    if till && again && n == 1 {
+        if back { if !at_bol(r, i) && char(r, prev(r, i)) == c { i = prev(r, i) } }
+        else if !at_eol(r, i) && !at_eol(r, next(r, i)) && char(r, next(r, i)) == c { i = next(r, i) }
+    }
+    while left > 0 {
+        if back {
+            if at_bol(r, i) { return .None }
+            i = prev(r, i)
+        } else {
+            if at_eol(r, i) { return .None }
+            i = next(r, i)
+            if at_eol(r, i) { return .None }
+        }
+        if char(r, i) == c { left -= 1 }
+    }
+    if till { i = if back { next(r, i) } else { prev(r, i) } }
+    .Some(Moved { to: i, reach: if back { .Before } else { .Through } })
+}
+
+/// `}` and `{`: to the next empty line past some text, or the end of the file.
+priv fn paragraph(r: bled.text.Rope, from: u64, n: u64, ahead: bool) -> Option<Moved> {
+    let last = r.line_count() - 1
+    let line = from
+    for k in 0..n {
+        let saw_text = false
+        let first = true
+        loop {
+            let blank = r.line_start(line) == r.line_end(line)
+            if !blank { saw_text = true }
+            if !first && saw_text && blank { break }
+            if (ahead && line == last) || (!ahead && line == 0) {
+                if k + 1 < n { return .None }
+                break
+            }
+            line = if ahead { line + 1 } else { line - 1 }
+            first = false
+        }
+    }
+    if ahead && line == last && r.line_end(line) > r.line_start(line) {
+        return .Some(Moved { to: prev(r, r.len()), reach: .Through })
+    }
+    .Some(Moved { to: r.line_start(line) })
+}
+
+/// What `cw` changes: to the end of the word, without the space after it that `w` would take.
+priv fn change_word(r: bled.text.Rope, at: u64, n: u64, big: bool, blank_op: bool) -> Option<Moved> {
+    if blank_op { return .None }
+    match word_end(r, at, n, big, true, false) {
+        .Some(to) => .Some(Moved { to: resting(r, to, false), reach: .Through })
+        .None => .Some(Moved { to: resting(r, r.len(), false), reach: .Through })
+    }
+}

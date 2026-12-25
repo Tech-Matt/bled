@@ -1,0 +1,40 @@
+# How much Vim is in Bled
+
+`tools/vim-check` plays random key sequences in Bled and in a real Neovim, and compares the text, the
+cursor, the mode and the unnamed register. Between 98 and 99 in 100 come out the same. The ones that do are
+saved in `bled/vim/corpus.txt`, so `blood test` checks them without needing Neovim.
+
+## What works
+
+- **Modes:** normal, insert, replace, and visual by character, line and block.
+- **Operators:** `d c y > < gu gU g~`, with counts, doubled, and with `v` or `V` in between.
+- **Motions:** `h j k l 0 ^ $ | g_ w W e E b B ge gE f F t T ; , % { } gg G + - _`, a count with `%`, and marks.
+- **Text objects:** words, brackets, quotes and paragraphs.
+- **The rest:** `x X D C s S Y r ~ J gJ p P gp gP . u Ctrl-R g- g+ gv gi gI Ctrl-A Ctrl-X`, registers,
+  macros, and in insert mode Ctrl-W, Ctrl-U, Ctrl-R, Ctrl-T and Ctrl-D.
+- All of it works with several cursors.
+
+## Not there yet
+
+- `/`, `?`, `n`, `N`, `*`, `:` commands, and the system clipboard: next, in M2.
+- Everything that needs a screen: `H M L`, Ctrl-D, Ctrl-U, Ctrl-F, Ctrl-B, `zz`. Also M2.
+- Sentences (`(`, `)`, `is`), tags (`it`), `=`, `gq`, `!`, Ctrl-O and Ctrl-I, digraphs, and Ctrl-O in
+  insert mode. Ctrl-A only knows decimal numbers.
+
+## Different on purpose
+
+- `Y` yanks to the end of the line, as in Neovim. In Vim it yanks the whole line.
+- A command that changed nothing isn't a step to undo. In Neovim, `X` at the start of a line is.
+- Pasting an empty register over a selection does nothing. Neovim deletes the selection.
+- An operator over nothing leaves the registers alone. Neovim sometimes empties them.
+- `gU0` at the very start of a file does nothing. Neovim changes the first letter.
+
+## Different, and maybe worth changing
+
+- Text objects with a count, like `3daw`, stop at the end of the line instead of going on to the next.
+- Stretching a selection with a text object (`vaw` and then `aw` again) also stops at the end of the
+  line.
+- A block that runs through a tab takes the whole tab. Vim cuts it into spaces.
+- `.` after a visual change sometimes takes a slightly different amount of text, for example on an
+  empty line or with a count. Vim's own rules for this are hard to predict.
+- Undo sometimes puts the cursor at the start of the line instead of in the middle.

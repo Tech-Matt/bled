@@ -1,0 +1,125 @@
+namespace bled.vim
+
+// Keys are characters, and the ones that aren't get numbers no character has. Ctrl with a letter
+// is 1 to 26, like in a terminal, so Tab is Ctrl-I and Enter is Ctrl-M.
+pub const ESC: u32 = 27
+pub const ENTER: u32 = 13
+pub const BACK: u32 = 8
+pub const DEL: u32 = 127
+pub const K_LEFT: u32 = 0x110001
+pub const K_RIGHT: u32 = 0x110002
+pub const K_UP: u32 = 0x110003
+pub const K_DOWN: u32 = 0x110004
+pub const K_HOME: u32 = 0x110005
+pub const K_END: u32 = 0x110006
+
+pub fn ctrl(c: u8) -> u32 { (c & 0x1f).to_u32() }
+
+@derive(Copy, Eq)
+pub enum Op { None, Delete, Change, Yank, Right, Left, Lower, Upper, Swap }
+
+/// One whole command, as in `"a3d2iw`: register, count, operator, and what it works on.
+@derive(Copy)
+pub struct Cmd {
+    count: u64 = 0
+    reg: u32 = 0
+    op: Op = .None
+    /// The same operator twice, as in `dd`: whole lines.
+    twice: bool = false
+    /// `v` or `V` between operator and motion, which changes how much the motion covers.
+    force: u32 = 0
+    /// `g`, or 0.
+    pre: u32 = 0
+    key: u32 = 0
+    /// The character some commands need, like the `x` in `fx`.
+    arg: u32 = 0
+}
+
+@derive(Copy)
+pub enum Parsed { More, Bad, Ready { cmd: Cmd } }
+
+priv fn operator(k: u32) -> Op {
+    match k { 'd' => .Delete, 'c' => .Change, 'y' => .Yank, '>' => .Right, '<' => .Left, _ => .None }
+}
+
+priv fn g_operator(k: u32) -> Op { match k { 'u' => .Lower, 'U' => .Upper, '~' => .Swap, _ => .None } }
+
+priv fn op_key(op: Op) -> u32 {
+    match op {
+        .Delete => 'd', .Change => 'c', .Yank => 'y', .Right => '>', .Left => '<'
+        .Lower => 'u', .Upper => 'U', .Swap => '~', .None => 0
+    }
+}
+
+priv fn number(keys: [u32], mut i: u64) -> u64 {
+    let n: u64 = 0
+    while i < keys.len && keys[i] >= '0' && keys[i] <= '9' && (n > 0 || keys[i] != '0') {
+        // Nobody needs a million of anything, and this way a cat on the keyboard can't overflow it.
+        n = std.num.min(n * 10 + (keys[i] - '0').to_u64(), 1_000_000)
+        i += 1
+    }
+    n
+}
+
+/// Reads a command from the keys typed so far. Starting over for every key sounds wasteful, but a
+/// command is a handful of keys, and this way there's no half-parsed state to get wrong.
+priv fn parse(keys: [u32], visual: bool, recording: bool) -> Parsed {
+    let c = Cmd {}
+    let i: u64 = 0
+    c.count = number(keys, mut i)
+    while i < keys.len && keys[i] == '"' {
+        if i + 1 >= keys.len { return .More }
+        c.reg = keys[i + 1]
+        if c.reg == ESC { return .Bad }
+        i += 2
+        let n = number(keys, mut i)
+        if n > 0 { c.count = std.num.max(c.count, 1) * n }
+    }
+    if i >= keys.len { return .More }
+    let k = keys[i]
+    c.op = operator(k)
+    if k == 'g' {
+        if i + 1 >= keys.len { return .More }
+        c.op = g_operator(keys[i + 1])
+        if c.op != .None { i += 1 }
+    }
+    if c.op != .None {
+        i += 1
+        if visual { return .Ready { cmd: c } }
+        let n = number(keys, mut i)
+        if n > 0 { c.count = std.num.min(std.num.max(c.count, 1) * n, 1_000_000) }
+        while i < keys.len && (keys[i] == 'v' || keys[i] == 'V') { c.force = keys[i]; i += 1 }
+        if i >= keys.len { return .More }
+        let same = op_key(c.op)
+        // `guu` and `gugu` are the same thing.
+        let long = i + 1 < keys.len && keys[i] == 'g' && keys[i + 1] == same && g_operator(same) != .None
+        if keys[i] == same || long {
+            c.twice = true
+            return .Ready { cmd: c }
+        }
+        if keys[i] == ESC { return .Bad }
+    }
+    c.key = keys[i]
+    i += 1
+    if c.key == 'g' {
+        if i >= keys.len { return .More }
+        c.pre = 'g'
+        c.key = keys[i]
+        i += 1
+    }
+    let wants = if c.pre == 'g' { false } else {
+        match c.key {
+            'f' | 'F' | 't' | 'T' | '`' | '\'' => true
+            'r' | 'm' | '@' => c.op == .None
+            'q' => c.op == .None && !visual && !recording
+            'i' | 'a' => c.op != .None || visual
+            _ => false
+        }
+    }
+    if wants {
+        if i >= keys.len { return .More }
+        c.arg = keys[i]
+        if c.arg == ESC { return .Bad }
+    }
+    .Ready { cmd: c }
+}

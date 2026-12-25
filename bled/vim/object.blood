@@ -1,0 +1,207 @@
+namespace bled.vim
+
+/// The piece of text a text object stands for, up to but not including `to`.
+@derive(Copy, Eq)
+pub struct Piece {
+    from: u64
+    to: u64
+    lines: bool = false
+}
+
+/// Finds the text object `key` around `at`: `iw` is `key` 'w' without `around`, `a(` is '(' with it.
+///
+/// `have` is what visual mode has selected so far, which is how `i(` pressed again takes the next
+/// pair out.
+pub fn object(r: bled.text.Rope, at: u64, key: u32, around: bool, count: u64, have: Option<Piece>) -> Option<Piece> {
+    let n = std.num.max(count, 1)
+    if key == 'w' { return word_object(r, at, false, around, n) }
+    if key == 'W' { return word_object(r, at, true, around, n) }
+    if key == 'p' { return paragraph_object(r, at, around, n) }
+    if key == '"' || key == '\'' || key == '`' { return quote_object(r, at, key.to_u8(), around) }
+    if key == '(' || key == ')' || key == 'b' { return block_object(r, at, '(', ')', around, n, have) }
+    if key == '{' || key == '}' || key == 'B' { return block_object(r, at, '{', '}', around, n, have) }
+    if key == '[' || key == ']' { return block_object(r, at, '[', ']', around, n, have) }
+    if key == '<' || key == '>' { return block_object(r, at, '<', '>', around, n, have) }
+    .None
+}
+
+/// The end of the run of same-kind characters that starts at `at`.
+priv fn run_end(r: bled.text.Rope, at: u64, big: bool) -> u64 {
+    let was = kind(r, at, big)
+    let i = at
+    while !at_eol(r, i) && kind(r, i, big) == was { i = next(r, i) }
+    i
+}
+
+priv fn run_start(r: bled.text.Rope, at: u64, big: bool) -> u64 {
+    let was = kind(r, at, big)
+    let i = at
+    while !at_bol(r, i) && kind(r, prev(r, i), big) == was { i = prev(r, i) }
+    i
+}
+
+priv fn word_object(r: bled.text.Rope, at: u64, big: bool, around: bool, n: u64) -> Option<Piece> {
+    let from = run_start(r, at, big)
+    let to = from
+    let trailing = false
+    for _k in 0..n {
+        if at_eol(r, to) && to > from { return .None }
+        let blank = kind(r, to, big) == 0
+        to = run_end(r, to, big)
+        if !around { continue }
+        // The space goes with the word: after it normally, before it when we started on the space.
+        trailing = !blank && kind(r, to, big) == 0 && !at_eol(r, to)
+        if blank && at_eol(r, to) { return .None }
+        if blank || trailing { to = run_end(r, to, big) }
+    }
+    // The last word of a line has no space after it, so take the one before, but leave indentation.
+    if around && !trailing && kind(r, from, big) != 0 && !at_bol(r, from) {
+        let gap = run_start(r, prev(r, from), big)
+        if kind(r, gap, big) == 0 && !at_bol(r, gap) { from = gap }
+    }
+    .Some(Piece { from, to })
+}
+
+/// Whether the quote at `i` has an odd number of backslashes in front, so it doesn't count.
+priv fn escaped(r: bled.text.Rope, i: u64, start: u64) -> bool {
+    let k = i
+    while k > start && r.byte(k - 1) == '\\' { k -= 1 }
+    (i - k) % 2 == 1
+}
+
+priv fn next_quote(r: bled.text.Rope, from: u64, start: u64, q: u8) -> Option<u64> {
+    let i = from
+    while !at_eol(r, i) {
+        if r.byte(i) == q && !escaped(r, i, start) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn quote_object(r: bled.text.Rope, at: u64, q: u8, around: bool) -> Option<Piece> {
+    let start = line_start(r, at)
+    let open = at
+    let close = at
+    if r.byte(at) == q {
+        // On a quote we can't tell if it opens or closes, so pair them up from the line's start.
+        let i = start
+        loop {
+            let .Some(a) = next_quote(r, i, start, q) else { return .None }
+            if a > at { return .None }
+            let .Some(b) = next_quote(r, a + 1, start, q) else { return .None }
+            if at <= b { open = a; close = b; break }
+            i = b + 1
+        }
+    } else {
+        let i = at
+        while i > start && (r.byte(i) != q || escaped(r, i, start)) { i -= 1 }
+        if r.byte(i) != q {
+            let .Some(a) = next_quote(r, at, start, q) else { return .None }
+            i = a
+        }
+        let .Some(b) = next_quote(r, i + 1, start, q) else { return .None }
+        open = i
+        close = b
+    }
+    if !around { return .Some(Piece { from: open + 1, to: close }) }
+    let to = close + 1
+    if is_blank(r.byte(to)) { while is_blank(r.byte(to)) { to += 1 } } else {
+        while open > start && is_blank(r.byte(open - 1)) { open -= 1 }
+    }
+    .Some(Piece { from: open, to })
+}
+
+/// The open bracket around `at` that isn't closed before it.
+priv fn enclosing(r: bled.text.Rope, at: u64, a: u8, b: u8) -> Option<u64> {
+    let deep: u64 = 0
+    let i = at
+    while i > 0 {
+        i -= 1
+        let c = r.byte(i)
+        if c == b { deep += 1 } else if c == a {
+            if deep == 0 { return .Some(i) }
+            deep -= 1
+        }
+    }
+    .None
+}
+
+priv fn closing(r: bled.text.Rope, open: u64, a: u8, b: u8) -> Option<u64> {
+    let deep: u64 = 0
+    for i in open..r.len() {
+        let c = r.byte(i)
+        if c == a { deep += 1 } else if c == b { deep -= 1; if deep == 0 { return .Some(i) } }
+    }
+    .None
+}
+
+priv fn block_object(r: bled.text.Rope, at: u64, a: u8, b: u8, around: bool, n: u64, have: Option<Piece>) -> Option<Piece> {
+    let i = if have is .Some(h) { h.from } else { at }
+    if a == '{' && have is .None {
+        // With the cursor in the indentation, Vim looks from the first real character.
+        if i < first_text(r, i) { i = first_text(r, i) }
+    }
+    if r.byte(i) == a && have is .None { i += 1 }
+    let left = n
+    loop {
+        if enclosing(r, i, a, b) is .Some(open) { i = open } else {
+            // Not inside any pair: Neovim goes on to the next one, so `di(` works from anywhere
+            // before it.
+            let ahead = if r.byte(i) == a && left == n { i } else { i + 1 }
+            while ahead < r.len() && r.byte(ahead) != a { ahead += 1 }
+            if ahead >= r.len() { return .None }
+            i = ahead
+        }
+        let open = i
+        left -= 1
+        if left > 0 { continue }
+        let .Some(close) = closing(r, open, a, b) else { return .None }
+        let p = if around { Piece { from: open, to: close + 1 } } else { inside(r, open, close, a) }
+        // Pressed again in visual mode, it has to grow, or we'd be stuck on the same pair.
+        if have is .Some(h) { if p.from >= h.from && p.to <= h.to { left = 1; continue } }
+        return .Some(p)
+    }
+}
+
+/// Between two brackets. For a block on lines of its own that's just those lines, so `di{` leaves
+/// both braces where they are.
+priv fn inside(r: bled.text.Rope, open: u64, close: u64, a: u8) -> Piece {
+    let from = open + 1
+    if from < close && r.byte(from) == '\n' { from += 1 }
+    let to = close
+    if a == '{' {
+        while to > from && is_blank(r.byte(to - 1)) { to -= 1 }
+        if !at_bol(r, to) { to = close }
+    }
+    Piece { from, to: std.num.max(from, to) }
+}
+
+priv fn blank_line(r: bled.text.Rope, line: u64) -> bool {
+    let i = r.line_start(line)
+    while is_blank(r.byte(i)) { i += 1 }
+    at_eol(r, i)
+}
+
+priv fn paragraph_object(r: bled.text.Rope, at: u64, around: bool, n: u64) -> Option<Piece> {
+    let last = r.line_count() - 1
+    let first = r.line_of(at)
+    let blank = blank_line(r, first)
+    while first > 0 && blank_line(r, first - 1) == blank { first -= 1 }
+    // `end` is the line after the last one we take.
+    let end = first
+    let trailing = false
+    for _k in 0..(if around { n * 2 } else { n }) {
+        if end > last {
+            if !around || trailing { return .None }
+            break
+        }
+        let now = blank_line(r, end)
+        while end <= last && blank_line(r, end) == now { end += 1 }
+        trailing = now
+    }
+    if around && blank && trailing { return .None }
+    if around && !blank && !trailing {
+        while first > 0 && blank_line(r, first - 1) { first -= 1 }
+    }
+    .Some(Piece { from: r.line_start(first), to: r.line_end(end - 1), lines: true })
+}

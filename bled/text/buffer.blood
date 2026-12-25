@@ -145,6 +145,13 @@ pub fn Buffer.go_to(mut b: Buffer, target: u64) {
     }
 }
 
+/// The first byte that step `id` changed. Everything before it is the same with and without it.
+pub fn Buffer.first_change(b: Buffer, id: u64) -> u64 {
+    let at = b.rope.len()
+    for k in 0..b.steps[id].changes.len() { at = std.num.min(at, b.steps[id].changes[k].at) }
+    at
+}
+
 priv fn Buffer.take_back(mut b: Buffer, id: u64) {
     b.revision += 1
     let k = b.steps[id].changes.len()

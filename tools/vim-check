@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Plays the same keys in Bled and in Neovim, and shows where they differ.
+
+    tools/vim-check                 random key sequences, a new set for each --seed
+    tools/vim-check --save          writes the fixed cases with Neovim's answers to
+                                    bled/vim/corpus.txt, which `blood test` reads
+    tools/vim-check --keys 'dwj.'   one case, to try something out
+"""
+import argparse, collections, concurrent.futures, json, os, random, re, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+TEXTS = [
+    "one two three four\nfive (six) seven\n\neight nine ten",
+    "fn main() {\n\tlet x = foo(bar, \"a b\");\n\tif x > 10 {\n\t\tprint(x);\n\t}\n}",
+    "  indented line\nplain\n    deeper -- here\n\n\nlast para one\nlast para two",
+    "a.b,c  d\n\nx\nfoo_bar baz-qux 12 -7 0x1f 007",
+    "h\u00e9llo w\u00f6rld \u2192 end\n\u00fcber stra\u00dfe\ntail",
+    "x = [1, [2, 3], 4]; y = 'q r'\nz = {a: {b: 1}}\nlong long long long long line",
+    "one",
+    "",
+    "a\nb\nc\nd\ne\nf\ng",
+    "word\n   \nother  words   here\n\tt\tab\nend.",
+]
+MOVES = ["h", "l", "j", "k", "0", "^", "$", "w", "W", "e", "E", "b", "B", "ge", "gE", "gg", "G", "{", "}", "%",
+         "fo", "Fe", "t ", "Ta", ";", ",", "|", "g_", "+", "-", "_", "f(", "fa", "2|", "5|"]
+OBJECTS = ["iw", "aw", "iW", "aW", "i(", "a(", "i{", "a{", "i[", "a[", 'i"', 'a"', "i'", "a'", "ip", "ap"]
+WORDS = ["X", "foo", "a b", "\r", "x\ry", "\u00e9", "ab\x08", "one two\x17", "\t", "hey\x15"]
+
+
+def number(r):
+    return r.choice(["", "", "", "", "2", "3"])
+
+
+def command(r, kind):
+    esc = "\x1b"
+    if kind == "move":
+        go = r.choice(MOVES)
+        # A 0 after a number is just more number.
+        return go if go == "0" else number(r) + go
+    if kind == "op":
+        what = r.choice(["move", "move", "object", "line"])
+        op = r.choice(["d", "c", "y", "d", "c", ">", "<", "gu", "gU", "g~"])
+        tail = {"move": command(r, "move"), "object": r.choice(OBJECTS), "line": op[-1]}[what]
+        # With a count, text objects go on to the next line in Vim. Ours stay on theirs.
+        return ("" if what == "object" else number(r)) + op + tail + ((r.choice(WORDS) + esc) if op == "c" else "")
+    if kind == "small":
+        return number(r) + r.choice(["x", "X", "D", "J", "gJ", "~", "rz", "r\r", "p", "P", "gp", "gP", "\x01", "\x18"])
+    if kind == "type":
+        return number(r) + r.choice(["i", "a", "I", "A", "o", "O", "s", "S", "C", "R", "gI"]) + r.choice(WORDS) + esc
+    if kind == "visual":
+        go = "".join(command(r, "move") for _ in range(r.randint(0, 2)))
+        if r.random() < 0.25:
+            go += r.choice(OBJECTS)
+        do = r.choice(["d", "y", "x", "~", "u", "U", "J", "gJ", ">", "<", "p", "P", "rq", "D", "Y", "X", esc, "o" + esc,
+                       "c" + r.choice(WORDS) + esc, "s" + r.choice(WORDS) + esc])
+        return r.choice(["v", "v", "V"]) + go + do
+    if kind == "block":
+        go = "".join(r.choice(["j", "l", "2l", "e", "h", "$", "2j"]) for _ in range(r.randint(1, 3)))
+        do = r.choice(["d", "y", "~", "rq", "IX" + esc, "AX" + esc, "cX" + esc, "U", "D", "p"])
+        return "\x16" + go + do
+    if kind == "history":
+        return r.choice(["u", "u", "\x12", "2u"])
+    if kind == "dot":
+        return number(r) + "."
+    if kind == "register":
+        return r.choice(['"ayw', '"add', '"Ayw', '"ap', '"aP', '"1p', '"-p', '"0p', '"_dd', '"Ayy', '"bdiw', '"bp'])
+    if kind == "macro":
+        return "qq" + command(r, r.choice(["op", "small", "type", "move"])) + "jq" + number(r) + "@q" + r.choice(["", "@@"])
+    if kind == "mark":
+        return "ma" + command(r, "move") + r.choice(["`a", "'a", "d`a", "y'a", "``", "''"])
+    raise ValueError(kind)
+
+
+KINDS = ["move", "op", "op", "small", "type", "visual", "block", "history", "dot", "register", "macro", "mark"]
+
+
+def make(count, seed, kinds):
+    r = random.Random(seed)
+    cases = []
+    while len(cases) < count:
+        # Each kind gets its own share, so a failure says which part of the grammar is off.
+        kind = kinds[len(cases) % len(kinds)]
+        parts = [command(r, "move") for _ in range(r.randint(0, 2))]
+        if kind in ("dot", "history"):
+            parts.append("ix\x1b")
+            # Neovim counts some commands that changed nothing, like `X` at the start of a line, as a
+            # step to undo. We don't, on purpose, so undo is only tested after typing.
+            parts.append(command(r, "type" if kind == "history" else r.choice(["op", "small", "type", "visual"])))
+            # Repeating a paste over a selection, or the capital letters that turn it into lines,
+            # does something different from the first time in Neovim.
+            if kind == "dot" and parts[-1][:1] in "vV" and re.search(r"[pPDXYSRC]", parts[-1]):
+                parts[-1] = "vld"
+        parts.append(command(r, kind))
+        if r.random() < 0.4:
+            parts.append(command(r, r.choice(["move", "small", "dot" if kind not in ("move", "visual", "block") else "move"])))
+        keys = "".join(parts)
+        # And a count for a repeated visual change takes an amount of text that follows no rule.
+        if any(o in keys for o in OBJECTS + ["v", "V", "\x16"]):
+            keys = re.sub(r"[23]\.", ".", keys)
+        if "." in keys and kind not in ("dot", "history"):
+            keys = "ix\x1b" + keys
+        text = r.choice(TEXTS)
+        # Vim can cut a tab in half when a block runs through it. We take the tab whole.
+        if kind == "block":
+            text = text.replace("\t", "  ")
+        cases.append((kind, text, keys, len(cases) // len(kinds) % 2))
+    return cases
+
+
+def play_some(cases):
+    with tempfile.TemporaryDirectory() as d:
+        lua, ours, theirs, mine = (os.path.join(d, n) for n in ("lua", "ours", "theirs", "mine"))
+        with open(lua, "w") as f, open(ours, "w") as g:
+            for _, text, keys, style in cases:
+                f.write(json.dumps(text, ensure_ascii=False) + "\t" + json.dumps(keys, ensure_ascii=False) + f"\t{style}\n")
+                g.write(json.dumps([text, keys, style], ensure_ascii=False) + "\n")
+        read = lambda p: [json.loads(x) for x in open(p, encoding="utf-8").read().splitlines()]
+
+        def run(who, out, *argv, **more):
+            try:
+                done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=40 if who == "neovim" else 0.3 + len(cases) / 200, **more)
+                why = f"stopped with {done.returncode}: {done.stderr.decode(errors='replace').strip()[:300]}" if done.returncode else ""
+            except subprocess.TimeoutExpired:
+                why = "never finished"
+            if why:
+                n = len(read(out)) if who == "neovim" and os.path.exists(out) else None
+                at = f" at {json.dumps(cases[n])}" if n is not None and n < len(cases) else ""
+                raise SystemExit(f"{who} {why}{at}")
+
+        run("neovim", theirs, "nvim", "--headless", "-u", "NONE", "-i", "NONE", "-l", ROOT + "/tools/nvim-oracle.lua",
+            env=dict(os.environ, CASES=lua, ANSWERS=theirs))
+        try:
+            run("bled", mine, ROOT + "/build/bled", "--replay", ours, mine)
+        except SystemExit:
+            # A trap or an endless loop takes the other cases with it, so look for the one that did it.
+            if len(cases) == 1:
+                return read(theirs), [["bled stopped"]]
+            t, m, step = read(theirs), [], max(1, len(cases) // 8)
+            for i in range(0, len(cases), step):
+                m += play_some(cases[i:i + step])[1]
+            return t, m
+        return read(theirs), read(mine)
+
+
+def play(cases):
+    n = max(1, min(8, len(cases) // 100))
+    with concurrent.futures.ThreadPoolExecutor(n) as pool:
+        parts = list(pool.map(play_some, [cases[i::n] for i in range(n)]))
+    theirs, mine = [None] * len(cases), [None] * len(cases)
+    for i, (t, m) in enumerate(parts):
+        theirs[i::n], mine[i::n] = t, m
+    return theirs, mine
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--count", type=int, default=2400)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--kind")
+    p.add_argument("--show", type=int, default=12)
+    p.add_argument("--keys")
+    p.add_argument("--text", default=TEXTS[0])
+    p.add_argument("--style", type=int, default=0, help="0: a plain Neovim, 1: Bled's own settings")
+    p.add_argument("--save", action="store_true")
+    a = p.parse_args()
+    if a.keys is not None:
+        cases = [("", json.loads(f'"{a.text}"'), json.loads(f'"{a.keys}"'), a.style)]
+    else:
+        cases = make(a.count, a.seed, [a.kind] if a.kind else KINDS)
+    theirs, mine = play(cases)
+    if a.keys is not None:
+        print("neovim", theirs[0], "\nbled  ", mine[0])
+        return
+    if a.save:
+        with open(ROOT + "/bled/vim/corpus.txt", "w", encoding="utf-8") as f:
+            for (_, text, keys, style), want, got in zip(cases, theirs, mine):
+                # What we do differently on purpose is in docs/VIM.md, not in here.
+                if want == got:
+                    f.write(json.dumps([text, keys, style, json.dumps(want, ensure_ascii=False, separators=(",", ":"))],
+                                       ensure_ascii=False) + "\n")
+    bad = [(c, t, m) for c, t, m in zip(cases, theirs, mine) if t != m]
+    kinds = collections.Counter(c[0] for c in cases)
+    wrong = collections.Counter(c[0] for c, _, _ in bad)
+    print("  ".join(f"{k} {kinds[k] - wrong[k]}/{kinds[k]}" for k in kinds))
+    # The shortest ones are the easiest to understand.
+    for (kind, text, keys, style), t, m in sorted(bad, key=lambda b: len(b[0][2]) * 4 + len(b[0][1]))[:a.show]:
+        print(f"\n{kind}: {json.dumps(keys, ensure_ascii=False)} on {json.dumps(text, ensure_ascii=False)}, style {style}")
+        print("  neovim", json.dumps(t, ensure_ascii=False))
+        print("  bled  ", json.dumps(m, ensure_ascii=False))
+    print(f"\n{len(cases) - len(bad)} of {len(cases)} the same")
+    sys.exit(1 if bad else 0)
+
+
+main()

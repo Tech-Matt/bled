@@ -1,0 +1,481 @@
+namespace bled.vim
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Normal, Insert, Replace, Visual, VisualLine, VisualBlock }
+
+@derive(Copy, Eq)
+pub enum Shape { Chars, Lines, Block }
+
+/// Yanked or deleted text. Each cursor puts in a part of its own, so with three cursors `yiw` and
+/// then `p` gives every cursor its own word back.
+pub struct Register {
+    parts: Vec<std.bytes.Bytes>
+    shape: Shape
+}
+
+priv const NOWHERE: u64 = std.u64.MAX
+/// Slots 0 to 9 are `"0` to `"9`, then come `"a` to `"z`, and last the one for small deletes.
+priv const REGS: u64 = 37
+priv const SMALL: u64 = 36
+/// `a` to `z`, then the places behind these keys.
+priv const MARKS: u64 = 32
+priv const MARK_JUMP: u64 = 26
+priv const MARK_FROM: u64 = 27
+priv const MARK_TO: u64 = 28
+priv const MARK_INSERT: u64 = 29
+priv const MARK_LT: u64 = 30
+priv const MARK_GT: u64 = 31
+
+/// How big a visual selection was. `.` can't reuse the selection itself, because that text may be
+/// gone, so it takes the same amount of text from wherever the cursor is.
+@derive(Copy)
+struct Extent { mode: Mode = .Normal, lines: u64 = 0, cols: u64 = 0 }
+
+/// Vim without a screen: keys go in, and the text and the cursors change.
+///
+/// Every command works on each selection in `sels`. Usually there's just one, but nothing in here
+/// may count on that.
+pub struct Vim {
+    buf: bled.text.Buffer
+    /// Always in the order of the text.
+    sels: Vec<bled.text.Sel>
+    mode: Mode = .Normal
+    /// The start of a command that isn't finished yet.
+    keys: Vec<u32>
+    regs: Vec<Register>
+    /// The register `p` uses when it isn't given one.
+    recent: u64 = 0
+    marks: [u64; 32]
+    find: Motion = .Match
+    old_sels: Vec<bled.text.Sel>
+    old_mode: Mode = .Visual
+
+    /// The register being recorded into, or 0.
+    recording: u32 = 0
+    tape: Vec<u32>
+    last_macro: u32 = 0
+    depth: u64 = 0
+
+    dot: Cmd = Cmd {}
+    has_dot: bool = false
+    dot_keys: Vec<u32>
+    dot_extent: Extent = Extent {}
+    replaying: bool = false
+
+    ins: Insert
+
+    tab: u64 = 4
+    shift: u64 = 4
+    /// Indent with spaces instead of tabs.
+    spaces: bool = true
+    /// A new line starts with the indentation of the one before.
+    indent: bool = true
+}
+
+pub fn Vim.new(move buf: bled.text.Buffer) -> Vim {
+    let regs: Vec<Register> = Vec.with_capacity(REGS)
+    for _i in 0..REGS { regs.push(Register { parts: [], shape: .Chars }) }
+    Vim {
+        buf: move buf, sels: [bled.text.Sel { want: FROM_POS }], keys: [], regs: move regs
+        marks: [NOWHERE; 32], old_sels: [], tape: [], dot_keys: [], ins: Insert.new()
+    }
+}
+
+pub fn Vim.is_visual(v: Vim) -> bool { v.mode == .Visual || v.mode == .VisualLine || v.mode == .VisualBlock }
+
+/// Takes one key. False means it couldn't be done, like `j` on the last line.
+pub fn Vim.key(mut v: Vim, k: u32) -> bool {
+    if v.recording != 0 { v.tape.push(k) }
+    v.feed(k)
+}
+
+fn Vim.feed(mut v: Vim, k: u32) -> bool {
+    if v.mode == .Insert || v.mode == .Replace { return v.insert_key(k) }
+    v.keys.push(k)
+    match parse(v.keys.view_of(), v.is_visual(), v.recording != 0) {
+        .More => true
+        .Bad => { v.keys.clear(); false }
+        .Ready { cmd } => {
+            v.keys.clear()
+            let ok = v.run(cmd)
+            v.tidy()
+            ok
+        }
+    }
+}
+
+/// Puts the selections back in order and drops doubles, which appear when two cursors run into
+/// each other.
+fn Vim.tidy(mut v: Vim) {
+    if v.sels.len() < 2 { return }
+    for i in 1..v.sels.len() {
+        let k = i
+        while k > 0 && low(v.sels[k]) < low(v.sels[k - 1]) {
+            let s = v.sels[k]
+            v.sels[k] = v.sels[k - 1]
+            v.sels[k - 1] = s
+            k -= 1
+        }
+    }
+    let kept: u64 = 1
+    for i in 1..v.sels.len() {
+        let was = v.sels[kept - 1]
+        if v.sels[i].head == was.head && v.sels[i].anchor == was.anchor { continue }
+        v.sels[kept] = v.sels[i]
+        kept += 1
+    }
+    v.sels.truncate(kept)
+}
+
+fn low(s: bled.text.Sel) -> u64 { std.num.min(s.anchor, s.head) }
+fn high(s: bled.text.Sel) -> u64 { std.num.max(s.anchor, s.head) }
+
+fn Vim.put_cursor(mut v: Vim, i: u64, at: u64) {
+    v.sels[i] = bled.text.Sel { anchor: at, head: at, want: FROM_POS }
+}
+
+/// The column the cursor wants to be in when it moves up or down.
+fn Vim.want(v: Vim, i: u64) -> u64 {
+    let s = v.sels[i]
+    if s.want != FROM_POS { return s.want }
+    let r = v.buf.rope
+    let col = column(r, s.head, v.tab)
+    // On a tab, Vim's cursor sits at the right end of it, except in the part of a selection that
+    // reaches backwards.
+    if r.byte(s.head) == '\t' && (!v.is_visual() || s.head > s.anchor) { return col + v.tab - col % v.tab - 1 }
+    col
+}
+
+fn Vim.motion(v: Vim, c: Cmd) -> Option<Motion> {
+    if c.pre == 'g' {
+        return match c.key {
+            'g' => .Some(.First), 'e' => .Some(.WordEndBack { big: false }), 'E' => .Some(.WordEndBack { big: true })
+            '_' => .Some(.LineLastText), 'j' => .Some(.Down), 'k' => .Some(.Up), _ => .None
+        }
+    }
+    if c.key == ctrl('n') || c.key == ctrl('j') { return .Some(.Down) }
+    if c.key == ctrl('p') { return .Some(.Up) }
+    match c.key {
+        'h' | K_LEFT | BACK | DEL => .Some(.Left)
+        'l' | K_RIGHT => .Some(.Right)
+        'j' | K_DOWN => .Some(.Down)
+        'k' | K_UP => .Some(.Up)
+        '0' | K_HOME => .Some(.LineStart)
+        '^' => .Some(.LineText)
+        '$' | K_END => .Some(.LineEnd)
+        '|' => .Some(.Column)
+        'w' => .Some(.Word { big: false }), 'W' => .Some(.Word { big: true })
+        'e' => .Some(.WordEnd { big: false }), 'E' => .Some(.WordEnd { big: true })
+        'b' => .Some(.WordBack { big: false }), 'B' => .Some(.WordBack { big: true })
+        'f' => .Some(.Find { c: c.arg, back: false, till: false, again: false })
+        'F' => .Some(.Find { c: c.arg, back: true, till: false, again: false })
+        't' => .Some(.Find { c: c.arg, back: false, till: true, again: false })
+        'T' => .Some(.Find { c: c.arg, back: true, till: true, again: false })
+        ';' | ',' => {
+            if v.find is .Find { c: ch, back, till, again: _ } {
+                .Some(.Find { c: ch, back: back != (c.key == ','), till, again: true })
+            } else { .None }
+        }
+        '%' => if c.count == 0 { .Some(.Match) } else { .Some(.Percent) }
+        '}' => .Some(.Paragraph), '{' => .Some(.ParagraphBack)
+        'G' => .Some(.Last)
+        '+' | ENTER => .Some(.NextLine), '-' => .Some(.PrevLine), '_' => .Some(.ThisLine)
+        '`' | '\'' => {
+            let .Some(m) = mark_slot(c.arg) else { return .None }
+            if v.marks[m] == NOWHERE { return .None }
+            .Some(.Spot { at: v.marks[m], line: c.key == '\'' })
+        }
+        _ => .None
+    }
+}
+
+fn mark_slot(k: u32) -> Option<u64> {
+    if k >= 'a' && k <= 'z' { return .Some((k - 'a').to_u64()) }
+    match k {
+        '`' | '\'' => .Some(MARK_JUMP), '[' => .Some(MARK_FROM), ']' => .Some(MARK_TO), '^' => .Some(MARK_INSERT)
+        '<' => .Some(MARK_LT), '>' => .Some(MARK_GT), _ => .None
+    }
+}
+
+/// Moves every selection. Fails only if none of them could move.
+fn Vim.go(mut v: Vim, m: Motion, count: u64) -> bool {
+    let past = v.is_visual()
+    let moved = false
+    let short = false
+    let far = match m { .Match | .Paragraph | .ParagraphBack | .First | .Last | .Percent | .Spot { at: _, line: _ } => true, _ => false }
+    if m is .Find { c: _, back: _, till: _, again } { if !again { v.find = m } }
+    let from = v.sels[0].head
+    for i in 0..v.sels.len() {
+        let want = v.want(i)
+        let .Some(to) = travel(v.buf.rope, v.sels[i].head, want, m, count, false, past, v.tab) else { continue }
+        moved = true
+        if to.short { short = true }
+        v.sels[i].head = to.to
+        v.sels[i].want = if to.want == KEEP { want } else { to.want }
+        if !past { v.sels[i].anchor = to.to }
+    }
+    if moved && far && v.sels[0].head != from { v.marks[MARK_JUMP] = from }
+    moved && !(short && v.sels.len() == 1)
+}
+
+fn Vim.run(mut v: Vim, c: Cmd) -> bool {
+    if v.is_visual() { return v.run_visual(c) }
+    if c.op != .None { return v.operate(c) }
+    if v.motion(c) is .Some(m) { return v.go(m, c.count) }
+    let n = std.num.max(c.count, 1)
+    if c.pre == 'g' {
+        return match c.key {
+            'v' => v.reselect()
+            'i' => v.start_insert(c), 'I' => v.start_insert(c)
+            'p' | 'P' => v.paste(c), 'J' => v.join(c)
+            '-' => v.travel_time(n, false), '+' => v.travel_time(n, true)
+            _ => false
+        }
+    }
+    // These are short for an operator with a motion, and Vim treats them exactly like that too.
+    match c.key {
+        'x' => { return v.operate(short(c, .Delete, 'l')) }, 'X' => { return v.operate(short(c, .Delete, 'h')) }
+        'D' => { return v.operate(short(c, .Delete, '$')) }, 'C' => { return v.operate(short(c, .Change, '$')) }
+        's' => { return v.operate(short(c, .Change, 'l')) }, 'Y' => { return v.operate(short(c, .Yank, '$')) }
+        'S' => { let whole = short(c, .Change, 0); whole.twice = true; return v.operate(whole) }
+        _ => ()
+    }
+    if c.key == ctrl('r') { return v.redo(n) }
+    if c.key == ctrl('v') { return v.start_visual(.VisualBlock, c.count) }
+    if c.key == ctrl('a') { return v.add(c, false) }
+    if c.key == ctrl('x') { return v.add(c, true) }
+    match c.key {
+        ESC => { v.sels.truncate(1); true }
+        'i' | 'I' | 'a' | 'A' | 'o' | 'O' | 'R' => v.start_insert(c)
+        'p' | 'P' => v.paste(c)
+        'J' => v.join(c)
+        'r' => v.replace_chars(c)
+        '~' => v.swap_case(c)
+        'u' => v.undo(n)
+        '.' => v.again(c)
+        'v' => v.start_visual(.Visual, c.count), 'V' => v.start_visual(.VisualLine, c.count)
+        'm' => {
+            let .Some(m) = mark_slot(c.arg) else { return false }
+            v.marks[m] = v.sels[0].head
+            true
+        }
+        'q' => v.record(c.arg)
+        '@' => v.play(c)
+        _ => false
+    }
+}
+
+fn short(c: Cmd, op: Op, key: u32) -> Cmd { Cmd { count: c.count, reg: c.reg, op, key } }
+
+fn Vim.start_visual(mut v: Vim, mode: Mode, count: u64) -> bool {
+    v.mode = mode
+    if count > 1 { let _ = v.go(if mode == .VisualLine { .Down } else { .Right }, count - 1) }
+    true
+}
+
+fn Vim.reselect(mut v: Vim) -> bool {
+    if v.old_sels.len() == 0 { return false }
+    let sels = v.old_sels.clone()
+    let mode = v.old_mode
+    if v.is_visual() { v.remember_visual() }
+    v.sels = move sels
+    v.mode = mode
+    let len = v.buf.rope.len()
+    for s in mut v.sels {
+        s.anchor = std.num.min(s.anchor, len)
+        s.head = std.num.min(s.head, len)
+    }
+    true
+}
+
+fn Vim.remember_visual(mut v: Vim) {
+    v.old_sels = v.sels.clone()
+    v.old_mode = v.mode
+    let r = v.buf.rope
+    let (a, b) = (low(v.sels[0]), high(v.sels[0]))
+    v.marks[MARK_LT] = if v.mode == .VisualLine { line_start(r, a) } else { a }
+    v.marks[MARK_GT] = if v.mode == .VisualLine { line_end(r, b) } else { b }
+}
+
+/// Back to normal mode, with every cursor on a letter.
+fn Vim.leave_visual(mut v: Vim) {
+    v.remember_visual()
+    v.mode = .Normal
+    for i in 0..v.sels.len() {
+        let want = v.sels[i].want
+        v.put_cursor(i, resting(v.buf.rope, v.sels[i].head, false))
+        v.sels[i].want = want
+    }
+}
+
+fn Vim.record(mut v: Vim, reg: u32) -> bool {
+    if v.recording == 0 {
+        if slot_of(reg) is .None { return false }
+        v.recording = reg
+        v.tape.clear()
+        return true
+    }
+    // The last key on the tape is the `q` that stopped it.
+    let text = std.bytes.Bytes.new()
+    for i in 0..std.num.max(v.tape.len(), 1) - 1 { push_key(mut text, v.tape[i]) }
+    let into = v.recording
+    v.recording = 0
+    let .Some(slot) = slot_of(into) else { return false }
+    v.save(slot, [move text], .Chars, is_upper(into))
+    true
+}
+
+/// Macros live in registers as plain text, like in Vim, so you can paste one, fix it, and yank it
+/// back. Arrow keys aren't characters, so they get spots in Unicode that are free for private use.
+fn push_key(mut out: std.bytes.Bytes, k: u32) {
+    push_char(mut out, if k > 0x110000 { k - 0x110000 + 0xf700 } else { k })
+}
+
+fn push_char(mut out: std.bytes.Bytes, c: u32) {
+    let s = std.text.from_scalar(c)
+    out.push_str(s)
+}
+
+fn Vim.play(mut v: Vim, c: Cmd) -> bool {
+    let reg = if c.arg == '@' { v.last_macro } else { c.arg }
+    let slot = if reg == '"' { v.recent } else {
+        let .Some(s) = slot_of(reg) else { return false }
+        s
+    }
+    // A macro that calls itself is a normal way to say "until it fails", but one that never fails
+    // would take the editor down with it.
+    if v.regs[slot].parts.len() == 0 || v.depth >= 100 { return false }
+    v.last_macro = reg
+    let keys: Vec<u32> = []
+    let tape = bled.text.Rope.from_bytes(v.text_of(slot, 0, 1).view_of())
+    let i: u64 = 0
+    while i < tape.len() {
+        let k = char(tape, i)
+        keys.push(if k > 0xf700 && k < 0xf710 { k - 0xf700 + 0x110000 } else { k })
+        i = next(tape, i)
+    }
+    v.depth += 1
+    let ok = true
+    for _n in 0..std.num.max(c.count, 1) {
+        for k in keys { if ok { ok = v.feed(k) } }
+        if !ok { break }
+    }
+    v.depth -= 1
+    ok
+}
+
+/// Remembers a change for `.`.
+fn Vim.note(mut v: Vim, c: Cmd) {
+    if v.replaying { return }
+    v.dot = c
+    v.has_dot = true
+    v.dot_keys.clear()
+    v.dot_extent = Extent {}
+}
+
+fn Vim.again(mut v: Vim, c: Cmd) -> bool {
+    if !v.has_dot || v.replaying { return false }
+    let was = v.dot.count
+    if c.count > 0 { v.dot.count = c.count }
+    // After `"1p`, each `.` pastes the next older delete.
+    if v.dot.reg >= '1' && v.dot.reg < '9' && (v.dot.key == 'p' || v.dot.key == 'P') { v.dot.reg += 1 }
+    v.replaying = true
+    let e = v.dot_extent
+    if e.mode != .Normal { v.select_extent(e) }
+    let dot = v.dot
+    let ok = v.run(dot)
+    if v.mode == .Insert || v.mode == .Replace {
+        let keys = v.dot_keys.clone()
+        for k in keys { let _ = v.insert_key(k) }
+        let _ = v.insert_key(ESC)
+    }
+    v.replaying = false
+    if !ok { v.dot.count = was }
+    ok
+}
+
+fn Vim.extent(v: Vim) -> Extent {
+    let r = v.buf.rope
+    let s = v.sels[0]
+    let (a, b) = (low(s), high(s))
+    let lines = r.line_of(b) - r.line_of(a) + 1
+    let (ca, cb) = (column(r, a, v.tab), column(r, b, v.tab))
+    let cols = if s.want == FAR { FAR }
+        else if v.mode == .VisualBlock { std.num.max(ca, cb) - std.num.min(ca, cb) }
+        else if lines == 1 { cb - ca } else { cb }
+    Extent { mode: v.mode, lines, cols }
+}
+
+fn Vim.select_extent(mut v: Vim, e: Extent) {
+    v.mode = e.mode
+    for i in 0..v.sels.len() {
+        let r = v.buf.rope
+        let at = v.sels[i].head
+        let line = std.num.min(r.line_of(at) + e.lines - 1, r.line_count() - 1)
+        let col = if e.cols == FAR { FAR }
+            else if e.lines == 1 || e.mode == .VisualBlock { column(r, at, v.tab) + e.cols } else { e.cols }
+        v.sels[i].anchor = at
+        v.sels[i].head = at_column(r, line, col, true, v.tab)
+        v.sels[i].want = if e.cols == FAR { FAR } else { FROM_POS }
+    }
+}
+
+/// Undo and redo leave the cursor where Vim does: back where the change was started if that's on
+/// the first changed line, and otherwise on that line.
+fn Vim.undo(mut v: Vim, n: u64) -> bool {
+    for k in 0..n {
+        let id = v.buf.now
+        let .Some(before) = v.buf.undo() else { return k > 0 }
+        v.after_history(id, before.view_of(), .None)
+    }
+    true
+}
+
+fn Vim.redo(mut v: Vim, n: u64) -> bool {
+    for k in 0..n {
+        let id = v.buf.steps[v.buf.now].next
+        if id == 0 { return k > 0 }
+        let before = v.buf.steps[id].before.clone()
+        let r = v.buf.rope
+        let at = std.num.min(before[0].head, r.len())
+        let (line, col) = (r.line_of(at), at - line_start(r, at))
+        let .Some(after) = v.buf.redo() else { return k > 0 }
+        v.after_history(id, after.view_of(), .Some((line, col)))
+    }
+    true
+}
+
+fn Vim.after_history(mut v: Vim, id: u64, sels: [bled.text.Sel], spot: Option<(u64, u64)>) {
+    let want = v.want(0)
+    let r = v.buf.rope
+    let first = std.num.min(v.buf.first_change(id), r.len())
+    v.sels = sels.to_vec()
+    if v.sels.len() == 1 {
+        let line = r.line_of(first)
+        let on_break = at_eol(r, first)
+        let (was, col) = if spot is .Some(s) { s } else {
+            let h = std.num.min(sels[0].head, r.len())
+            (r.line_of(h), h - line_start(r, h))
+        }
+        let at = if was == line || (on_break && was == line + 1) {
+            std.num.min(r.line_start(was) + col, r.line_end(was))
+        } else { at_column(r, line, want, false, v.tab) }
+        v.put_cursor(0, at)
+    }
+    for i in 0..v.sels.len() {
+        v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), false))
+    }
+}
+
+/// `g-` and `g+`: through every state the text has ever been in, whatever branch it's on.
+fn Vim.travel_time(mut v: Vim, n: u64, later: bool) -> bool {
+    let last = v.buf.steps.len() - 1
+    let now = v.buf.now
+    let to = if later { std.num.min(now + n, last) } else if n > now { 0 } else { now - n }
+    if to == now { return false }
+    let near = v.buf.first_change(std.num.max(to, now))
+    v.buf.go_to(to)
+    v.sels.truncate(1)
+    v.put_cursor(0, resting(v.buf.rope, std.num.min(near, v.buf.rope.len()), false))
+    true
+}

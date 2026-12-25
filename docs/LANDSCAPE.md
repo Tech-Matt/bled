@@ -3,6 +3,12 @@
 We look again after every milestone. Blood is only days old in public, so this changes daily.
 "No licence" means all rights reserved: read those projects, but don't copy from them.
 
+## 2026-12-25, after M1
+
+No new editors since this morning. hema, typo and marrow are all still changing daily: hema got atomic
+saves and crash recovery, and typo got more work on several cursors and text objects, and notes on
+being ready for a GUI. That makes typo the one to watch for a window on Linux.
+
 ## 2026-12-25, after M0
 
 | Project | What it is | Licence | How close |

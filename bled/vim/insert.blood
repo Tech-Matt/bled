@@ -1,0 +1,282 @@
+namespace bled.vim
+
+/// What insert mode has to remember between Escape and the key that started it.
+struct Insert {
+    count: u64
+    /// Everything typed, to repeat it for `3ix` and for `.`.
+    keys: Vec<u32>
+    /// Each repeat goes on a new line, after `o` and `O`.
+    lines: bool
+    /// Where typing began. Ctrl-W stops there once.
+    starts: Vec<u64>
+    /// Replace mode: what was under each letter typed, so Backspace can bring it back.
+    under: Vec<Vec<std.bytes.Bytes>>
+    /// Ctrl-R was pressed, and the next key names the register.
+    reg_next: bool
+    /// The line's indentation was put there by us, and goes away again if nothing gets typed.
+    fresh_indent: bool
+    /// One cursor for each row of a block, to be merged into one at the end.
+    block: bool
+    /// The block's top left corner, where the cursor goes at the end.
+    corner: u64
+    repeating: bool
+}
+
+fn Insert.new() -> Insert {
+    Insert { count: 1, keys: [], lines: false, starts: [], under: [], reg_next: false, fresh_indent: false, block: false, corner: 0, repeating: false }
+}
+
+fn Vim.start_insert(mut v: Vim, c: Cmd) -> bool {
+    v.note(c)
+    let open = c.pre == 0 && (c.key == 'o' || c.key == 'O')
+    v.buf.begin(v.sels.view_of())
+    let i = v.sels.len()
+    while i > 0 {
+        i -= 1
+        let r = v.buf.rope
+        let at = v.sels[i].head
+        if open { v.open_line(i, c.key == 'O'); continue }
+        let to = if c.pre == 'g' {
+            if c.key == 'I' { line_start(r, at) }
+            else if v.marks[MARK_INSERT] != NOWHERE { std.num.min(v.marks[MARK_INSERT], r.len()) } else { at }
+        } else {
+            match c.key {
+                'I' => first_text(r, at), 'A' => line_end(r, at)
+                'a' => if at_eol(r, at) { at } else { next(r, at) }
+                _ => at
+            }
+        }
+        v.put_cursor(i, to)
+    }
+    v.begin_insert(std.num.max(c.count, 1), open)
+    if c.key == 'R' { v.mode = .Replace }
+    true
+}
+
+/// Switches to insert mode. The step of history has to be open already.
+fn Vim.begin_insert(mut v: Vim, count: u64, lines: bool) {
+    v.mode = .Insert
+    v.ins.count = count
+    v.ins.lines = lines
+    v.ins.keys.clear()
+    v.ins.starts.clear()
+    v.ins.under.clear()
+    for s in v.sels { v.ins.starts.push(s.head); v.ins.under.push([]) }
+    v.ins.block = false
+    if !lines { v.ins.fresh_indent = false }
+}
+
+fn Vim.open_line(mut v: Vim, i: u64, above: bool) {
+    let r = v.buf.rope
+    let at = v.sels[i].head
+    let start = line_start(r, at)
+    let gap = std.bytes.Bytes.new()
+    if v.indent { r.read(start, first_text(r, at), mut gap) }
+    let n = gap.len()
+    let new = std.bytes.Bytes.new()
+    if above {
+        new.push_bytes(gap.view_of())
+        new.push_str("\n")
+        v.edit(start, start, new.view_of())
+        v.put_cursor(i, start + n)
+    } else {
+        new.push_str("\n")
+        new.push_bytes(gap.view_of())
+        let end = line_end(r, at)
+        v.edit(end, end, new.view_of())
+        v.put_cursor(i, end + 1 + n)
+    }
+    v.ins.fresh_indent = n > 0
+}
+
+fn Vim.insert_key(mut v: Vim, k: u32) -> bool {
+    if k == ESC && !v.ins.repeating { v.leave_insert(); return true }
+    if !v.ins.repeating { v.ins.keys.push(k) }
+    if v.ins.reg_next {
+        v.ins.reg_next = false
+        let .Some(slot) = v.source(k) else { return false }
+        if v.regs[slot].parts.len() == 0 { return false }
+        let n = v.sels.len()
+        let i = n
+        while i > 0 { i -= 1; let text = v.text_of(slot, i, n); v.type_at(i, text.view_of()) }
+        return true
+    }
+    if k >= K_LEFT && k <= K_END { return v.insert_move(k) }
+    let fresh = v.ins.fresh_indent
+    if k == ctrl('r') { v.ins.reg_next = true; return true }
+    v.ins.fresh_indent = false
+    if k == ENTER || k == ctrl('j') {
+        for_each_back(mut v, { mut w, i => w.break_line(i, fresh) })
+        return true
+    }
+    if k == BACK || k == DEL { for_each_back(mut v, { mut w, i => w.rub(i) }); return true }
+    if k == ctrl('w') { for_each_back(mut v, { mut w, i => w.rub_back(i, true) }); return true }
+    if k == ctrl('u') { for_each_back(mut v, { mut w, i => w.rub_back(i, false) }); return true }
+    if k == ctrl('t') || k == ctrl('d') {
+        let right = k == ctrl('t')
+        for_each_back(mut v, { mut w, i => w.shift_line(w.buf.rope.line_of(w.sels[i].head), right, 1) })
+        return true
+    }
+    if k == ctrl('i') {
+        for_each_back(mut v, { mut w, i => w.type_tab(i) })
+        return true
+    }
+    if k < 32 || k > 0x10ffff { return false }
+    let text = std.text.from_scalar(k)
+    for_each_back(mut v, { mut w, i => w.type_at(i, text) })
+    true
+}
+
+/// Runs `f` for each cursor, the last one first.
+fn for_each_back(mut v: Vim, f: |mut Vim, u64|) {
+    let i = v.sels.len()
+    while i > 0 { i -= 1; f(mut v, i) }
+}
+
+/// Typed text at one cursor. In replace mode each letter takes the place of the one under it.
+fn Vim.type_at(mut v: Vim, i: u64, text: [u8]) {
+    let at = v.sels[i].head
+    if v.mode != .Replace { v.edit(at, at, text); v.put_cursor(i, at + text.len); return }
+    let r = bled.text.Rope.from_bytes(text)
+    let k: u64 = 0
+    while k < text.len {
+        let n = next(r, k)
+        let old = std.bytes.Bytes.new()
+        let to = if at_eol(v.buf.rope, at) || text[k] == '\n' { at } else { next(v.buf.rope, at) }
+        v.buf.rope.read(at, to, mut old)
+        v.ins.under[i].push(move old)
+        v.edit(at, to, text[k..n])
+        at += n - k
+        v.put_cursor(i, at)
+        k = n
+    }
+}
+
+fn Vim.type_tab(mut v: Vim, i: u64) {
+    if !v.spaces { v.type_at(i, "\t"); return }
+    let col = column(v.buf.rope, v.sels[i].head, v.tab)
+    let gap = std.bytes.Bytes.new()
+    for _s in 0..(v.shift - col % v.shift) { gap.push_str(" ") }
+    if v.mode != .Replace { v.type_at(i, gap.view_of()); return }
+    // Tab takes the place of one letter, however many spaces it turns into.
+    v.type_at(i, " ")
+    let at = v.sels[i].head
+    v.edit(at, at, gap.view_of()[1..gap.len()])
+    for _s in 1..gap.len() { v.ins.under[i].push(std.bytes.Bytes.new()) }
+    v.put_cursor(i, at + gap.len() - 1)
+}
+
+/// Enter. The new line gets the same indentation, and if the old one had nothing but ours, it goes.
+fn Vim.break_line(mut v: Vim, i: u64, fresh: bool) {
+    let r = v.buf.rope
+    let at = v.sels[i].head
+    let start = line_start(r, at)
+    let new = std.bytes.Bytes.new()
+    new.push_str("\n")
+    if v.indent { r.read(start, std.num.min(first_text(r, at), at), mut new) }
+    if v.mode == .Replace { v.type_at(i, "\n"); return }
+    let to = at
+    // The blanks that would end up in front of the new line's text make room for its indentation.
+    if v.indent { while is_blank(r.byte(to)) { to += 1 } }
+    let from = if fresh { start } else { at }
+    v.edit(from, to, new.view_of())
+    v.put_cursor(i, from + new.len())
+    v.ins.fresh_indent = new.len() > 1
+}
+
+fn Vim.rub(mut v: Vim, i: u64) {
+    let at = v.sels[i].head
+    if at == 0 { return }
+    let from = prev(v.buf.rope, at)
+    if v.mode != .Replace { v.edit(from, at, ""); v.put_cursor(i, from); return }
+    let n = v.ins.under[i].len()
+    if n == 0 {
+        // Past the point where we started, Backspace only walks.
+        v.put_cursor(i, from)
+        return
+    }
+    let old = std.mem.take(mut v.ins.under[i][n - 1])
+    v.ins.under[i].truncate(n - 1)
+    v.edit(from, at, old.view_of())
+    v.put_cursor(i, from)
+}
+
+/// Ctrl-W and Ctrl-U: back over a word, or everything typed on this line.
+fn Vim.rub_back(mut v: Vim, i: u64, word: bool) {
+    let r = v.buf.rope
+    let at = v.sels[i].head
+    if at_bol(r, at) { v.rub(i); return }
+    let from = if v.ins.starts[i] < at { std.num.max(line_start(r, at), v.ins.starts[i]) } else { line_start(r, at) }
+    let to = from
+    if word {
+        to = at
+        while to > from && is_blank(r.byte(prev(r, to))) { to = prev(r, to) }
+        if to > from { to = std.num.max(run_start(r, prev(r, to), false), from) }
+    } else if v.indent && at > first_text(r, at) && from < first_text(r, at) { to = first_text(r, at) }
+    if v.mode == .Replace { while v.sels[i].head > to { v.rub(i) }; return }
+    v.edit(to, at, "")
+    v.put_cursor(i, to)
+}
+
+/// An arrow key. What was typed before it is a finished change, so `.` and undo stop there.
+fn Vim.insert_move(mut v: Vim, k: u32) -> bool {
+    v.buf.commit(v.sels.view_of())
+    let r = v.buf.rope
+    let last = r.line_count() - 1
+    for i in 0..v.sels.len() {
+        let at = v.sels[i].head
+        let line = r.line_of(at)
+        let want = if v.sels[i].want == FROM_POS { column(r, at, v.tab) } else { v.sels[i].want }
+        let to = match k {
+            K_LEFT => if at_bol(r, at) { at } else { prev(r, at) }
+            K_RIGHT => if at_eol(r, at) { at } else { next(r, at) }
+            K_UP => at_column(r, if line > 0 { line - 1 } else { 0 }, want, true, v.tab)
+            K_DOWN => at_column(r, std.num.min(line + 1, last), want, true, v.tab)
+            K_HOME => line_start(r, at)
+            _ => line_end(r, at)
+        }
+        v.put_cursor(i, to)
+        if k == K_UP || k == K_DOWN { v.sels[i].want = want }
+    }
+    v.buf.begin(v.sels.view_of())
+    let replace = v.mode
+    v.begin_insert(1, false)
+    v.mode = replace
+    v.ins.fresh_indent = false
+    if !v.replaying { v.dot = Cmd { key: 'i' }; v.dot_extent = Extent {} }
+    true
+}
+
+fn Vim.leave_insert(mut v: Vim) {
+    v.ins.reg_next = false
+    if !v.replaying { v.dot_keys = v.ins.keys.clone() }
+    if v.ins.count > 1 {
+        v.ins.repeating = true
+        let keys = v.ins.keys.clone()
+        for _n in 1..v.ins.count {
+            if v.ins.lines { for_each_back(mut v, { mut w, i => w.open_line(i, false) }) }
+            for k in keys { let _ = v.insert_key(k) }
+        }
+        v.ins.repeating = false
+    }
+    if v.ins.fresh_indent {
+        for_each_back(mut v, { mut w, i => {
+            let at = w.sels[i].head
+            w.edit(line_start(w.buf.rope, at), at, "")
+        } })
+    }
+    v.ins.fresh_indent = false
+    v.marks[MARK_INSERT] = v.sels[0].head
+    v.mode = .Normal
+    if v.ins.block {
+        v.sels.truncate(1)
+        if v.ins.corner != NOWHERE { v.put_cursor(0, next(v.buf.rope, v.ins.corner)) }
+        v.ins.block = false
+    }
+    for i in 0..v.sels.len() {
+        let at = v.sels[i].head
+        v.put_cursor(i, if at_bol(v.buf.rope, at) { at } else { prev(v.buf.rope, at) })
+    }
+    v.buf.commit(v.sels.view_of())
+    v.tidy()
+}

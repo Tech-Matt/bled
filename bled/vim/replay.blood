@@ -1,0 +1,42 @@
+namespace bled.vim
+
+/// Plays test cases and writes down what happened, for tools/vim-check to compare with Neovim.
+///
+/// Each line of `cases` is a JSON list with a text, keys, and a style: 0 for a Neovim without a
+/// config, 1 for our own defaults. Each line of the answer is the text, the cursor's line and byte
+/// column, the mode, and the unnamed register.
+pub fn replay(cases: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for line in cases.split("\n") {
+        if line.len() == 0 { continue }
+        let doc = std.json.Doc.parse(line) catch { std.json.Bad { .. } => { out.push_str("bad case\n"); continue } }
+        let text = if doc.root().at(0) is .Some(n) { n.as_str() ?? "" } else { "" }
+        let keys = if doc.root().at(1) is .Some(n) { n.as_str() ?? "" } else { "" }
+        let ours = if doc.root().at(2) is .Some(n) { (n.as_u64() ?? 0) == 1 } else { false }
+        answer(text, keys, ours, mut out)
+        out.push_str("\n")
+    }
+    out
+}
+
+pub fn answer(text: str, keys: str, ours: bool, mut out: std.bytes.Bytes) {
+    let v = Vim.new(bled.text.Buffer.from_bytes(text))
+    if !ours { v.tab = 8; v.shift = 8; v.spaces = false; v.indent = false }
+    let first = std.bytes.Bytes.new()
+    first.push_str("reg")
+    v.save(0, [move first], .Chars, false)
+    for c in std.text.chars(keys) { let k: u32 = c; let _ = v.key(k) }
+    // Neovim gets an Escape when it runs out of keys in the middle of something.
+    if v.keys.len() > 0 || v.mode == .Insert || v.mode == .Replace { let _ = v.key(ESC) }
+    let r = v.buf.rope
+    let at = v.sels[0].head
+    let all = std.bytes.Bytes.with_capacity(r.len())
+    r.read(0, r.len(), mut all)
+    out.push_str("[")
+    std.json.push_str_bytes(mut out, all.view_of())
+    out.push_str(",${r.line_of(at)},${at - line_start(r, at)},")
+    std.json.push_str(mut out, match v.mode { .Visual => "v", .VisualLine => "V", .VisualBlock => "\u{16}", _ => "n" })
+    out.push_str(",")
+    std.json.push_str_bytes(mut out, v.unnamed().view_of())
+    out.push_str("]")
+}

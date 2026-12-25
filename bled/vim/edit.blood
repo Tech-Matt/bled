@@ -1,0 +1,637 @@
+namespace bled.vim
+
+/// What an operator works on. For whole lines, `to` is the end of the last one, before its newline.
+@derive(Copy)
+struct Range {
+    from: u64 = 0
+    to: u64 = 0
+    lines: bool = false
+    /// Where the cursor goes first, and where undo brings it back to.
+    cur: u64 = 0
+    ok: bool = false
+    /// Vim turned a motion inside lines into whole lines, and then the cursor goes to the first
+    /// letter instead of staying in its column.
+    pulled: bool = false
+    /// In a block: which row this is and which selection it belongs to.
+    row: u64 = 0
+    sel: u64 = 0
+    /// The column the motion asked for, like the 5 in `>5|`.
+    want: u64 = FROM_POS
+}
+
+/// Where a position ends up when `from..to` is replaced by `len` bytes. One exactly at an
+/// insertion moves along with the text after it, unless it's `sticky`.
+fn shifted(p: u64, from: u64, to: u64, len: u64, sticky: bool) -> u64 {
+    if p == NOWHERE || p < from || (sticky && p == from) { return p }
+    if p >= to { p - (to - from) + len } else { from }
+}
+
+/// Every change to the text goes through here, so cursors, marks and the rest move along with it.
+fn Vim.edit(mut v: Vim, from: u64, to: u64, text: [u8]) {
+    v.buf.replace(from, to, text)
+    for s in mut v.sels {
+        s.anchor = shifted(s.anchor, from, to, text.len, false)
+        s.head = shifted(s.head, from, to, text.len, false)
+    }
+    for i in 0..MARKS { v.marks[i] = shifted(v.marks[i], from, to, text.len, false) }
+    for p in mut v.ins.starts { p = shifted(p, from, to, text.len, true) }
+    for s in mut v.old_sels {
+        s.anchor = shifted(s.anchor, from, to, text.len, false)
+        s.head = shifted(s.head, from, to, text.len, false)
+    }
+}
+
+fn whole(r: bled.text.Rope, a: u64, b: u64, cur: u64) -> Range {
+    Range { from: r.line_start(a), to: r.line_end(b), lines: true, cur, ok: true }
+}
+
+/// Turns a motion into the text an operator takes, with Vim's exceptions.
+fn Vim.span(v: Vim, at: u64, m: Moved, c: Cmd) -> Range {
+    let r = v.buf.rope
+    let (a, b) = (std.num.min(at, m.to), std.num.max(at, m.to))
+    let reach = m.reach
+    if c.force == 'V' { reach = .Lines }
+    if c.force == 'v' { reach = if reach == .Before { .Through } else { .Before } }
+    if reach == .Lines { return whole(r, r.line_of(a), r.line_of(b), a) }
+    let end = if reach == .Through && !at_eol(r, b) { next(r, b) } else { b }
+    let la = r.line_of(a)
+    let pulled = false
+    // Vim calls this one `exclusive-linewise`. `d}` ends at the start of the empty line, and
+    // nobody wants the newline in front of that gone too.
+    if reach == .Before && end > a && at_bol(r, end) && r.line_of(end) != la {
+        pulled = true
+        let lb = r.line_of(end) - 1
+        if a <= first_text(r, a) {
+            let w = whole(r, la, lb, a)
+            w.pulled = true
+            return w
+        }
+        end -= 1
+    }
+    // Deleting from the first word of one line through the last of another takes the whole lines,
+    // instead of leaving an empty one.
+    if c.op == .Delete && c.force == 0 && r.line_of(end) != la && a <= first_text(r, a) {
+        let i = end
+        while is_blank(r.byte(i)) { i += 1 }
+        if at_eol(r, i) {
+            let w = whole(r, la, r.line_of(end), a)
+            w.want = column(r, a, v.tab)
+            return w
+        }
+    }
+    Range { from: a, to: end, cur: a, ok: true, pulled }
+}
+
+/// What the operator covers. `>` and `<` always work on whole lines, whatever the motion.
+fn Vim.target(v: Vim, i: u64, c: Cmd) -> Range {
+    let g = v.reach(i, c)
+    if !g.ok || g.lines || (c.op != .Right && c.op != .Left) { return g }
+    let r = v.buf.rope
+    let w = whole(r, r.line_of(g.from), r.line_of(g.to), g.cur)
+    w.pulled = g.pulled
+    w.want = g.want
+    w
+}
+
+fn Vim.reach(v: Vim, i: u64, c: Cmd) -> Range {
+    let r = v.buf.rope
+    let at = v.sels[i].head
+    let want = v.want(i)
+    if c.twice {
+        let .Some(m) = travel(r, at, want, .ThisLine, c.count, true, false, v.tab) else { return Range {} }
+        let one = r.line_of(at) == r.line_of(m.to)
+        // `guu` and `cc` step back to the first letter, but `2guu` doesn't. Vim is like that.
+        let back = one && c.op != .Yank && c.op != .Delete
+        return whole(r, r.line_of(at), r.line_of(m.to), if back { std.num.min(at, first_text(r, at)) } else { at })
+    }
+    if c.pre == 0 && (c.key == 'i' || c.key == 'a') {
+        let .Some(p) = object(r, at, c.arg, c.key == 'a', c.count, .None) else { return Range {} }
+        if p.lines { return Range { from: p.from, to: p.to, lines: true, cur: p.from, ok: true } }
+        return v.span(p.from, Moved { to: p.to }, c)
+    }
+    if c.op == .Change && c.pre == 0 && (c.key == 'w' || c.key == 'W') {
+        let on_gap = at_eol(r, at) || is_blank(r.byte(at))
+        if change_word(r, at, std.num.max(c.count, 1), c.key == 'W', on_gap) is .Some(m) { return v.span(at, m, c) }
+    }
+    let .Some(m) = v.motion(c) else { return Range {} }
+    let .Some(to) = travel(r, at, want, m, c.count, true, false, v.tab) else { return Range {} }
+    let g = v.span(at, to, c)
+    if to.want != KEEP && g.want == FROM_POS { g.want = to.want }
+    g
+}
+
+fn Vim.operate(mut v: Vim, c: Cmd) -> bool {
+    let rs: Vec<Range> = []
+    let any = false
+    for i in 0..v.sels.len() {
+        let g = v.target(i, c)
+        g.sel = i
+        if g.ok { any = true }
+        rs.push(g)
+    }
+    if v.motion(c) is .Some(m) { if m is .Find { c: _, back: _, till: _, again } { if !again { v.find = m } } }
+    if !any { return false }
+    if c.op != .Yank { v.note(c) }
+    // Vim keeps deletes over these motions in `"1`, even small ones.
+    let big = c.pre == 0 && !c.twice && (c.key == '%' || c.key == '`' || c.key == '{' || c.key == '}')
+    v.apply(c, rs.view_of(), if rs[0].lines { .Lines } else { .Chars }, big, 1)
+    true
+}
+
+/// Puts ranges in the order of the text and takes the overlap out, so nothing gets deleted twice.
+/// Two cursors in one line both want that line for `dd`, and then only the first one gets it.
+fn in_order(mut rs: Vec<Range>) {
+    for i in 1..std.num.max(rs.len(), 1) {
+        let k = i
+        while k > 0 && rs[k].from < rs[k - 1].from {
+            let g = rs[k]
+            rs[k] = rs[k - 1]
+            rs[k - 1] = g
+            k -= 1
+        }
+    }
+    let end: u64 = 0
+    let any = false
+    for i in 0..rs.len() {
+        if !rs[i].ok { continue }
+        let free = if rs[i].lines && any { end + 1 } else { end }
+        if rs[i].from < free {
+            if rs[i].to < free { rs[i].ok = false; continue }
+            rs[i].from = free
+        }
+        end = rs[i].to
+        any = true
+    }
+}
+
+/// Does the work of an operator.
+fn Vim.apply(mut v: Vim, c: Cmd, found: [Range], shape: Shape, big: bool, times: u64) {
+    let all = found.to_vec()
+    in_order(mut all)
+    let rs = all.view_of()
+    // There's nothing to delete in an empty file, and Vim doesn't touch the registers for it.
+    let nothing = v.buf.rope.len() == 0 && c.op != .Yank
+    if nothing && c.op == .Delete { return }
+    if !nothing && (c.op == .Yank || c.op == .Delete || c.op == .Change) { v.store(c, rs, shape, big) }
+    let olds: Vec<u64> = []
+    for i in 0..v.sels.len() { olds.push(v.want(i)) }
+    for g in rs { if g.ok && g.want != FROM_POS { olds[g.sel] = g.want } }
+    for g in rs { if g.ok && g.row == 0 { v.put_cursor(g.sel, g.cur) } }
+    if rs[0].ok { v.marks[MARK_FROM] = rs[0].from; v.marks[MARK_TO] = rs[rs.len - 1].to }
+    if c.op == .Yank {
+        for g in rs { if g.ok && g.row == 0 && g.lines { v.sels[g.sel].want = olds[g.sel] } }
+        return
+    }
+    v.buf.begin(v.sels.view_of())
+    // From the last one back, so the ranges we haven't done yet stay where they are.
+    let spots: Vec<u64> = Vec.filled(rs.len, 0)
+    let k = rs.len
+    while k > 0 {
+        k -= 1
+        let g = rs[k]
+        if !g.ok { continue }
+        let before = v.buf.rope.len()
+        spots[k] = v.change_range(c.op, g, times)
+        // What we just did moved everything after it. With `dd` on every line of a file there may be
+        // less left than what went, and then the cursors all end up at the start.
+        let after = v.buf.rope.len()
+        for m in (k + 1)..rs.len {
+            if rs[m].ok { spots[m] = if spots[m] + after > before { spots[m] + after - before } else { 0 } }
+        }
+    }
+    for m in 0..rs.len { if rs[m].ok && rs[m].row == 0 { v.put_cursor(rs[m].sel, std.num.min(spots[m], v.buf.rope.len())) } }
+    if c.op == .Change {
+        v.begin_insert(1, false)
+        let at = v.sels[0].head
+        v.ins.fresh_indent = rs[0].lines && at_eol(v.buf.rope, at) && !at_bol(v.buf.rope, at)
+        return
+    }
+    for i in 0..v.sels.len() {
+        let g = Range {}
+        for x in rs { if x.sel == i && x.row == 0 { g = x } }
+        let at = std.num.min(v.sels[i].head, v.buf.rope.len())
+        let r = v.buf.rope
+        if g.ok && g.lines && (c.op == .Delete || c.op == .Right || c.op == .Left) {
+            // The cursor stays in its column, which is what Neovim does.
+            let to = if g.pulled { first_text(r, at) } else { at_column(r, r.line_of(at), olds[i], false, v.tab) }
+            v.put_cursor(i, resting(r, to, false))
+            if !g.pulled && !c.twice { v.sels[i].want = olds[i] }
+        } else { v.put_cursor(i, resting(r, at, false)) }
+    }
+    v.buf.commit(v.sels.view_of())
+}
+
+/// Changes one range and says where the cursor goes.
+fn Vim.change_range(mut v: Vim, op: Op, g: Range, times: u64) -> u64 {
+    let to = g.to
+    match op {
+        .Delete => {
+            if !g.lines { v.edit(g.from, to, ""); return g.from }
+            let len = v.buf.rope.len()
+            if to < len { v.edit(g.from, to + 1, ""); return g.from }
+            // The last line has no newline after it, so the one before has to go instead.
+            if g.from == 0 { v.edit(0, to, ""); return 0 }
+            v.edit(g.from - 1, to, "")
+            line_start(v.buf.rope, g.from - 1)
+        }
+        .Change => {
+            let from = if g.lines && v.indent { std.num.min(first_text(v.buf.rope, g.from), to) } else { g.from }
+            v.edit(from, to, "")
+            from
+        }
+        .Right | .Left => {
+            let r = v.buf.rope
+            let first = r.line_of(g.from)
+            let line = r.line_of(to) + 1
+            while line > first { line -= 1; v.shift_line(line, op == .Right, times) }
+            line_start(v.buf.rope, g.from)
+        }
+        _ => {
+            let old = std.bytes.Bytes.new()
+            v.buf.rope.read(g.from, to, mut old)
+            v.edit(g.from, to, cased(old.view_of(), op).view_of())
+            g.cur
+        }
+    }
+}
+
+/// Moves a line's text `times` steps to the right or left. An empty line stays empty.
+fn Vim.shift_line(mut v: Vim, line: u64, right: bool, times: u64) {
+    let r = v.buf.rope
+    let start = r.line_start(line)
+    let text = first_text(r, start)
+    if right && at_eol(r, text) && text == start { return }
+    let had = column(r, text, v.tab)
+    let step = v.shift * times
+    let cols = if right { had + step } else if had > step { had - step } else { 0 }
+    v.edit(start, text, v.blanks(cols).view_of())
+}
+
+fn Vim.blanks(v: Vim, cols: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let left = cols
+    if !v.spaces { while left >= v.tab { out.push_str("\t"); left -= v.tab } }
+    for _i in 0..left { out.push_str(" ") }
+    out
+}
+
+fn is_letter(c: u32) -> bool { upper(c) != c || lower(c) != c }
+
+/// Upper case for the alphabets where it's a matter of adding a number: Latin with the accents of
+/// Western Europe, Greek and Cyrillic.
+fn upper(c: u32) -> u32 {
+    if c == 0xdf { return 0x1e9e }
+    if (c >= 'a' && c <= 'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7) || (c >= 0x3b1 && c <= 0x3c9 && c != 0x3c2) || (c >= 0x430 && c <= 0x44f) { return c - 32 }
+    if c >= 0x450 && c <= 0x45f { return c - 80 }
+    c
+}
+
+fn lower(c: u32) -> u32 {
+    if c == 0x1e9e { return 0xdf }
+    if (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3a9 && c != 0x3a2) || (c >= 0x410 && c <= 0x42f) { return c + 32 }
+    if c >= 0x400 && c <= 0x40f { return c + 80 }
+    c
+}
+
+fn cased(b: [u8], op: Op) -> std.bytes.Bytes {
+    let r = bled.text.Rope.from_bytes(b)
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0
+    while i < b.len {
+        let n = next(r, i)
+        let c = char(r, i)
+        let to = if op == .Upper { upper(c) } else if op == .Lower { lower(c) } else if upper(c) != c { upper(c) } else { lower(c) }
+        // Bytes that aren't valid text go through untouched.
+        if to == c { out.push_bytes(b[i..n]) } else { push_char(mut out, to) }
+        i = n
+    }
+    out
+}
+
+// Registers
+
+fn slot_of(reg: u32) -> Option<u64> {
+    if reg >= '0' && reg <= '9' { return .Some((reg - '0').to_u64()) }
+    if reg >= 'a' && reg <= 'z' { return .Some((reg - 'a').to_u64() + 10) }
+    if reg >= 'A' && reg <= 'Z' { return .Some((reg - 'A').to_u64() + 10) }
+    if reg == '-' { return .Some(SMALL) }
+    .None
+}
+
+fn is_upper(reg: u32) -> bool { reg >= 'A' && reg <= 'Z' }
+
+fn Vim.save(mut v: Vim, slot: u64, move parts: Vec<std.bytes.Bytes>, shape: Shape, add: bool) {
+    if !add || v.regs[slot].parts.len() == 0 {
+        v.regs[slot].parts = move parts
+        v.regs[slot].shape = shape
+        return
+    }
+    let was = v.regs[slot].shape
+    let old = v.text_of(slot, 0, 1)
+    if shape == .Lines && was != .Lines { old.push_str("\n") }
+    for p in parts { old.push_bytes(p.view_of()) }
+    if was == .Lines && shape != .Lines { old.push_str("\n") }
+    v.regs[slot].parts = [move old]
+    v.regs[slot].shape = if was == .Lines || shape == .Lines { .Lines } else { was }
+}
+
+/// Puts yanked or deleted text where Vim would.
+fn Vim.store(mut v: Vim, c: Cmd, rs: [Range], shape: Shape, big: bool) {
+    if c.reg == '_' { return }
+    let parts: Vec<std.bytes.Bytes> = []
+    let owners: Vec<u64> = []
+    let many = shape == .Lines
+    for g in rs {
+        if !g.ok { continue }
+        // The rows of two blocks side by side take turns, so look for the part this one belongs to.
+        let last: u64 = 0
+        while last < owners.len() && owners[last] != g.sel { last += 1 }
+        if last == owners.len() { parts.push(std.bytes.Bytes.new()); owners.push(g.sel) } else { parts[last].push_str("\n"); many = true }
+        v.buf.rope.read(g.from, g.to, mut parts[last])
+        if g.lines { parts[last].push_str("\n") }
+        if v.buf.rope.line_of(g.from) != v.buf.rope.line_of(g.to) { many = true }
+    }
+    let named = slot_of(c.reg)
+    if c.op != .Yank && !many && rs.len == 1 && rs[0].from == rs[0].to { return }
+    if named is .Some(slot) {
+        v.recent = slot
+        v.save(slot, parts.clone(), shape, is_upper(c.reg))
+    } else if c.op == .Yank {
+        v.recent = 0
+        v.save(0, move parts, shape, false)
+        return
+    }
+    if c.op == .Yank { return }
+    if many || big {
+        let i: u64 = 9
+        while i > 1 {
+            let older = std.mem.take(mut v.regs[i - 1].parts)
+            v.regs[i].parts = move older
+            v.regs[i].shape = v.regs[i - 1].shape
+            i -= 1
+        }
+        v.save(1, parts.clone(), shape, false)
+        if !is_upper(c.reg) { v.recent = 1 }
+    }
+    if named is .None && !many {
+        v.save(SMALL, move parts, shape, false)
+        v.recent = SMALL
+    }
+}
+
+/// The text in a register for cursor `i` of `n`: its own part if there's one for each of them, and
+/// otherwise everything.
+fn Vim.text_of(v: Vim, slot: u64, i: u64, n: u64) -> std.bytes.Bytes {
+    let g = v.regs[slot]
+    if g.parts.len() == n { return g.parts[i].clone() }
+    let out = std.bytes.Bytes.new()
+    for k in 0..g.parts.len() {
+        if k > 0 && g.shape != .Lines { out.push_str("\n") }
+        out.push_bytes(g.parts[k].view_of())
+    }
+    out
+}
+
+/// What the unnamed register holds, all of it.
+pub fn Vim.unnamed(v: Vim) -> std.bytes.Bytes { v.text_of(v.recent, 0, 1) }
+
+fn Vim.source(v: Vim, reg: u32) -> Option<u64> {
+    if reg == 0 || reg == '"' { return .Some(v.recent) }
+    slot_of(reg)
+}
+
+// Paste
+
+@derive(Copy, Eq)
+enum Side { Before, After }
+
+fn Vim.paste(mut v: Vim, c: Cmd) -> bool {
+    let .Some(slot) = v.source(c.reg) else { return false }
+    v.note(c)
+    if v.regs[slot].parts.len() == 0 { return false }
+    v.buf.begin(v.sels.view_of())
+    let n = v.sels.len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        let text = v.text_of(slot, i, n)
+        v.put(i, text.view_of(), v.regs[slot].shape, if c.key == 'p' { .After } else { .Before }, std.num.max(c.count, 1), c.pre == 'g')
+    }
+    v.buf.commit(v.sels.view_of())
+    true
+}
+
+/// Pastes at one cursor. With `beyond` the cursor ends up after the new text, like `gp`.
+fn Vim.put(mut v: Vim, i: u64, text: [u8], shape: Shape, side: Side, count: u64, beyond: bool) {
+    let r = v.buf.rope
+    let head = v.sels[i].head
+    if shape == .Block { v.put_block(i, text, side, count, beyond); return }
+    let body = std.bytes.Bytes.with_capacity(text.len * count + 1)
+    if shape == .Chars {
+        for _k in 0..count { body.push_bytes(text) }
+        let at = if side == .After && !at_eol(r, head) { next(r, head) } else { head }
+        v.edit(at, at, body.view_of())
+        let end = at + body.len()
+        v.marks[MARK_FROM] = at
+        v.marks[MARK_TO] = end
+        let one_line = std.bytes.count_byte(text, '\n') == 0
+        v.put_cursor(i, if beyond { end } else if one_line && end > at { prev(v.buf.rope, end) } else { at })
+        v.put_cursor(i, resting(v.buf.rope, v.sels[i].head, false))
+        return
+    }
+    let line = r.line_of(head)
+    let first = if side == .After { line + 1 } else { line }
+    let at_end = first >= r.line_count()
+    if at_end { body.push_str("\n") }
+    for _k in 0..count { body.push_bytes(text) }
+    let at = if at_end { r.len() } else { r.line_start(first) }
+    if at_end { body.truncate(body.len() - 1) }
+    let lines = std.bytes.count_byte(body.view_of(), '\n')
+    v.edit(at, at, body.view_of())
+    let r = v.buf.rope
+    v.marks[MARK_FROM] = r.line_start(first)
+    v.marks[MARK_TO] = r.line_end(first + lines - 1)
+    let on = if beyond { r.line_start(std.num.min(first + lines, r.line_count() - 1)) } else { first_text(r, r.line_start(first)) }
+    v.put_cursor(i, resting(r, on, false))
+}
+
+/// Pastes a block: each row goes into a line of its own, at the same column.
+fn Vim.put_block(mut v: Vim, i: u64, text: [u8], side: Side, count: u64, beyond: bool) {
+    let r = v.buf.rope
+    let head = v.sels[i].head
+    let line = r.line_of(head)
+    let col = column(r, head, v.tab)
+    if side == .After && !at_eol(r, head) { col += width(r, head, col, v.tab) }
+    let rows = bled.text.Rope.from_bytes(text)
+    let wide: u64 = 0
+    for k in 0..rows.line_count() { wide = std.num.max(wide, column(rows, rows.line_end(k), v.tab)) }
+    let first: u64 = 0
+    let last: u64 = 0
+    for k in 0..rows.line_count() {
+        if line + k >= v.buf.rope.line_count() { let end = v.buf.rope.len(); v.edit(end, end, "\n") }
+        let r = v.buf.rope
+        let end = r.line_end(line + k)
+        let at = at_column(r, line + k, col, true, v.tab)
+        let new = std.bytes.Bytes.new()
+        let have = column(r, at, v.tab)
+        if have < col { for _s in have..col { new.push_str(" ") } }
+        let pad = new.len()
+        let used = column(rows, rows.line_end(k), v.tab)
+        for n in 0..count {
+            rows.read(rows.line_start(k), rows.line_end(k), mut new)
+            // No spaces at the end of a line, where they'd only be in the way.
+            if at < end || n + 1 < count { for _s in used..wide { new.push_str(" ") } }
+        }
+        v.edit(at, at, new.view_of())
+        if k == 0 { first = at + pad }
+        last = at + new.len()
+    }
+    v.marks[MARK_FROM] = first
+    v.marks[MARK_TO] = last
+    v.put_cursor(i, resting(v.buf.rope, if beyond { last } else { first }, false))
+}
+
+// Small changes
+
+fn Vim.join(mut v: Vim, c: Cmd) -> bool {
+    let n = std.num.max(c.count, 2)
+    let any = false
+    let r = v.buf.rope
+    for s in v.sels { if r.line_of(s.head) + 1 < r.line_count() { any = true } }
+    let last = v.sels.len() - 1
+    if c.count > 2 { v.note(c) }
+    if !any || (v.sels.len() == 1 && c.count <= 2 && r.line_of(v.sels[last].head) + 1 >= r.line_count()) { return false }
+    v.note(c)
+    v.buf.begin(v.sels.view_of())
+    let i = v.sels.len()
+    while i > 0 {
+        i -= 1
+        let line = v.buf.rope.line_of(v.sels[i].head)
+        v.join_lines(i, line, n, c.pre == 0)
+    }
+    v.buf.commit(v.sels.view_of())
+    true
+}
+
+/// Joins `n` lines into the first. With `spaced`, the indentation of each goes, and one space comes
+/// in its place.
+fn Vim.join_lines(mut v: Vim, i: u64, line: u64, n: u64, spaced: bool) {
+    let at = v.sels[i].head
+    for _k in 1..n {
+        let r = v.buf.rope
+        if line + 1 >= r.line_count() { break }
+        let start = r.line_start(line)
+        let end = r.line_end(line)
+        let to = end + 1
+        let gap = false
+        if spaced {
+            while is_blank(r.byte(to)) { to += 1 }
+            let c = r.byte(to)
+            let before = if end > start { r.byte(end - 1) } else { ' ' }
+            gap = !at_eol(r, to) && c != ')' && !is_blank(before)
+        }
+        v.edit(end, to, if gap { " " } else { "" })
+        at = end
+    }
+    v.put_cursor(i, resting(v.buf.rope, at, false))
+}
+
+fn Vim.replace_chars(mut v: Vim, c: Cmd) -> bool {
+    let n = std.num.max(c.count, 1)
+    let any = false
+    v.buf.begin(v.sels.view_of())
+    let i = v.sels.len()
+    while i > 0 {
+        i -= 1
+        let r = v.buf.rope
+        let at = v.sels[i].head
+        let to = at
+        let had: u64 = 0
+        while had < n && !at_eol(r, to) { to = next(r, to); had += 1 }
+        // `5rx` with only three letters left does nothing at all, instead of three.
+        if had < n { continue }
+        any = true
+        if c.arg == ENTER || c.arg == ctrl('j') {
+            let new = std.bytes.Bytes.new()
+            new.push_str("\n")
+            if v.indent {
+                while is_blank(r.byte(to)) { to += 1 }
+                if !at_eol(r, to) { r.read(line_start(r, at), std.num.min(first_text(r, at), at), mut new) }
+            }
+            v.edit(at, to, new.view_of())
+            v.put_cursor(i, resting(v.buf.rope, at + new.len(), false))
+            continue
+        }
+        let new = std.bytes.Bytes.new()
+        for _k in 0..n { push_char(mut new, c.arg) }
+        v.edit(at, to, new.view_of())
+        v.put_cursor(i, prev(v.buf.rope, at + new.len()))
+    }
+    if any { v.note(c) }
+    v.buf.commit(v.sels.view_of())
+    any
+}
+
+fn Vim.swap_case(mut v: Vim, c: Cmd) -> bool {
+    let any = false
+    v.buf.begin(v.sels.view_of())
+    let i = v.sels.len()
+    while i > 0 {
+        i -= 1
+        let r = v.buf.rope
+        let at = v.sels[i].head
+        let to = at
+        for _k in 0..std.num.max(c.count, 1) { if !at_eol(r, to) { to = next(r, to) } }
+        if to == at { continue }
+        any = true
+        let old = std.bytes.Bytes.new()
+        r.read(at, to, mut old)
+        let new = cased(old.view_of(), .Swap)
+        v.edit(at, to, new.view_of())
+        v.put_cursor(i, resting(v.buf.rope, at + new.len(), false))
+    }
+    if any { v.note(c) }
+    v.buf.commit(v.sels.view_of())
+    any
+}
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Ctrl-A and Ctrl-X: adds to the number under the cursor, or the next one on the line.
+fn Vim.add(mut v: Vim, c: Cmd, minus: bool) -> bool {
+    v.note(c)
+    let missed: u64 = 0
+    v.buf.begin(v.sels.view_of())
+    let i = v.sels.len()
+    while i > 0 {
+        i -= 1
+        let r = v.buf.rope
+        let at = v.sels[i].head
+        let start = line_start(r, at)
+        while !at_eol(r, at) && !is_digit(r.byte(at)) { at += 1 }
+        if at_eol(r, at) { if at > start { missed += 1 }; continue }
+        while at > start && is_digit(r.byte(at - 1)) { at -= 1 }
+        let to = at
+        while is_digit(r.byte(to)) { to += 1 }
+        // Longer than this doesn't fit in the number we'd add to.
+        if to - at > 18 { continue }
+        let n: i64 = 0
+        for k in at..to { n = n * 10 + (r.byte(k) - '0').to_i64() }
+        let below = at > start && r.byte(at - 1) == '-'
+        if below { n = 0 - n }
+        let by = std.num.max(c.count, 1).to_i64()
+        let sum = if minus { n - by } else { n + by }
+        let digits = "${(if sum < 0 { 0 - sum } else { sum })}"
+        let new = std.bytes.Bytes.new()
+        if sum < 0 { new.push_str("-") }
+        // 007 becomes 008, not 8.
+        if r.byte(at) == '0' && digits.len() < to - at { for _k in digits.len()..(to - at) { new.push_str("0") } }
+        new.push_str(digits)
+        let from = if below { at - 1 } else { at }
+        v.edit(from, to, new.view_of())
+        v.put_cursor(i, from + new.len() - 1)
+    }
+    v.buf.commit(v.sels.view_of())
+    // An empty line is fine, but text without a number ends a macro.
+    missed < v.sels.len()
+}
