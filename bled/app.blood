@@ -1,0 +1,50 @@
+namespace bled.app
+
+/// The editor's whole state. M0 only: the text is a list of lines until the rope arrives in M1.
+pub struct App {
+    file: str
+    lines: Vec<str>
+    syn: bled.syn.Highlighter
+    theme: bled.theme.Theme
+    cell_w: f32 = 8.0
+    line_h: f32 = 20.0
+    size_pt: f32 = 13.0
+    face: u8 = ui.FACE_MONO
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// How far the top of the window is from the top of the file, in points.
+    top: f32 = 0.0
+    caret: u64 = 0
+    first: u64 = 0
+    last: u64 = 0
+    pulse_us: u64 = 0
+    pulse: str = ""
+}
+
+pub const BAR_H: f32 = 26.0
+
+pub fn App.new(file: str, text: str) -> App {
+    let lines = text.split("\n")
+    if lines.len() > 1 && lines[lines.len() - 1].is_empty() { let _ = lines.pop() catch { _ => "" } }
+    App { file: file.clone(), lines: move lines, syn: bled.syn.Highlighter.new(file), theme: bled.theme.Theme {} }
+}
+
+pub fn App.text_h(a: App) -> f32 { std.num.max(a.h - BAR_H, 0.0) }
+
+/// Scrolls by `dy` points and stops at both ends of the file.
+pub fn App.scroll(mut a: App, dy: f32) {
+    let end = std.num.max(a.lines.len().to_f32() * a.line_h - a.text_h() + a.line_h * 3.0, 0.0)
+    a.top = std.num.clamp(a.top + dy, 0.0, end)
+}
+
+/// Works out which lines are on screen and colours them. `draw` can only read the state, so
+/// everything that needs computing has to happen here first.
+pub fn App.prepare(mut a: App) {
+    let n = a.lines.len()
+    a.first = std.num.min((a.top / a.line_h).to_u64(), n)
+    a.last = std.num.min(a.first + (a.text_h() / a.line_h).to_u64() + 2, n)
+    a.syn.prepare(a.lines.view_of(), a.first, a.last)
+    a.pulse.clear()
+    std.text.push_u64(mut a.pulse, a.pulse_us)
+    a.pulse.push(" us")
+}

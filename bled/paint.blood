@@ -1,0 +1,109 @@
+namespace bled.paint
+
+priv const PAD: f32 = 10.0
+
+priv fn rect(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hex: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: bled.theme.ink(hex) })
+}
+
+priv fn put(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, hex: u32) {
+    // Twice the room it needs: ui shortens text that doesn't fit, and a fallback glyph can be wide.
+    let w = (s.len().to_f32() + 1.0) * a.cell_w * 2.0
+    let font = ui.Font { face: a.face, size_pt: a.size_pt, explicit_face: true }
+    let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(x, y, w, a.line_h), color: bled.theme.ink(hex), font })
+}
+
+priv fn digits(n: u64) -> u64 {
+    let d: u64 = 1
+    let rest = n / 10
+    while rest > 0 { d += 1; rest /= 10 }
+    d
+}
+
+pub fn gutter_w(a: bled.app.App) -> f32 {
+    (std.num.max(digits(a.lines.len()), 3) + 2).to_f32() * a.cell_w
+}
+
+/// Draws the whole window as flat rectangles and text runs on one node.
+///
+/// Every row could be a widget, but then the layout engine would visit a few hundred of them per
+/// frame to find out what we already know: every row has the same height.
+pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
+    let t = a.theme
+    let ground = v.style(ui.Style { bg: .Some(bled.theme.ink(t.bg)), clip_children: true })
+    let red = v.style(ui.Style { bg: .Some(bled.theme.ink(t.bar)), clip_children: true })
+    // Within one node ui puts all text above all rectangles, so the bar can't cover a half-visible
+    // last row. It needs a node of its own, and the code has to be clipped where the bar begins.
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("code", ui.Box { h: .Fixed { pt: a.text_h() }, style: ground }) { mut v =>
+            let gutter = gutter_w(a)
+            let left = gutter + PAD
+            let cols = (std.num.max(a.w - left, 0.0) / a.cell_w).to_u64() + 1
+            let number: str = ""
+            for i in a.first..a.last {
+                let y = i.to_f32() * a.line_h - a.top
+                let now = i == a.caret
+                if now { rect(mut v, 0.0, y, a.w, a.line_h, t.line) }
+                number.clear()
+                std.text.push_u64(mut number, i + 1)
+                let nx = gutter - (number.len() + 1).to_f32() * a.cell_w
+                put(mut v, a, nx, y, number, if now { t.gutter_now } else { t.gutter })
+                row(mut v, a, a.lines[i], a.syn.row(i - a.first), left, y, cols)
+                if now {
+                    rect(mut v, left + columns(a.lines[i], a.lines[i].len()).to_f32() * a.cell_w, y + 1.0, 2.0, a.line_h - 2.0, t.cursor)
+                }
+            }
+        }
+        v.col("bar", ui.Box { h: .Fixed { pt: bled.app.BAR_H }, style: red }) { mut v => bar(mut v, a) }
+    }
+}
+
+pub const TAB: u64 = 4
+
+/// How many cells the first `end` bytes of `s` take up. Tabs jump to the next tab stop.
+pub fn columns(s: str, end: u64) -> u64 {
+    let b: [u8] = s
+    let col: u64 = 0
+    for i in 0..end {
+        let c = b[i]
+        if c == '\t' { col += TAB - col % TAB } else if (c & 0xc0) != 0x80 { col += 1 }
+    }
+    col
+}
+
+/// One line of code. Neighbours with the same colour share a run, and anything past the right
+/// edge is skipped, so a minified file with one enormous line costs the same as any other.
+priv fn row(mut v: ui.View<u8>, a: bled.app.App, s: str, spans: [syntax.Span], left: f32, y: f32, cols: u64) {
+    let b: [u8] = s
+    let col: u64 = 0
+    let k: u64 = 0
+    while k < spans.len && col < cols {
+        let hex = a.theme.tone(spans[k].tone)
+        let from = spans[k].start
+        let to = spans[k].end
+        k += 1
+        while k < spans.len && a.theme.tone(spans[k].tone) == hex { to = spans[k].end; k += 1 }
+        // Tabs and runs of spaces are gaps, not glyphs.
+        let i = from
+        while i < to && col < cols {
+            if b[i] == '\t' { col += TAB - col % TAB; i += 1; continue }
+            if b[i] == ' ' { col += 1; i += 1; continue }
+            let start = i
+            let at = col
+            while i < to && col < cols && b[i] != '\t' && !(b[i] == ' ' && i + 1 < to && b[i + 1] == ' ') {
+                i += 1
+                while i < to && (b[i] & 0xc0) == 0x80 { i += 1 }
+                col += 1
+            }
+            put(mut v, a, left + at.to_f32() * a.cell_w, y, s[start..i], hex)
+        }
+    }
+}
+
+priv fn bar(mut v: ui.View<u8>, a: bled.app.App) {
+    let ty = (bled.app.BAR_H - a.line_h) / 2.0
+    put(mut v, a, PAD, ty, bled.brand.NAME, a.theme.wordmark)
+    put(mut v, a, PAD + 6.0 * a.cell_w, ty, a.file, a.theme.bar_text)
+    let pulse_x = a.w - PAD - a.pulse.len().to_f32() * a.cell_w
+    put(mut v, a, pulse_x, ty, a.pulse, a.theme.bar_text)
+}

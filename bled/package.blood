@@ -1,7 +1,9 @@
+/// Bled: a GPU-drawn, Vim-based, very red code editor.
 Package {
     name: "bled"
     entry: "bled.main"
     deps: [
+        Dep { name: "syntax", source: .Blood }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.tokens" }
     ]

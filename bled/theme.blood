@@ -1,0 +1,56 @@
+namespace bled.theme
+
+/// "Arterial". Colours are plain 0xRRGGBB numbers, so the contrast test can read them too.
+@derive(Copy)
+pub struct Theme {
+    bg: u32 = 0x140306
+    line: u32 = 0x26070c
+    select: u32 = 0x5a0d17
+    bar: u32 = 0x6e0a16
+    bar_text: u32 = 0xffe9e4
+    gutter: u32 = 0x8f4d53
+    gutter_now: u32 = 0xffa28a
+    text: u32 = 0xf4ddd6
+    keyword: u32 = 0xff4d4d
+    string: u32 = 0xffa28a
+    function: u32 = 0xffc9b8
+    kind: u32 = 0xff8095
+    number: u32 = 0xffb454
+    comment: u32 = 0xb56f74
+    punct: u32 = 0xc98a88
+    cursor: u32 = 0xff1f2d
+    added: u32 = 0x7fd6c2
+    removed: u32 = 0xff6b6b
+    wordmark: u32 = 0xffffff
+}
+
+pub fn ink(hex: u32) -> ui.Color {
+    ui.Color.srgb((hex >> 16).to_u8(), ((hex >> 8) & 0xff).to_u8(), (hex & 0xff).to_u8(), 1.0)
+}
+
+pub fn Theme.tone(t: Theme, tone: syntax.Tone) -> u32 {
+    match tone {
+        .Keyword => t.keyword
+        .StringLit => t.string
+        .Comment => t.comment
+        .Number | .Constant => t.number
+        .Type => t.kind
+        .Function => t.function
+        .Operator | .Punctuation => t.punct
+        .Addition => t.added
+        .Deletion => t.removed
+        _ => t.text
+    }
+}
+
+priv fn channel(c: u32) -> f64 {
+    let v = (c & 0xff).to_f64() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+/// WCAG contrast between two colours, from 1 (the same) to 21 (black on white).
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let la = 0.2126 * channel(a >> 16) + 0.7152 * channel(a >> 8) + 0.0722 * channel(a) + 0.05
+    let lb = 0.2126 * channel(b >> 16) + 0.7152 * channel(b >> 8) + 0.0722 * channel(b) + 0.05
+    if la > lb { la / lb } else { lb / la }
+}

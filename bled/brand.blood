@@ -1,0 +1,13 @@
+namespace bled.brand
+
+/// The only place that knows what the editor is called. If the name ever has to change, change it
+/// here, plus the package name.
+pub const NAME: str = "Bled"
+pub const VERSION: str = "0.0.1"
+
+/// `main.rs - Bled`, with a dot in front while there are unsaved changes.
+pub fn title(file: str, dirty: bool) -> str {
+    if file.is_empty() { return NAME }
+    let mark = if dirty { "● " } else { "" }
+    "$mark$file - $NAME"
+}

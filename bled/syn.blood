@@ -1,0 +1,53 @@
+namespace bled.syn
+
+/// Colours for the rows on screen, and nothing else.
+///
+/// What a line looks like depends on everything above it: one `/*` a thousand lines up turns it
+/// into a comment. Lexing from the top for every frame is out of the question, so we keep the
+/// lexer's state every STRIDE lines and start from the nearest one.
+pub struct Highlighter {
+    first: syntax.Lexer
+    /// `marks[k]` is the lexer just before line `k * STRIDE`.
+    marks: Vec<syntax.Lexer>
+    spans: Vec<syntax.Span>
+    /// Where each prepared row starts in `spans`, plus one final end.
+    rows: Vec<u64>
+    line: Vec<syntax.Span>
+}
+
+pub const STRIDE: u64 = 64
+
+pub fn Highlighter.new(path: str) -> Highlighter {
+    let name = path
+    let dot = path.len()
+    while dot > 0 && path.byte(dot - 1) != '.' && path.byte(dot - 1) != '/' { dot -= 1 }
+    let ext = if dot > 0 && path.byte(dot - 1) == '.' { name[dot..name.len()].clone() } else { "" }
+    let first = syntax.start(ext)
+    Highlighter { first, marks: [first], spans: [], rows: [], line: [] }
+}
+
+/// Forgets every state that line `at` could have changed.
+pub fn Highlighter.edited(mut h: Highlighter, at: u64) {
+    h.marks.truncate(at / STRIDE + 1)
+}
+
+/// Lexes lines `from..to`. Once warm this allocates nothing.
+pub fn Highlighter.prepare(mut h: Highlighter, lines: [str], from: u64, to: u64) {
+    h.spans.clear()
+    h.rows.clear()
+    let mark = std.num.min(from / STRIDE, h.marks.len() - 1)
+    let lexer = h.marks[mark]
+    for i in (mark * STRIDE)..to {
+        if i % STRIDE == 0 && i / STRIDE == h.marks.len() { h.marks.push(lexer) }
+        syntax.lex_line(mut lexer, lines[i], mut h.line)
+        if i >= from {
+            h.rows.push(h.spans.len())
+            for s in h.line { h.spans.push(s) }
+        }
+    }
+    h.rows.push(h.spans.len())
+}
+
+pub fn Highlighter.row(h: Highlighter, i: u64) -> [syntax.Span] {
+    h.spans.view_of()[h.rows[i]..h.rows[i + 1]]
+}

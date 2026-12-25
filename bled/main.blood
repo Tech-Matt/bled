@@ -1,14 +1,117 @@
 namespace bled
 
-@derive(Copy, Eq) pub enum Msg { Noop }
-@derive(Copy) pub struct State { n: u64 = 0 }
+/// Nothing sends messages yet: Bled reads window events itself, because Vim keys have to reach
+/// the editor before any widget sees them.
+fn on(mut _a: bled.app.App, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { move cmds }
 
-fn draw(_s: State, mut v: ui.View<Msg>) {
-    v.label("Bled")
+pub struct Win {
+    sh: ui.Window
+    scene: ui.Scene<u8>
 }
 
-fn on(mut _s: State, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { move cmds }
+priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode) -> Win needs { ui.WindowHost } {
+    a.w = 1100.0
+    a.h = 720.0
+    // ui turns the title a window opens with into its Wayland app id, so it has to open as plain
+    // "Bled". Otherwise every file gets its own id, and window rules can't match any of them.
+    let sh = ui.Window.open(a.w, a.h, bled.brand.NAME, .Dark, mode)
+    let _ = sh.set_title(bled.brand.title(a.file, false))
+    // The cell has to come from the font we draw with. Guess even 2% too small, and by column 90 the
+    // caret sits two letters off and ui cuts the line short with an ellipsis.
+    let family = "monospace"
+    for name in ["FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono"] {
+        if sh.font(ui.FACE_USER, name, 0u8) { a.face = ui.FACE_USER; family = name; break }
+    }
+    // Measuring a long run averages out the rounding a single glyph would have.
+    let hundred: Vec<u8> = Vec.with_capacity(100)
+    for _i in 0..100u64 { hundred.push('0') }
+    let wide = sh.measure_bytes(hundred.view_of(), a.size_pt, 0u8, std.bytes.of_str(family))
+    if wide > 0.0 { a.cell_w = wide / 100.0 }
+    Win { sh: move sh, scene: ui.Scene.new<u8>(a.w, a.h) }
+}
+
+/// Draws and submits one frame. False means nobody saw it: when the window is hidden or the screen
+/// is locked, ui waits 100 ms for the display and then drops the frame.
+///
+/// ui also clears its "still pending" flag when that happens, so the time `present` returns is the
+/// only honest answer. There's no need to retry: ui sends a resize once the window is back.
+pub fn frame(mut win: Win, mut a: bled.app.App, active: bool) -> bool needs { ui.WindowHost } {
+    a.prepare()
+    win.scene.invalidate()
+    let kind = win.scene.step_host_with(a, mut win.sh, bled.paint.draw)
+    win.sh.present(mut win.scene, kind, active) > 0
+}
+
+/// Applies one event and says whether the window has to be drawn again.
+pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent, mut quit: bool) -> bool {
+    match ev.kind {
+        2 => {
+            a.w = ev.a.to_f32() / 16.0
+            a.h = ev.b.to_f32() / 16.0
+            win.scene.input_with(mut a, ui.Input.Resize { width: a.w, height: a.h }, bled.paint.draw, on)
+            true
+        }
+        6 => { a.scroll(0.0 - ev.b.to_f32() / 16.0); true }
+        7 => key(mut a, ev.a)
+        8 => key(mut a, ev.b)
+        10 => { quit = true; false }
+        _ => false
+    }
+}
+
+priv fn key(mut a: bled.app.App, k: i32) -> bool {
+    let n = a.lines.len()
+    if k == ui.engine.HOST_KEY_DOWN || k == 'j' { a.caret = std.num.min(a.caret + 1, n - 1) }
+    else if k == ui.engine.HOST_KEY_UP || k == 'k' { a.caret = if a.caret > 0 { a.caret - 1 } else { 0 } }
+    else { return false }
+    let y = a.caret.to_f32() * a.line_h
+    if y < a.top { a.scroll(y - a.top) }
+    if y + a.line_h > a.top + a.text_h() { a.scroll(y + a.line_h - a.top - a.text_h()) }
+    true
+}
+
+priv fn run(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost, std.sys.Clock } {
+    let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let evs: [ui.engine.HostEvent; 64] = [none; 64]
+    let dirty = true
+    let quit = false
+    while !quit && win.sh.is_open() {
+        let n = win.sh.poll(if dirty { 0 } else { 1000 }, mut evs)
+        for i in 0..n { if handle(mut win, mut a, evs[i], mut quit) { dirty = true } }
+        if dirty {
+            let t0 = std.sys.Clock.now()
+            let shown = frame(mut win, mut a, false)
+            if shown { a.pulse_us = (std.sys.Clock.now() - t0) / 1000 }
+            dirty = false
+        }
+    }
+}
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.run("Bled", 900.0, 600.0, State {}, draw, on) }
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let offscreen = args.len() > 0 && args[0] == "--bench-offscreen"
+        let bench = offscreen || (args.len() > 0 && args[0] == "--bench")
+        let shot = args.len() > 1 && args[0] == "--shot"
+        let at: u64 = if bench { 1 } else if shot { 2 } else { 0 }
+        if args.len() <= at {
+            std.sys.Stdio.eprintln("usage: bled [--bench | --bench-offscreen | --shot OUT.png] FILE")
+            return 2
+        }
+        let text = std.sys.Fs.read_text(args[at]) catch { _ => {
+            std.sys.Stdio.eprintln("bled: can't read ${args[at]}")
+            return 1
+        } }
+        let a = bled.app.App.new(args[at], text)
+        let win = open_window(mut a, if offscreen || shot { .Headless {} } else { .Standard {} })
+        if !win.sh.is_open() {
+            std.sys.Stdio.eprintln("bled: couldn't open a window")
+            return 1
+        }
+        if bench { bled.bench.run(mut win, mut a, !offscreen) }
+        else if shot { bled.bench.shot(mut win, mut a, args[1]) }
+        else { run(mut win, mut a) }
+        win.sh.close()
+        0
+    }
 }
