@@ -199,7 +199,6 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
 pub fn App.point_at(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
     let was = a.hover
     let woke = a.wake()
-    if a.is_empty() { a.drip.x = x; a.drip.y = y; a.drip.stirred = a.drip.time }
     a.hover = a.spot(x, y)
     if a.menu is .Some(g) {
         // With one menu open, going along the others opens them.

@@ -20,7 +20,7 @@ the right are the tree, text search, split, commands, the blood, the agent ([AGE
 language and the position can be clicked. The options change `config.toml` for you and leave the rest of that
 file alone, comments included.
 
-The start screen moves at a third of a 165 Hz screen's rate. It rests half a minute after the last key or
+The start screen draws a new picture 28 times a second. It rests half a minute after the last key or
 mouse move and while another window has the keyboard, and then it draws nothing at all. `animation = false`
 keeps it still.
 

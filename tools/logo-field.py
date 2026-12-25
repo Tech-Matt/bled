@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Bakes a word into the shape the start screen is made of.
 
-usage: tools/logo-field.py FONT.ttf WORD HEIGHT > bled/logo.blood
+usage: tools/logo-field.py FONT.ttf WORD HEIGHT [THIN] > bled/logo.blood
 
 Bled can't carry a font file around, so the word gets turned into numbers here, once. Inside the letters
 each number says how high the surface of a drop with that outline would stand there, squared, and outside
-it's the distance to the nearest edge as a negative number. Needs numpy, scipy and Pillow.
+it's the distance to the nearest edge as a negative number. THIN
+takes that much off the letters on every side, in points of the picture. Needs numpy, scipy and Pillow.
 """
 import sys
 import numpy as np
@@ -14,6 +15,7 @@ from scipy.ndimage import distance_transform_edt as edt, zoom
 
 W, H, FINE = 330, 150, 2
 path, word, tall = sys.argv[1], sys.argv[2], float(sys.argv[3])
+thin = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
 font = ImageFont.truetype(path, 400)
 box = font.getbbox(word)
 im = Image.new("L", (box[2] - box[0], box[3] - box[1]))
@@ -24,6 +26,8 @@ page = np.zeros((H * FINE, W * FINE))
 y, x = (page.shape[0] - im.height) // 2, (page.shape[1] - im.width) // 2
 page[y:y + im.height, x:x + im.width] = np.array(im) / 255
 inside = page > 0.5
+if thin:
+    inside = edt(inside) / FINE > thin
 far = edt(inside) / FINE - edt(~inside) / FINE
 # Blows a bubble into the outline: Poisson's equation, solved the slow and simple way.
 up = np.maximum(far, 0)

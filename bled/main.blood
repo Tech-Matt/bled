@@ -55,8 +55,7 @@ priv fn Win.draw_logo(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
     let b = a.logo_area()
     let (w, h) = ((b.w / grain).to_u64(), (b.h / grain).to_u64())
     if w < 40 || h < 20 { return }
-    let mouse = if a.conf.moves() { a.drip.time - a.drip.stirred } else { 100.0 }
-    if !win.liquid.paint(w, h, if a.conf.moves() { a.drip.time.to_f32() } else { 60.0 }, (a.drip.x - b.x) / b.w, (a.drip.y - b.y) / b.h, mouse.to_f32()) { return }
+    if !win.liquid.paint(w, h, if a.conf.moves() { a.drip.time.to_f32() } else { 60.0 }) { return }
     a.drip.picture = win.sh.replace_image(a.drip.picture, win.liquid.pixels.view_of(), w, h)
 }
 
