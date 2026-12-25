@@ -1,0 +1,8 @@
+#!/bin/sh
+# Clang, plus the wgpu-native that tools/setup.sh put in ~/.local.
+#
+# Blood clears CPATH before it compiles C, so this wrapper is the only way to point it at a
+# wgpu-native outside /usr/local. UI_LINUX_HAS_WGPU=1 turns a missing header into a build
+# error. Without it you get a program that builds fine and then can't open a window.
+prefix="${WGPU_NATIVE:-$HOME/.local/wgpu-native}"
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
