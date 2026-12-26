@@ -145,4 +145,8 @@ More in [MODES.md](docs/MODES.md) (what's new compared to Vim), [VIM.md](docs/VI
 
 ## Licence
 
-Not decided yet. The parts that come from Blood are in `vendor`, with [their licence](vendor/LICENSE).
+Copyright © 2026 Tech-Matt. Bled is free software under the [GNU General Public License, version 3](LICENSE). You can use,
+change and share it, and whoever passes on a version of Bled has to share its source under the same licence.
+
+The parts in `vendor` come from Blood and stay under [their own licence](vendor/LICENSE). Every download comes with the
+licences of everything that's in it.
