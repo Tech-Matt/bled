@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version: { description: "Like 0.1.0", required: true }
+      mac: { description: "Build for the Mac too, which costs the most", type: boolean, default: true }
       draft: { description: "Make a draft release at the end", type: boolean, default: false }
 permissions:
   contents: read
@@ -44,6 +45,7 @@ jobs:
         with: { name: linux-windows, path: dist, retention-days: 5 }
 
   mac:
+    if: inputs.mac
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -94,6 +96,7 @@ jobs:
           $p = Start-Process $exe -ArgumentList '--shot', "$pwd\windows.png", 'bled\tree.blood' -Wait -PassThru
           Write-Output "drawing ended with $($p.ExitCode)"
           .\install.ps1 -Remove
+          if ($p.ExitCode -ne 0 -or -not (Test-Path windows.png)) { throw 'it did not draw' }
           if (Test-Path $exe) { throw 'it is still there' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
