@@ -7,7 +7,7 @@
 **A stupidly fast text editor built in [Blood](https://github.com/anomalyco/blood).**<br>
 Native, drawn on the GPU, with Vim keys if you want them.
 
-[What's new](#what-vim-doesnt-have) · [Aim](#aim) · [Hunt](#hunt) · [Vein](#vein) · [Fresh blood](#fresh-blood) · [Install](#install) · [How fast?](#how-fast) · [Roadmap](ROADMAP.md) · [Web page](https://tech-matt.github.io/bled/)
+[What's different](#whats-different-from-vim) · [Aim](#aim) · [Hunt](#hunt) · [Vein](#vein) · [Fresh blood](#fresh-blood) · [Install](#install) · [How fast?](#how-fast) · [Roadmap](ROADMAP.md) · [Web page](https://tech-matt.github.io/bled/)
 
 </div>
 
@@ -15,19 +15,19 @@ Native, drawn on the GPU, with Vim keys if you want them.
 > Bled is new, and so is Blood, the language it's written in. Expect bugs. Unsaved changes to a file survive a crash,
 > but keep your work in git anyway.
 
-## What Vim doesn't have
+## What's different from Vim
 
-`ciw`, `.`, macros, registers and counts work the way you're used to. Bled adds these, with no plugins to install:
+`ciw`, `.`, macros, registers and counts work the way you're used to. Bled adds a few things that can help you:
 
-| | Bled | Plain Vim |
+| | What it does | What it's good for |
 |---|---|---|
-| **[Aim](#aim)** | Pause after `d` to see where every motion would land | Count the words, or guess and press `u` |
-| **[Hunt](#hunt)** | `Space h`, pick the matches you want, edit them all at once | `*`, `cgn`, then `n` or `.` for each match |
-| **[Vein](#vein)** | `Space v`, then `h j k l` to select blocks of code | `vi{`, if the block has brackets |
-| **[Fresh blood](#fresh-blood)** | Recent changes are red. `]w` jumps between them, and `d]w` works | `g;` jumps between changes, but doesn't show them |
-| **Git marks** | See what changed since the last commit, restore it with `Space u` | Needs a plugin |
-| **Multiple cursors** | Up to 2,000, all with the full set of Vim commands | Block mode with Ctrl-V |
-| **Pulse** | The status bar shows how long your last key took | |
+| **[Aim](#aim)** | Pause after `d` to see where every motion would land | You don't have to count words |
+| **[Hunt](#hunt)** | `Space h`, pick the matches you want, edit them all at once | Renaming something in a few places, but not in all of them |
+| **[Vein](#vein)** | `Space v`, then `h j k l` to select blocks of code | Moving, copying or deleting a whole loop or function |
+| **[Fresh blood](#fresh-blood)** | Recent changes are red. `]w` jumps between them, and `d]w` works | Finding your way back to what you just changed |
+| **Git marks** | Mark the lines that changed since the last commit | Looking at the old version, and restoring it with `Space u` |
+| **Multiple cursors** | Up to 2,000, all with the full set of Vim commands | Making the same edit in many places |
+| **Pulse** | The status bar shows how long your last key took | Seeing if something makes Bled slow |
 
 They combine with normal Vim commands. After a Hunt, `ciw` or `A;` runs on every match, `.` repeats it, and a single `u`
 undoes it.
@@ -69,7 +69,7 @@ margin stays until you commit. `Space g` shows the old version of a change and `
   [language servers](docs/CODE.md) you have installed.
 - **Agents.** A side panel for Claude, Codex, Gemini and [others](docs/AGENTS.md). It uses your existing account and
   your MCP servers.
-- **Menus and mouse support**, so you can find the exit without knowing Vim.
+- **Menus and mouse support.** The menus show the shortcut for every command.
 - **Vim keys are optional.** Switch them off in the options, and you get the [usual shortcuts](docs/PROJECT.md#without-vims-keys).
 - **An off switch.** Click the drop in the toolbar to turn off all the blood effects.
 
