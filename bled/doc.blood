@@ -55,6 +55,8 @@ pub struct Doc {
 
 pub fn Doc.new(id: u64, state: Option<str>, pid: u32) -> Doc {
     let buf = bled.text.Buffer.from_bytes("")
+    // A text without a name has to be drawn again after a change as well, so it needs the log from the start.
+    buf.log.on = true
     Doc { id, vim: bled.vim.Vim.new(move buf), state: state.clone(), pid, jobs: [], unsent: std.bytes.Bytes.with_capacity(4096), spare: [], news: bled.text.Log { on: false, edits: Vec.with_capacity(64), text: std.bytes.Bytes.with_capacity(1024) }, issues: [], scars: [] }
 }
 
