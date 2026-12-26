@@ -92,21 +92,21 @@ Bled also scrolls at 165 Hz, loads a 100 MB file in 0.2 seconds, and draws no fr
 
 ## Install
 
-There's no release yet, so for now you have to [build it yourself](#build-it-yourself). Once there is one, this will
-install it on **Linux** and **macOS**:
+On **Linux** and **macOS**:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Tech-Matt/bled/main/install.sh | sh
 ```
 
-And on **Windows**, in PowerShell:
+On **Windows**, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/Tech-Matt/bled/main/install.ps1 | iex
 ```
 
-It installs into your home folder and doesn't need admin rights. Bled checks for updates once a day, and `:update`
-installs them. Set `updates` to `"auto"` to skip that step, or to `"off"` to never check.
+Then run `bled .` in a project. It installs into your home folder and doesn't need admin rights. Bled checks for
+updates once a day, and `:update` installs them. Set `updates` to `"auto"` to skip that step, or to `"off"` to never
+check.
 
 | | Status |
 |---|---|
