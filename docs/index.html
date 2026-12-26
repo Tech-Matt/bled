@@ -124,24 +124,24 @@
 <p>This is what has been planned for Bled until now. Keep in mind that the roadmap might change a lot during these early days.</p>
 <p>Each milestone is divided into smaller parts. A ticked item is finished. If it isn't in the latest release yet, it's on the <code>main</code> branch and will be in the next one.</p>
 <ol class="steps">
-<li class="done"><h3><b>0.1</b> First public release <span class="state">done</span></h3>
-<p>The first version available for download. It contains the editor itself, support for working on whole projects, and installers for the three supported systems.</p>
+<li class="done"><details><summary><h3><b>0.1</b> First public release <span class="state">done</span></h3>
+<span class="about">The first version available for download. It contains the editor itself, support for working on whole projects, and installers for the three supported systems.</span></summary>
 <h4>Editing</h4>
 <ul><li class="ok"><span class="hide">Done: </span>Vim commands, including operators, text objects, registers, macros, marks and visual modes</li><li class="ok"><span class="hide">Done: </span>Aim, Hunt, Vein and Fresh blood</li><li class="ok"><span class="hide">Done: </span>Multiple cursors</li><li class="ok"><span class="hide">Done: </span>Standard shortcuts as an alternative to the Vim keys</li><li class="ok"><span class="hide">Done: </span>An interactive tour for new users</li></ul>
 <h4>Projects and code</h4>
 <ul><li class="ok"><span class="hide">Done: </span>File tree, tabs, split panes, file finder and search in all files</li><li class="ok"><span class="hide">Done: </span>Marks for the lines changed since the last git commit</li><li class="ok"><span class="hide">Done: </span>Errors, completion, definitions, references and rename</li><li class="ok"><span class="hide">Done: </span>A panel for AI agents such as Claude, Codex and Gemini</li></ul>
 <h4>Installation</h4>
-<ul><li class="ok"><span class="hide">Done: </span>Installers for Linux, Windows and macOS</li><li class="ok"><span class="hide">Done: </span>Updates from inside the editor</li><li class="ok"><span class="hide">Done: </span>Recovery of unsaved changes after a crash</li></ul></li>
-<li class="next"><h3><b>0.2</b> Contributions <span class="state">in progress</span></h3>
-<p>This milestone prepares the project for contributions from other people. It also includes improvements to the interface that came out of the first days of use.</p>
+<ul><li class="ok"><span class="hide">Done: </span>Installers for Linux, Windows and macOS</li><li class="ok"><span class="hide">Done: </span>Updates from inside the editor</li><li class="ok"><span class="hide">Done: </span>Recovery of unsaved changes after a crash</li></ul></details></li>
+<li class="next"><details open><summary><h3><b>0.2</b> Contributions <span class="state">in progress</span></h3>
+<span class="about">This milestone prepares the project for contributions from other people. It also includes improvements to the interface that came out of the first days of use.</span></summary>
 <h4>Contribution process</h4>
 <ul><li class="ok"><span class="hide">Done: </span>A contribution guide with the rules for pull requests, the use of AI tools and the licence</li><li class="ok"><span class="hide">Done: </span>A template for pull requests</li><li class="open">Automatic checks on every pull request, which compile Bled and run all tests</li><li class="open">A list of issues suitable for a first contribution, each with a description of the problem and the files involved</li><li class="open">An overview of the source code that explains the main parts and how they work together</li></ul>
 <h4>Markdown</h4>
 <ul><li class="ok"><span class="hide">Done: </span>Syntax highlighting, including the code blocks inside a document</li><li class="ok"><span class="hide">Done: </span>A preview next to the text, updated while typing</li><li class="open">Images in the preview</li></ul>
 <h4>Interface</h4>
-<ul><li class="ok"><span class="hide">Done: </span>Panes, file tree and agent panel can be resized with the mouse, and panes also with the keyboard</li><li class="open">A more useful replacement for the key latency shown in the status bar</li></ul></li>
-<li class="later"><h3><b>0.3</b> Terminal, files and sessions</h3>
-<p>This milestone adds the most important features that still require a second program next to Bled.</p>
+<ul><li class="ok"><span class="hide">Done: </span>Panes, file tree and agent panel can be resized with the mouse, and panes also with the keyboard</li><li class="open">A more useful replacement for the key latency shown in the status bar</li></ul></details></li>
+<li class="later"><details><summary><h3><b>0.3</b> Terminal, files and sessions</h3>
+<span class="about">This milestone adds the most important features that still require a second program next to Bled.</span></summary>
 <h4>Integrated terminal</h4>
 <ul><li class="open">A terminal panel that runs the default shell of the system</li><li class="open">Support for colours, mouse input and full-screen programs</li><li class="open">Several terminals open at the same time</li><li class="open">File names and line numbers in the output that open the file at that line</li><li class="open">Commands started by an agent, shown in a terminal while they run</li></ul>
 <h4>File management</h4>
@@ -149,17 +149,17 @@
 <h4>Search and replace</h4>
 <ul><li class="open">Replacing text in all files, with a list of the changes to review before they are applied</li><li class="open">Search results that include unsaved changes</li><li class="open">Limiting a search to certain folders or file types</li></ul>
 <h4>Sessions</h4>
-<ul><li class="open">Restoring the open files, panes and cursor positions after a restart</li><li class="open">A separate session for each project</li><li class="open">A setting to always start without the previous session</li></ul></li>
-<li class="later"><h3><b>0.4</b> Blood development</h3>
-<p>This milestone extends the support for programming, with a focus on projects written in Blood. The items under "Code assistance" also apply to other languages, if their language server supports them.</p>
+<ul><li class="open">Restoring the open files, panes and cursor positions after a restart</li><li class="open">A separate session for each project</li><li class="open">A setting to always start without the previous session</li></ul></details></li>
+<li class="later"><details><summary><h3><b>0.4</b> Blood development</h3>
+<span class="about">This milestone extends the support for programming, with a focus on projects written in Blood. The items under "Code assistance" also apply to other languages, if their language server supports them.</span></summary>
 <h4>Building and testing</h4>
 <ul><li class="open">Commands to build, run and test a Blood project from the editor</li><li class="open">A list of test results, with links to the tests that failed and to compiler errors</li><li class="open">Running a single test from the line where it is written</li></ul>
 <h4>Code assistance</h4>
 <ul><li class="open">The parameters of a function, shown while typing its arguments</li><li class="open">Quick fixes, which for Blood are based on <code>blood lint</code></li><li class="open">Automatic imports when a suggestion is accepted</li><li class="open">Documentation when the mouse is over a name</li><li class="open">Snippets</li><li class="open">Formatting on request or when saving. Blood has no formatter yet, so this starts with other languages</li></ul>
 <h4>Blood projects</h4>
-<ul><li class="open">Creating a new Blood project from the editor</li><li class="open">Renaming the names that Bled currently leaves alone because it can't resolve them with certainty</li></ul></li>
-<li class="later"><h3><b>0.5</b> Platforms and languages</h3>
-<p>Development happens on Linux, and the versions for Windows and macOS have mostly been checked by automated tests. The aim of this milestone is the same quality on all three systems. It depends on reports from people who use Bled on Windows and macOS.</p>
+<ul><li class="open">Creating a new Blood project from the editor</li><li class="open">Renaming the names that Bled currently leaves alone because it can't resolve them with certainty</li></ul></details></li>
+<li class="later"><details><summary><h3><b>0.5</b> Platforms and languages</h3>
+<span class="about">Development happens on Linux, and the versions for Windows and macOS have mostly been checked by automated tests. The aim of this milestone is the same quality on all three systems. It depends on reports from people who use Bled on Windows and macOS.</span></summary>
 <h4>Windows and macOS</h4>
 <ul><li class="open">A complete test of typing, shortcuts and file handling on real computers</li><li class="open">Fixes for the problems reported on both systems</li><li class="open">Support for Intel Macs, as soon as Blood can compile for them</li></ul>
 <h4>Text input and fonts</h4>
@@ -167,15 +167,15 @@
 <h4>Language servers</h4>
 <ul><li class="open">Tested support for C, C++, Python, TypeScript, JavaScript, Go and Zig</li></ul>
 <h4>Packages</h4>
-<ul><li class="open">A package in the Arch User Repository</li><li class="open">Packages for Homebrew on macOS and winget on Windows</li></ul></li>
-<li class="later"><h3><b>1.0</b> Stable release</h3>
-<p>Version 1.0 is intended for daily work. It will be released when the following requirements are met.</p>
+<ul><li class="open">A package in the Arch User Repository</li><li class="open">Packages for Homebrew on macOS and winget on Windows</li></ul></details></li>
+<li class="later"><details><summary><h3><b>1.0</b> Stable release</h3>
+<span class="about">Version 1.0 is intended for daily work. It will be released when the following requirements are met.</span></summary>
 <h4>Reliability</h4>
 <ul><li class="open">There are no known bugs that can cause the loss of work</li><li class="open">Bled has been in daily use for a month without a serious problem</li><li class="open">Recovery after a crash is tested on all three systems</li></ul>
 <h4>Compatibility</h4>
 <ul><li class="open">Settings files continue to work after an update</li><li class="open">The most used of the <a href="https://github.com/Tech-Matt/bled/blob/main/docs/VIM.md#not-there-yet">missing Vim commands</a> are available, such as <code>gq</code>, <code>:g</code> and the text objects for sentences and tags</li></ul>
 <h4>Documentation</h4>
-<ul><li class="open">Every command and every setting is documented</li><li class="open">A user guide for people who have never used a modal editor</li></ul></li>
+<ul><li class="open">Every command and every setting is documented</li><li class="open">A user guide for people who have never used a modal editor</li></ul></details></li>
 </ol>
 <div class="run"><h3>Development process</h3>
 <ul><li><strong>Milestones</strong> are completed one at a time. Proposals for later versions are collected in the <a href="https://github.com/Tech-Matt/bled/issues">issues</a>.</li><li><strong>Bug fixes</strong> have priority over new features. A bug that causes a crash or the loss of work is fixed in a separate release.</li><li><strong>New versions of Blood</strong> are adopted between two milestones, because changes in the language can affect large parts of the code.</li></ul>

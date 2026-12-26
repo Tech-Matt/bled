@@ -56,7 +56,11 @@ def roadmap(text):
             continue
         version, name, state = m.groups()
         tag = f' <span class="state">{state}</span>' if state else ""
-        steps.append(f'<li class="{STATES[state]}"><h3><b>{version}</b> {inline(name)}{tag}</h3>\n{blocks(body)}</li>')
+        # Folded, a milestone still says what it's about. Only the one in progress starts open.
+        about, *parts_of_it = re.split(r"^(?=### )", body, maxsplit=1, flags=re.M)
+        fold = " open" if state == "in progress" else ""
+        steps.append(f'<li class="{STATES[state]}"><details{fold}><summary><h3><b>{version}</b> {inline(name)}{tag}</h3>\n'
+                     f'<span class="about">{inline(" ".join(about.split()))}</span></summary>\n{blocks("".join(parts_of_it))}</details></li>')
     if not steps:
         sys.exit("site: found no milestones in ROADMAP.md")
     first = blocks(intro.split("\n", 1)[1])
