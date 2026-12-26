@@ -110,7 +110,7 @@ the settings.
 | | How well it's tested |
 |---|---|
 | Linux | Bled is made on it, under Wayland. The installer works on Arch and Ubuntu 22.04 |
-| Windows | runs in Wine. Neither Bled nor its installer has been on a real Windows yet |
+| Windows | installs, starts and draws on a real Windows in a test. Nobody has worked with it yet |
 | macOS | builds, installs, updates and draws on an Apple chip in a test. Nobody has worked with it yet. Intel Macs don't work |
 
 ### Build it yourself
