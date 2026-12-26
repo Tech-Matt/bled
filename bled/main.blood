@@ -380,7 +380,7 @@ pub fn main() -> u8 {
             if a.conf_path.clone() is .Some(p) { a.use_config(bled.config.load(p)) }
         }
         let mode: ui.SurfaceMode = if offscreen || shot { .Headless {} } else { .Standard {} }
-        let name = if args.len() > at { args[at].clone() } else { "" }
+        let name = if args.len() > at { bled.home.typed(args[at]) } else { "" }
         if name != "" && !bled.app.is_folder(name) {
             a.docs[0].file = name.clone()
             a.set_root(bled.tree.root_of(bled.home.real(name) catch { _ => name.clone() }))

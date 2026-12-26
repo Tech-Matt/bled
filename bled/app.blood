@@ -157,6 +157,7 @@ pub fn App.doc(a: App) -> u64 { a.panes[a.at].doc }
 
 /// Opens a file in the pane with the keys, or goes to it if it's open already.
 pub fn App.open(mut a: App, name: str) -> bool needs { std.sys.Fs } {
+    let name = bled.home.typed(name)
     if is_folder(name) { a.open_folder(name); return true }
     if a.go_to(name) { return true }
     let f = bled.disk.load(name) catch { e => { a.note = "Can't open $name: ${e.why}"; return false } }

@@ -15,6 +15,9 @@ pub fn slashes(path: str) -> str {
     p.replace("\\", "/")
 }
 
+/// A path the way somebody typed it. Only Windows takes `\` for a slash. On the others it can be part of a name.
+pub fn typed(path: str) -> str { if std.os.target() is .Windows { slashes(path) } else { path.clone() } }
+
 priv fn var(name: str) -> Option<str> needs { std.sys.Env } {
     let .Some(v) = std.sys.Env.var_non_empty(name) else { return .None }
     .Some(if std.os.target() is .Windows { slashes(v) } else { v })
