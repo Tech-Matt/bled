@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bled: a fast code editor with Vim keys and too much blood</title>
+<meta name="description" content="A native code editor, drawn on the GPU and written in Blood. For Linux, Windows and macOS.">
+<meta name="theme-color" content="#140306">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Bled">
+<meta property="og:description" content="A fast code editor with Vim keys and too much blood.">
+<meta property="og:url" content="https://tech-matt.github.io/bled/">
+<meta property="og:image" content="https://tech-matt.github.io/bled/media/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://tech-matt.github.io/bled/">
+<link rel="icon" href="site/bled.svg" type="image/svg+xml">
+<link rel="preload" href="site/fira-code.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site/page.css">
+<noscript><style>#logo { display: none } h1.hide { position: static; width: auto; height: auto; clip-path: none; font-size: 4rem; margin: 1rem 0 }</style></noscript>
+</head>
+<body>
+
+<nav aria-label="Page">
+  <div class="wrap">
+    <a href="#install">Install</a>
+    <a href="#modes">Modes</a>
+    <a href="#speed">Speed</a>
+    <a href="#roadmap">Roadmap</a>
+    <a class="out" href="https://github.com/Tech-Matt/bled">GitHub</a>
+  </div>
+</nav>
+
+<main>
+<header class="start wrap" id="install" data-name="start">
+  <h1 class="hide">Bled</h1>
+  <canvas id="logo" width="330" height="150" aria-hidden="true"></canvas>
+  <p class="say">A fast code editor with Vim keys and too much blood.</p>
+  <p class="more">Native, drawn on the GPU, and written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
+
+  <div class="get">
+    <div class="tabs" role="tablist" aria-label="Your system" hidden>
+      <button role="tab" id="t-unix" aria-controls="unix">Linux and macOS</button>
+      <button role="tab" id="t-win" aria-controls="win">Windows</button>
+    </div>
+    <div class="cmd" id="unix" role="tabpanel" aria-labelledby="t-unix"><code>curl -fsSL https://raw.githubusercontent.com/Tech-Matt/bled/main/install.sh | sh</code><button type="button" hidden>copy</button></div>
+    <div class="cmd" id="win" role="tabpanel" aria-labelledby="t-win"><code>irm https://raw.githubusercontent.com/Tech-Matt/bled/main/install.ps1 | iex</code><button type="button" hidden>copy</button></div>
+    <p>Then run <code>bled .</code> in a project. Bled is new, so expect bugs and keep your work in git.
+      Windows and macOS have only been through automated tests so far, and Intel Macs aren't supported yet.</p>
+  </div>
+
+  <div class="film">
+    <video src="media/hero.mp4" width="1320" height="840" controls muted loop playsinline preload="metadata" aria-label="Bled finds a file, renames six words at once and changes a string"></video>
+  </div>
+</header>
+
+<section class="wrap" id="modes" data-name="modes">
+  <h2>What Vim doesn't have</h2>
+  <p class="lead"><code>ciw</code>, <code>.</code>, macros, registers and counts work the way you're used to. Bled adds these, with no plugins to install.</p>
+
+  <article class="mode">
+    <div>
+      <h3><span class="ink">Aim</span></h3>
+      <p>Press <kbd>d</kbd> and wait 0.2 seconds. Each place you could delete to gets a label with the key that takes you there.</p>
+      <p>If you type without pausing, the labels never show up.</p>
+    </div>
+    <video src="media/aim.mp4" width="1320" height="840" controls muted loop playsinline preload="none" aria-label="After d, letters light up on all the places a motion can reach"></video>
+  </article>
+
+  <article class="mode">
+    <div>
+      <h3><span class="ink">Hunt</span></h3>
+      <p><kbd>Space</kbd> <kbd>h</kbd> finds every match of a word. <kbd>n</kbd> takes one, <kbd>x</kbd> skips it and <kbd>a</kbd> takes the rest.</p>
+      <p>Each one you took gets its own Vim cursor, so <kbd>c</kbd> <kbd>w</kbd> and macros run on all of them.</p>
+    </div>
+    <video src="media/hunt.mp4" width="1320" height="840" controls muted loop playsinline preload="none" aria-label="Six matches of a word, one is skipped, and the other five are renamed together"></video>
+  </article>
+
+  <article class="mode">
+    <div>
+      <h3><span class="ink">Vein</span></h3>
+      <p><kbd>Space</kbd> <kbd>v</kbd> selects the block of code you're in. <kbd>k</kbd> grows the selection, <kbd>j</kbd> goes back in, and <kbd>h</kbd> <kbd>l</kbd> move to the blocks next to it.</p>
+    </div>
+    <video src="media/vein.mp4" width="1320" height="840" controls muted loop playsinline preload="none" aria-label="The selection grows from a line to a loop to a whole function, and moves to the next block"></video>
+  </article>
+
+  <article class="mode">
+    <div>
+      <h3><span class="ink">Fresh blood</span></h3>
+      <p>Text you just changed is bright red and dries over 8 seconds. In a git project, a mark stays in the margin until you commit.</p>
+      <p><kbd>Space</kbd> <kbd>g</kbd> shows the old version, and <kbd>Space</kbd> <kbd>u</kbd> puts it back.</p>
+    </div>
+    <video src="media/fresh.mp4" width="1320" height="840" controls muted loop playsinline preload="none" aria-label="A changed number dries, and then the old line is shown and put back"></video>
+  </article>
+
+  <ul class="also">
+    <li><b>No Vim? No problem</b>Switch the Vim keys off, and you get the <a href="https://github.com/Tech-Matt/bled/blob/main/docs/PROJECT.md#without-vims-keys">usual shortcuts</a>.</li>
+    <li><b>Code help</b>Errors, completion, definitions and rename, from the <a href="https://github.com/Tech-Matt/bled/blob/main/docs/CODE.md">language servers</a> you have.</li>
+    <li><b>Agents</b>A side panel for Claude, Codex, Gemini and <a href="https://github.com/Tech-Matt/bled/blob/main/docs/AGENTS.md">others</a>, with your own account.</li>
+    <li><b>Projects</b>File tree, tabs, splits, a fuzzy finder and search in all files.</li>
+    <li><b>Many cursors</b>Up to 2,000, each with the full set of Vim commands.</li>
+    <li><b>An off switch</b>Click the drop in the toolbar, and all the blood effects are gone.</li>
+  </ul>
+</section>
+
+<section class="wrap" id="speed" data-name="speed">
+  <h2>How fast?</h2>
+  <table class="speed">
+    <thead><tr><th scope="col"><span class="hide">What was measured</span></th><th scope="col">Bled</th><th scope="col">Neovim in Alacritty</th><th scope="col">Zed</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Key press to frame</th><td style="--n:.276">0.8 ms</td><td style="--n:.828">2.4 ms</td><td style="--n:1">2.9 ms</td></tr>
+      <tr><th scope="row">99 out of 100 keys stay under</th><td style="--n:.459">1.7 ms</td><td style="--n:.838">3.1 ms</td><td style="--n:1">3.7 ms</td></tr>
+      <tr><th scope="row">Launch to first frame</th><td style="--n:.336">81 ms</td><td style="--n:.382">92 ms</td><td style="--n:1">241 ms</td></tr>
+      <tr><th scope="row">Memory with one file</th><td style="--n:.147">43 MB</td><td style="--n:.305">89 MB</td><td style="--n:1">292 MB</td></tr>
+    </tbody>
+  </table>
+  <p class="small">Shorter is better. Measured on a laptop with a Ryzen 7 6800H. Your monitor adds its own delay on top, part of
+    Neovim's time is Alacritty's, and Zed does a lot more than Bled.
+    <a href="https://github.com/Tech-Matt/bled#how-fast">How I measured it</a>.</p>
+</section>
+
+<section class="wrap" id="roadmap" data-name="roadmap">
+  <h2>Roadmap</h2>
+<!-- from ROADMAP.md -->
+<p>What's planned for Bled, in this order. There are no dates, because I'd only get them wrong. The list can change when people tell me what they miss.</p>
+<ol class="steps">
+<li class="done"><h3><b>0.1</b> First preview <span class="state">done</span></h3>
+<p>Vim keys, the four modes, code help, an agent panel, and installers for Linux, Windows and macOS.</p></li>
+<li class="next"><h3><b>0.2</b> Open to others <span class="state">next</span></h3>
+<p>People can help without having to ask me everything first.</p>
+<ul><li>A contribution guide</li><li>Automatic tests on every pull request</li><li>A list of good first tasks</li><li>Something more useful than the heart in the status bar</li></ul></li>
+<li class="later"><h3><b>0.3</b> No need to leave</h3>
+<p>You can stay in Bled all day.</p>
+<ul><li>A built-in terminal</li><li>Create, rename and delete files in the tree</li><li>Resize panes</li><li>Replace in all files</li><li>Pick up where you left off after a restart</li></ul></li>
+<li class="later"><h3><b>0.4</b> The editor for Blood</h3>
+<p>If you write Blood, this is where you'd want to do it.</p>
+<ul><li>Run and test from the editor, and jump to the test that failed</li><li>Formatting and quick fixes</li><li>Help with a function's arguments</li><li>Automatic imports</li></ul></li>
+<li class="later"><h3><b>0.5</b> At home everywhere</h3>
+<p>Windows and macOS work as well as Linux does.</p>
+<ul><li>Fixes for what people find on both</li><li>Intel Macs, if Blood can build for them</li><li>Typing in Chinese and Japanese</li><li>More language servers tested</li><li>Packages, such as one in the AUR</li></ul></li>
+<li class="later"><h3><b>1.0</b> Trust it</h3>
+<p>You can rely on it for real work.</p>
+<ul><li>No known bug that loses your work</li><li>Settings that keep working after an update</li><li>Complete documentation</li><li>A month of daily use without a serious problem</li></ul></li>
+</ol>
+<div class="run"><h3>How it's run</h3>
+<ul><li><strong>Bugs come before features.</strong> If something loses work, crashes or can't be seen, the fix gets a release of its own.</li><li><strong>One milestone at a time.</strong> Ideas for later wait in the <a href="https://github.com/Tech-Matt/bled/issues">issues</a>.</li><li><strong>Blood changes fast.</strong> Moving to a new version of the language happens between two milestones, never in the middle of one.</li></ul>
+<p>Is something missing, or in the wrong place? <a href="https://github.com/Tech-Matt/bled/issues/new/choose">Open an issue</a>.</p></div>
+<!-- end of ROADMAP.md -->
+</section>
+</main>
+
+<footer class="wrap">
+  <p>© 2026 Mattia Rizzo (aka Tech-Matt). Bled is free software under the
+    <a href="https://github.com/Tech-Matt/bled/blob/main/LICENSE">GNU GPL, version 3</a>.
+    This page is set in <a href="site/fira-code-licence.txt">Fira Code</a>.</p>
+</footer>
+
+<div class="bar" aria-hidden="true">
+  <span>Bled</span><span class="ink">NORMAL</span><span id="where">start</span>
+  <span class="right"><span class="keys">j k to scroll &nbsp; </span><span id="far">Top</span></span>
+</div>
+
+<script src="site/field.js"></script>
+<script src="site/page.js"></script>
+</body>
+</html>
