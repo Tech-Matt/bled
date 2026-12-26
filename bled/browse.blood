@@ -1,0 +1,135 @@
+/// Opening another project: the box that goes through the folders on your disk, and the list of the projects
+/// you had open before.
+namespace bled.app
+
+/// Something in the folder that's shown.
+pub struct Place { path: str, is_dir: bool }
+
+/// The first two lines of the box aren't in the folder: one opens the folder itself, and one goes up.
+priv const EXTRA: u64 = 2
+/// How many projects the list remembers.
+priv const KEPT: u64 = 30
+
+/// Shows the folder your project is in, because the next project is usually right beside it.
+fn App.open_browse(mut a: App) needs { std.sys.Fs } {
+    let dir = if a.root.is_empty() || a.root == a.home { a.home.clone() } else { std.path.parent(a.root) catch { _ => "/" } }
+    a.browse_to(if dir.is_empty() { "/" } else { dir })
+}
+
+/// Goes to a folder in the box.
+fn App.browse_to(mut a: App, dir: str) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { e => { a.note = "Can't open $dir: ${bled.disk.why(e)}"; if !a.finder.on { a.finder.open(.Browse, "") }; return } }
+    a.browse = dir.clone()
+    a.places.clear()
+    for e in all {
+        let path = if dir.ends_with("/") { "$dir${e.name}" } else { "$dir/${e.name}" }
+        let is_dir = if e.kind == .Symlink { is_folder(path) } else { e.kind == .Dir }
+        a.places.push(Place { path: move path, is_dir })
+    }
+    a.places.sort_by({ x, y => place_order(x, y) })
+    a.finder.open(.Browse, "")
+    a.finder.names.clear()
+    a.finder.names.push("Open ${if dir == "/" { "/" } else { bled.brand.leaf(dir) }} as the project")
+    a.finder.names.push("..")
+    for p in a.places { a.finder.names.push("${bled.brand.leaf(p.path)}${if p.is_dir { "/" } else { "" }}") }
+    a.finder.rank()
+}
+
+/// Folders first, and hidden ones after the others. There are dozens of those in a home folder, and you hardly
+/// ever want one.
+priv fn place_order(x: Place, y: Place) -> std.Ordering {
+    let (a, b) = (std.text.ascii_lower_str(bled.brand.leaf(x.path)), std.text.ascii_lower_str(bled.brand.leaf(y.path)))
+    let (m, n) = (group(x, a), group(y, b))
+    if m == n { a.cmp(b) } else { m.cmp(n) }
+}
+
+priv fn group(p: Place, name: str) -> u64 { (if name.starts_with(".") { 1 } else { 0 }) + (if p.is_dir { 0 } else { 2 }) }
+
+/// A slash finishes the name of a folder, so you can also type or paste a whole path. True if that led
+/// somewhere.
+fn App.browse_typed(mut a: App) -> bool needs { std.sys.Fs } {
+    let s = bled.home.typed(a.finder.text)
+    if !s.ends_with("/") { return false }
+    let to = if s == "/" { "/" } else if s == "~/" { a.home.clone() } else if std.path.is_abs(s) { s[0..s.len() - 1].clone() } else { "${if a.browse == "/" { "" } else { a.browse.clone() }}/${s[0..s.len() - 1]}" }
+    if to.is_empty() || !is_folder(to) { return false }
+    // This also turns `../` into the name of the folder above.
+    a.browse_to(bled.home.real(to) catch { _ => to.clone() })
+    true
+}
+
+fn App.browse_up(mut a: App) needs { std.sys.Fs } {
+    let from = a.browse.clone()
+    a.browse_to(std.path.parent(from) catch { _ => "/" })
+    // The folder you came from stays chosen, so you don't lose your place.
+    for i in 0..a.places.len() { if a.places[i].path == from { a.finder.at = std.num.min(i + EXTRA, a.finder.count() - 1) } }
+}
+
+/// Enter or a click on the `n`th name.
+fn App.browse_pick(mut a: App, n: u64, how: bled.finder.How) needs { std.sys.Fs } {
+    if n == 0 { let dir = a.browse.clone(); a.finder.close(); a.open_folder(dir); return }
+    if n == 1 { a.browse_up(); return }
+    let (path, is_dir) = (a.places[n - EXTRA].path.clone(), a.places[n - EXTRA].is_dir)
+    if is_dir { a.browse_to(path); return }
+    a.finder.close()
+    if a.make_room(how) { a.mark_place(); let _ = a.open_short(path) }
+}
+
+/// The projects from before, without this one and without the ones that are gone.
+fn App.open_recent(mut a: App) needs { std.sys.Fs } {
+    a.recent = []
+    for l in std.text.split(std.sys.Fs.read_text(a.recent_file) catch { _ => "" }, "\n") { if !l.is_empty() && l != a.root && is_folder(l) { a.recent.push(l.clone()) } }
+    if a.recent.is_empty() { a.note = "No other projects yet. Space o opens one"; return }
+    a.finder.open(.Recent, "")
+    a.finder.names.clear()
+    for p in a.recent { a.finder.names.push(a.tilde(p)) }
+    a.finder.rank()
+}
+
+/// Puts the project on top of that list. It reads the file again first, because another Bled may have changed it.
+pub fn App.remember_root(mut a: App) needs { std.sys.Fs } {
+    if a.recent_file.is_empty() || a.root.is_empty() { return }
+    let all = "${a.root}\n"
+    let n: u64 = 1
+    for l in std.text.split(std.sys.Fs.read_text(a.recent_file) catch { _ => "" }, "\n") { if n < KEPT && !l.is_empty() && l != a.root { all.push(l); all.push("\n"); n += 1 } }
+    std.sys.Fs.make_dir_all(std.path.parent(a.recent_file) catch { _ => "/" }) catch { _ => { return } }
+    std.sys.Fs.write_atomic(a.recent_file, std.bytes.of_str(all).view_of()) catch { e => { a.note = "Can't save the list of projects: ${bled.disk.why(e)}" } }
+}
+
+/// `/home/me/code` as `~/code`.
+pub fn App.tilde(a: App, path: str) -> str {
+    if a.home.is_empty() || !path.starts_with(a.home) { return path.clone() }
+    if path.len() == a.home.len() { return "~" }
+    if path.byte(a.home.len()) == '/' { "~${path[a.home.len()..path.len()]}" } else { path.clone() }
+}
+
+/// Makes a folder the project and shows its tree.
+///
+/// The files of the project before get closed, except for the ones with unsaved changes. The agent and the
+/// language servers work in one folder, so they have to start again in the new one.
+pub fn App.open_folder(mut a: App, name: str) needs { std.sys.Fs } {
+    let root = bled.home.real(name) catch { _ => name.clone() }
+    if root != a.root {
+        if a.chat.state == .Busy { a.note = "The agent is still working in ${bled.brand.leaf(a.root)}. Stop it first"; return }
+        if !a.root.is_empty() { a.clear_out() }
+        a.set_root(root)
+        for i in 0..a.docs.len() { if !a.docs[i].path.is_empty() { a.docs[i].file = a.short(a.docs[i].path) } }
+        if a.chat.state != .Off { a.chat.part(); if a.chat.on { a.start_agent([]) } }
+    }
+    a.remember_root()
+    a.tree.on = true
+    a.tree.has_keys = a.is_empty()
+}
+
+priv fn App.clear_out(mut a: App) {
+    if a.tour.on && !a.tour.offer { a.end_tour(); a.note.clear() }
+    a.shut_help()
+    while a.panes.len() > 1 { a.drop_pane(if a.at == 0 { 1 } else { 0 }) }
+    let i = a.docs.len()
+    while i > 0 {
+        i -= 1
+        if a.docs[i].vim.buf.is_dirty() || a.docs[i].is_blank() { continue }
+        // Closing the last file would close Bled.
+        if a.docs.len() == 1 { let n = a.add_doc(); a.put(a.at, n) }
+        a.close_doc(i, true)
+    }
+}

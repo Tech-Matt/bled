@@ -33,6 +33,8 @@ pub fn all() -> Vec<Command> {
     let out: Vec<Command> = Vec.with_capacity(64)
     let g: Group = .File
     act(mut out, g, "New file", ":new", .NewFile)
+    act(mut out, g, "Open a folder or a file", "Space o", .OpenFolder); line(mut out)
+    act(mut out, g, "Open a recent project", "Space O", .Recent)
     act(mut out, g, "Find a file", "Space f", .Files)
     act(mut out, g, "Save", "Ctrl-S", .Save); line(mut out)
     act(mut out, g, "Save all", ":wa", .SaveAll)

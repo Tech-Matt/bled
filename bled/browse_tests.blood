@@ -1,0 +1,96 @@
+/// Opening other projects.
+namespace bled.browse_tests
+
+priv fn sit(p: str) -> bled.app.App needs { std.sys.Fs } {
+    for d in ["one/src", "two/.git", ".hidden", "state"] { std.sys.Fs.make_dir_all("$p/$d") catch { _ => () } }
+    for f in ["one/a.rs", "one/b.rs", "two/c.rs", "loose.txt"] { std.sys.Fs.write_atomic("$p/$f", std.bytes.of_str("$f\n").view_of()) catch { _ => () } }
+    let a = bled.app.App.new(.None, 1)
+    a.w = 1000.0
+    a.h = 700.0
+    a.home = p.clone()
+    a.recent_file = "$p/state/recent"
+    a.arrange()
+    a
+}
+
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
+    for c in std.text.chars(s) { let x: u32 = c; a.key(x); while a.next_key() is .Some(k) { a.key(k) } }
+    if !a.quit { a.prepare() }
+}
+
+test "you go through folders to the next project, and the one before stays in the list" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = bled.home.real(dir.path()) catch { _ => "" }
+        let a = sit(p)
+        a.open_folder("$p/one")
+        assert a.root == "$p/one" && a.tree.on
+        assert a.open("$p/one/a.rs")
+        keys(mut a, " o")
+        // It starts beside the project, with hidden things and files at the end.
+        assert a.finder.on && a.browse == p
+        assert a.finder.names[0].starts_with("Open ") && a.finder.names[2] == "one/" && a.finder.names[5] == ".hidden/" && a.finder.names[6] == "loose.txt"
+        // Letters only look through the names, although the first line has an "o" and an "e" too.
+        keys(mut a, "tw")
+        assert a.finder.count() == 1
+        keys(mut a, "\r")
+        assert a.finder.on && a.browse == "$p/two" && a.root == "$p/one"
+        keys(mut a, "\r")
+        assert !a.finder.on && a.root == "$p/two" && a.is_empty() && a.tree.list.len() == 1
+        // Back with the list.
+        keys(mut a, " O")
+        assert a.finder.on && a.finder.names.len() == 1 && a.finder.names[0] == "~/one"
+        keys(mut a, "\r")
+        assert a.root == "$p/one"
+        assert (std.sys.Fs.read_text("$p/state/recent") catch { _ => "" }) == "$p/one\n$p/two\n"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "a path can be typed, and Backspace goes up" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = bled.home.real(dir.path()) catch { _ => "" }
+        let a = sit(p)
+        a.open_folder("$p/two")
+        keys(mut a, " o")
+        keys(mut a, "~/one/src/")
+        assert a.browse == "$p/one/src" && a.finder.text.is_empty()
+        keys(mut a, "\u{7f}")
+        assert a.browse == "$p/one" && a.finder.names[a.finder.at] == "src/"
+        keys(mut a, "../")
+        assert a.browse == p
+        keys(mut a, "$p/one/")
+        assert a.browse == "$p/one"
+        // One that isn't there is only text that finds nothing.
+        keys(mut a, "nope/")
+        assert a.finder.on && a.browse == "$p/one" && a.finder.count() == 0
+        keys(mut a, "\u{15}b.rs\r")
+        assert !a.finder.on && a.root == "$p/two" && a.docs[a.doc()].path == "$p/one/b.rs"
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "another project keeps what isn't saved, and moves the agent along" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = bled.home.real(dir.path()) catch { _ => "" }
+        let a = sit(p)
+        a.open_folder("$p/one")
+        assert a.open("$p/one/a.rs") && a.open("$p/one/b.rs")
+        // The empty project gave the keys to the tree.
+        a.tree.has_keys = false
+        keys(mut a, "x")
+        a.conf.agent = "claude"
+        a.chat.on = true
+        a.chat.state = .Busy
+        a.open_folder("$p/two")
+        // Not while it's in the middle of something.
+        assert a.root == "$p/one" && a.note.contains("still working")
+        a.chat.state = .Idle
+        a.open_folder("$p/two")
+        assert a.root == "$p/two" && a.docs.len() == 1 && a.docs[0].path == "$p/one/b.rs" && a.docs[0].file == "$p/one/b.rs"
+        assert a.chat.state == .Starting && a.chat.root == "$p/two/" && a.chat.list.is_empty()
+        std.test.TempDir.close_quiet(move dir)
+    }
+}

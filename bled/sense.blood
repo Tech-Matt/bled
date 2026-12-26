@@ -168,7 +168,7 @@ priv fn App.forget_file(mut a: App, n: u64) {
 }
 
 /// Stops all servers and forgets what they said.
-priv fn App.shut_help(mut a: App) {
+fn App.shut_help(mut a: App) {
     while !a.sense.known.is_empty() { a.forget_file(0) }
     for s in 0..SEATS { if !a.sense.seats[s].lang.is_empty() { a.sense.send(s, .Stop); a.sense.seats[s] = Seat {} } }
     for d in mut a.docs { d.issues.clear(); d.news.on = false; d.news.clear(); d.passed.clear() }

@@ -2,7 +2,7 @@
 namespace bled.finder
 
 @derive(Copy, Eq)
-pub enum Kind { Files, Tabs, Grep, Commands, Places, Problems, Talks }
+pub enum Kind { Files, Tabs, Grep, Commands, Places, Problems, Talks, Browse, Recent }
 
 pub struct Finder {
     on: bool = false
@@ -92,7 +92,10 @@ pub fn Finder.rank(mut f: Finder) {
         return
     }
     if f.text.is_empty() { for i in 0..std.num.min(f.names.len(), KEPT) { f.best.push(i) } }
-    else { for r in f.m.rank_lines(f.text, f.names.view_of(), KEPT, .Fuzzy) { f.best.push(r.index) } }
+    else { for r in f.m.rank_lines(f.text, f.names.view_of(), KEPT, .Fuzzy) {
+        // The first two lines there are buttons and not names, so letters don't find them.
+        if f.kind != .Browse || r.index > 1 { f.best.push(r.index) }
+    } }
     f.at = 0
     f.first = 0
 }

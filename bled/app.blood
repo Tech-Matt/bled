@@ -31,6 +31,14 @@ pub struct App {
 
     /// The folder everything is relative to, for the finder, the search and the tree.
     root: str = ""
+    /// Your home folder, to write `~` for it.
+    home: str = ""
+    /// The folder in the box that opens other projects, and what's in it.
+    browse: str = ""
+    places: Vec<Place>
+    /// The projects from before, and the file that remembers them.
+    recent: Vec<str>
+    recent_file: str = ""
     finder: bled.finder.Finder
     tree: bled.tree.Tree
     chat: bled.chat.Chat
@@ -161,7 +169,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), talks: [], sense: Sense.new(), chat_saves: [], pasts: [], fresh: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), talks: [], places: [], recent: [], sense: Sense.new(), chat_saves: [], pasts: [], fresh: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -180,13 +188,6 @@ pub fn App.open(mut a: App, name: str) -> bool needs { std.sys.Fs } {
 }
 
 pub fn is_folder(name: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.stat(name) catch { _ => { return false } }).kind == .Dir }
-
-/// Makes a folder the project and shows its tree.
-pub fn App.open_folder(mut a: App, name: str) needs { std.sys.Fs } {
-    a.set_root(bled.home.real(name) catch { _ => name.clone() })
-    a.tree.on = true
-    a.tree.has_keys = a.is_empty()
-}
 
 pub fn App.set_root(mut a: App, root: str) needs { std.sys.Fs } {
     if a.root == root { return }
@@ -553,9 +554,11 @@ priv fn App.search(mut a: App) {
 }
 
 priv fn App.finder_key(mut a: App, k: u32) needs { std.sys.Fs } {
+    // With nothing typed, Backspace has nothing to delete, and here it goes up instead of closing the box.
+    if a.finder.kind == .Browse && a.finder.text.is_empty() && (k == bled.vim.BACK || k == bled.vim.DEL) { a.browse_up(); return }
     match a.finder.key(k) {
         .None => (), .Close => a.finder.close()
-        .Asked => if a.finder.kind == .Grep { a.search() } else { a.finder.rank() }
+        .Asked => if a.finder.kind == .Grep { a.search() } else if a.finder.kind != .Browse || !a.browse_typed() { a.finder.rank() }
         .Open { how } => a.take_pick(how)
     }
 }
@@ -572,6 +575,8 @@ priv fn App.take_pick(mut a: App, how: bled.finder.How) needs { std.sys.Fs } {
     match kind {
         .Commands => { let n = a.finder.best[i]; a.finder.close(); a.run(n); return }
         .Tabs => { tab = a.finder.best[i] }
+        .Browse => { a.browse_pick(a.finder.best[i], how); return }
+        .Recent => { let p = a.recent[a.finder.best[i]].clone(); a.finder.close(); a.open_folder(p); return }
         .Talks => { let s = a.talks[a.finder.best[i]].session.clone(); a.finder.close(); a.chat.load(s); return }
         .Files => { path = "${a.root}/${a.finder.names[a.finder.best[i]]}" }
         .Grep => { let h = a.finder.hits[i]; path = "${a.root}/${h.path}"; line = h.line; col = h.col }
@@ -835,7 +840,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
             a.leave(true)
         }
         .Tree => a.toggle_tree(), .Agent => a.toggle_chat(), .Files => a.open_finder(.Files, ""), .Tabs => a.open_finder(.Tabs, "")
-        .Config => a.open_config()
+        .Config => a.open_config(), .OpenFolder => a.open_browse(), .Recent => a.open_recent()
         .NewFile => { let i = a.add_doc(); a.put(a.at, i) }
         .Save => a.save()
         .SplitRight => { let _ = a.split(false) }, .SplitDown => { let _ = a.split(true) }
@@ -1169,9 +1174,9 @@ priv fn App.words(mut a: App) {
         let n = a.finder.count()
         if a.finder.kind == .Grep && n >= bled.scout.MOST_HITS { a.status.push("the first ") }
         std.text.push_u64(mut a.status, n)
-        a.status.push(if a.finder.has_hits() { match a.finder.kind { .Places => if n == 1 { " place" } else { " places" }, .Problems => if n == 1 { " problem" } else { " problems" }, _ => if n == 1 { " line" } else { " lines" } } } else { match a.finder.kind { .Commands => if n == 1 { " command" } else { " commands" }, .Talks => if n == 1 { " conversation" } else { " conversations" }, _ => if n == 1 { " file" } else { " files" } } })
+        a.status.push(if a.finder.has_hits() { match a.finder.kind { .Places => if n == 1 { " place" } else { " places" }, .Problems => if n == 1 { " problem" } else { " problems" }, _ => if n == 1 { " line" } else { " lines" } } } else { match a.finder.kind { .Commands => if n == 1 { " command" } else { " commands" }, .Talks => if n == 1 { " conversation" } else { " conversations" }, .Recent => if n == 1 { " project" } else { " projects" }, .Browse => " names", _ => if n == 1 { " file" } else { " files" } } })
         if a.finder.busy { a.status.push(", still looking") }
-        a.status.push(if a.finder.kind == .Commands { "   Enter does it  Escape closes" } else if a.finder.kind == .Talks { "   Enter opens  Escape closes" } else { "   Enter opens  Ctrl-V beside  Ctrl-S below  Escape closes" })
+        a.status.push(if a.finder.kind == .Commands { "   Enter does it  Escape closes" } else if a.finder.kind == .Talks || a.finder.kind == .Recent { "   Enter opens  Escape closes" } else if a.finder.kind == .Browse { "   Enter goes in or opens  Backspace goes up  a path works too  Escape closes" } else { "   Enter opens  Ctrl-V beside  Ctrl-S below  Escape closes" })
     }
     let hunting = a.docs[d].vim.hunt.on
     if a.finder.on { () }
@@ -1190,7 +1195,7 @@ priv fn App.words(mut a: App) {
         if a.docs[d].vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
         a.status.push("   n takes  x skips  a takes all  u goes back")
     }
-    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  / search  e tree  b tabs  h hunt  v vein  r rename  d problems  p commands  x close  , options  ? tour") }
+    else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  o open  / search  e tree  b tabs  h hunt  v vein  r rename  d problems  p commands  x close  , options  ? tour") }
     else if a.docs[d].path.is_empty() { a.status.push(if a.docs[d].vim.buf.is_dirty() { "no name yet" } else { "" }) }
     else { a.status.push(a.docs[d].file) }
 

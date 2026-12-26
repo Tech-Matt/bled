@@ -373,7 +373,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
 fn Vim.special(mut v: Vim, k: u32) -> bool {
     match k {
         'h' => v.start_hunt(), 'v' => v.start_vein()
-        'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree), 'x' => v.act(.CloseAsk)
+        'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree), 'o' => v.act(.OpenFolder), 'O' => v.act(.Recent), 'x' => v.act(.CloseAsk)
         'p' => v.act(.Palette), ',' => v.act(.Options), '?' => v.act(.Tour), 'B' => v.act(.Blood), 'a' => v.act(.Agent)
         'r' => v.act(.Rename), 'd' => v.act(.Problems), 'R' => v.act(.Unsure)
         'g' => v.act(.ShowScar), 'u' => v.act(.UndoScar)

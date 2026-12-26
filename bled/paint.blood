@@ -243,9 +243,16 @@ priv fn card(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
 priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
     let t = a.theme
     let f = a.finder
-    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text", .Commands => "do", .Places => "place", .Problems => "wrong", .Talks => "talk" }
+    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text", .Commands => "do", .Places => "place", .Problems => "wrong", .Talks => "talk", .Browse => "open", .Recent => "open" }
     put(mut v, a, bled.pane.PAD, 9.0, sign, t.gutter_now)
     let x = bled.pane.PAD + 6.0 * a.cell_w
+    if f.kind == .Browse {
+        // The folder you're in stands before what you type, like in a shell. Of a long one you see the end.
+        let dir = "${a.tilde(a.browse)}${if a.browse == "/" { "" } else { "/" }}"
+        let room = std.num.max((w / a.cell_w).to_u64(), 40) - 34
+        letters(mut v, a, x, 9.0, dir, [], false, room, true, t.comment)
+        x += std.num.min(cells(dir), room).to_f32() * a.cell_w
+    }
     put(mut v, a, x, 9.0, f.text, t.text)
     rect(mut v, x + cells(f.text).to_f32() * a.cell_w, 9.0, 2.0, a.line_h, t.cursor)
     rect(mut v, 0.0, a.box_head() - 5.0, w, 1.0, t.edge)

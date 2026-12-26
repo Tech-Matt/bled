@@ -165,7 +165,7 @@ test "the start screen moves, rests, wakes up, and stops when it's told to" {
         b.prepare()
         assert b.drip.due is .None
         // The lines on it can be clicked: the last one is the options.
-        let (x, y) = middle(b.hint_area(4))
+        let (x, y) = middle(b.hint_area(bled.app.HINTS.len - 1))
         click(mut b, x, y)
         assert b.options.on
     }

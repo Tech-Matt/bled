@@ -21,7 +21,7 @@ priv fn hints(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area) {
     // While it asks about the tour, the question stands here.
     if a.tour.offer { return }
     let t = a.theme
-    let lines = [("Find a file", "Space f"), ("Find text in all files", "Space /"), ("Show the folder", "Space e"), ("Take the tour", "Space ?"), ("Options", "Space ,")]
+    let lines = [("Open a folder", "Space o"), ("Open a recent project", "Space O"), ("Find a file", "Space f"), ("Find text in all files", "Space /"), ("Show the folder", "Space e"), ("Take the tour", "Space ?"), ("Options", "Space ,")]
     for i in 0..bled.app.HINTS.len {
         let b = a.hint_area(i)
         let (hx, hy) = (b.x - s.x, b.y - s.y)

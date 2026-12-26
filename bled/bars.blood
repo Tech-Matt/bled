@@ -5,7 +5,7 @@ namespace bled.app
 /// What the buttons at the right end of the toolbar do, from left to right.
 pub const TOOLS: [bled.vim.Act; 7] = [.Tree, .Grep, .SplitRight, .Palette, .Blood, .Agent, .Options]
 /// The lines on the start screen.
-pub const HINTS: [bled.vim.Act; 5] = [.Files, .Grep, .Tree, .Tour, .Options]
+pub const HINTS: [bled.vim.Act; 7] = [.OpenFolder, .Recent, .Files, .Grep, .Tree, .Tour, .Options]
 pub const TOOL_W: f32 = 32.0
 
 /// A box is open on top of the text and has keyboard focus.

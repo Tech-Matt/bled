@@ -229,6 +229,20 @@ pub fn Chat.cancel(mut c: Chat) {
     c.go(.Off)
 }
 
+/// Leaves the agent for good, together with everything that was said.
+pub fn Chat.part(mut c: Chat) {
+    c.orders.push(.Stop)
+    c.run += 1
+    c.list.clear()
+    c.asks.clear()
+    c.up = 0
+    c.session = ""
+    c.waiting = false
+    c.loading = false
+    c.asked = false
+    c.go(.Off)
+}
+
 /// Asks the agent to log you in by itself. Only for a login without a program of its own.
 pub fn Chat.log_in(mut c: Chat, n: u64) {
     c.go(.LoggingIn)

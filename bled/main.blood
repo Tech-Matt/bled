@@ -383,7 +383,8 @@ pub fn main() -> u8 {
         // Benchmarks and pictures don't keep a journal, so they can't leave one behind either.
         let a = bled.app.App.new(state.clone(), pid)
         a.paths = if bench || shot { move paths } else { more_paths(paths) }
-        if state is .Some(s) { if !bench && !shot { a.recall_trust("$s/trusted") } }
+        if state is .Some(s) { if !bench && !shot { a.recall_trust("$s/trusted"); a.recent_file = "$s/recent" } }
+        a.home = bled.home.slashes(std.sys.Env.var_non_empty(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? "")
         a.tools = move tools
         // Your own settings would make the numbers of a benchmark impossible to compare.
         if !bench {
@@ -396,6 +397,9 @@ pub fn main() -> u8 {
             a.docs[0].file = name.clone()
             a.set_root(bled.tree.root_of(bled.home.real(name) catch { _ => name.clone() }))
         } else if name == "" { a.set_root(bled.home.real(".") catch { _ => "/" }) }
+        // `bled FOLDER` remembers the project by itself. Otherwise it's only one if it's a git repository, or
+        // every folder you ever opened a file from would end up in the list.
+        if !a.root.is_empty() && (std.sys.Fs.exists("${a.root}/.git") catch { _ => false }) { a.remember_root() }
         // Reading 100 MB takes longer than opening a window, so a big file does both at once. A small
         // one is quicker first, and then a mistake in its name doesn't make a window flash by.
         let win = if bled.disk.is_big(name) {

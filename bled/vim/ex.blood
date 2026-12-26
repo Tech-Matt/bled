@@ -21,7 +21,7 @@ pub enum Ask {
 pub enum Act {
     GoLeft, GoDown, GoUp, GoRight, NextPane, ClosePane, OnlyPane
     NextTab, PrevTab, ToTab { n: u64 }, CloseTab { force: bool }, CloseAsk
-    Tree, Files, Tabs, Config
+    Tree, Files, Tabs, Config, OpenFolder, Recent
     SaveAll, SaveQuitAll, QuitAll { force: bool }
     NewFile, Save, SplitRight, SplitDown, Grep, Palette, Options, Tour
     Bigger, Smaller, NormalSize, Toolbar, Blood, Agent, Wider, Narrower
@@ -116,7 +116,7 @@ fn Vim.command(mut v: Vim, text: str) -> bool {
         "bd" | "bdelete" | "tabc" | "tabclose" => v.act(.CloseTab { force })
         "bn" | "bnext" | "tabn" | "tabnext" => v.act(.NextTab), "bp" | "bprevious" | "bN" | "tabp" | "tabprevious" => v.act(.PrevTab)
         "clo" | "close" => v.act(.ClosePane), "on" | "only" => v.act(.OnlyPane)
-        "ls" | "buffers" | "files" => v.act(.Tabs), "config" => v.act(.Config)
+        "ls" | "buffers" | "files" => v.act(.Tabs), "config" => v.act(.Config), "recent" => v.act(.Recent)
         "options" | "set" => v.act(.Options), "tour" | "help" | "h" => v.act(.Tour), "commands" => v.act(.Palette), "blood" => v.act(.Blood), "agent" => v.act(.Agent), "wider" => v.act(.Wider), "narrower" => v.act(.Narrower)
         "rename" => { if rest.is_empty() { return v.sorry("What's the new name? Use it like :rename name") }; v.ask = .Rename { to: move rest }; true }
         "problems" | "copen" => v.act(.Problems), "trust" => v.act(.Trust), "restart" => v.act(.Restart), "update" => v.act(.Update)
@@ -124,6 +124,7 @@ fn Vim.command(mut v: Vim, text: str) -> bool {
         "vs" | "vsplit" | "vsp" => { v.ask = .Split { down: false, path: move rest }; true }
         "gr" | "grep" => { v.ask = .Grep { text: move rest }; true }
         "q" | "quit" => { v.ask = .Quit { force }; true }
+        "open" if rest.is_empty() => v.act(.OpenFolder), "open" => { v.ask = .Open { path: move rest, force }; true }
         "e" | "edit" => { v.ask = .Open { path: move rest, force }; true }
         "noh" | "nohlsearch" => { v.search.lit = false; true }
         "u" | "undo" => v.undo(1), "red" | "redo" => v.redo(1)

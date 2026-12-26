@@ -46,8 +46,17 @@ each effect on the second page of the options (`Space ,`, then Tab):
 `bled FOLDER` opens a folder and shows its file tree. `bled FILE` opens a single file. Its project is then the git
 repository it belongs to, or its folder if there isn't one.
 
+To switch projects inside Bled, press `Space o` or use the File menu. A box shows the folders next to your project.
+Enter goes into a folder, Backspace goes up, and the first line opens the folder you're in as the project. You can also
+type or paste a path like `~/code/`, and pick a single file. `Space O` lists the projects you had open before.
+
+Opening another project closes the files of the old one, except those with unsaved changes. The agent starts a new
+conversation in the new folder.
+
 | Key | |
 |---|---|
+| `Space o`, `:open` | opens a folder or a file from anywhere |
+| `Space O`, `:recent` | opens a recent project |
 | `Space f` | finds a file by a few letters of its path |
 | `Space /` | finds text in every file, with the same patterns as `/` |
 | `Space *` | the same, for the word under the cursor or the selection |
