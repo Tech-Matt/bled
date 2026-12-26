@@ -11,22 +11,35 @@ import array, base64, html, re, sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
+STATES = {"done": "done", "in progress": "next", None: "later"}
 OPEN, CLOSE = "<!-- from ROADMAP.md -->", "<!-- end of ROADMAP.md -->"
 
 
 def inline(s):
     s = html.escape(s, quote=False)
     s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"`(.+?)`", r"<code>\1</code>", s)
     return re.sub(r"\[(.+?)\]\((.+?)\)", r'<a href="\2">\1</a>', s)
 
 
+def item(s):
+    """One line of a list, which can have a box to tick in front of it."""
+    if s.startswith("[x] "):
+        return f'<li class="ok"><span class="hide">Done: </span>{inline(s[4:])}</li>'
+    if s.startswith("[ ] "):
+        return f'<li class="open">{inline(s[4:])}</li>'
+    return f"<li>{inline(s)}</li>"
+
+
 def blocks(text):
-    """Paragraphs and lists, which is all the roadmap uses."""
+    """Paragraphs, lists and the headings inside a milestone, which is all the roadmap uses."""
     out = []
     for part in text.strip().split("\n\n"):
-        if part.startswith("- "):
+        if part.startswith("### "):
+            out.append(f"<h4>{inline(part[4:].strip())}</h4>")
+        elif part.startswith("- "):
             items = [" ".join(i.split()) for i in re.split(r"^- ", part, flags=re.M)[1:]]
-            out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
+            out.append("<ul>" + "".join(map(item, items)) + "</ul>")
         else:
             out.append(f"<p>{inline(' '.join(part.split()))}</p>")
     return "\n".join(out)
@@ -37,13 +50,13 @@ def roadmap(text):
     steps, rest = [], []
     for part in parts:
         head, body = part.split("\n", 1)
-        m = re.fullmatch(r"(\d+\.\d+): (.+?)(?: \((done|next)\))?", head.strip())
+        m = re.fullmatch(r"(\d+\.\d+): (.+?)(?: \((done|in progress)\))?", head.strip())
         if not m:
             rest.append(f'<div class="run"><h3>{inline(head)}</h3>\n{blocks(body)}</div>')
             continue
         version, name, state = m.groups()
         tag = f' <span class="state">{state}</span>' if state else ""
-        steps.append(f'<li class="{state or "later"}"><h3><b>{version}</b> {inline(name)}{tag}</h3>\n{blocks(body)}</li>')
+        steps.append(f'<li class="{STATES[state]}"><h3><b>{version}</b> {inline(name)}{tag}</h3>\n{blocks(body)}</li>')
     if not steps:
         sys.exit("site: found no milestones in ROADMAP.md")
     first = blocks(intro.split("\n", 1)[1])

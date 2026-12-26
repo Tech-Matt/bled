@@ -123,6 +123,10 @@ h2 { font-size: 1.6rem; margin: 0 0 1.5rem; }
 .steps ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: .3rem 2.5rem; }
 .steps ul li, .run ul li { padding-left: 2ch; text-indent: -2ch; font-size: .95rem; }
 .steps ul li::before, .run ul li::before { content: "- "; color: var(--red); }
+.steps h4 { font-size: 1rem; font-weight: 500; margin: 1.5rem 0 .6rem; }
+.steps ul li.ok, .steps ul li.open { padding-left: 1.75rem; text-indent: 0; position: relative; }
+.steps ul li.ok::before, .steps ul li.open::before { content: ""; position: absolute; left: 0; top: .42em; width: 11px; height: 11px; border: 2px solid var(--soft); }
+.steps ul li.ok::before { border-color: var(--ink); background: var(--ink); background-clip: content-box; padding: 2px; width: 7px; height: 7px; }
 .run { border-top: 1px solid var(--edge); padding-top: 2rem; margin-top: .5rem; }
 .run h3 { font-size: 1.15rem; margin: 0 0 1rem; }
 .run ul { margin-bottom: 1.5rem; max-width: 74ch; }

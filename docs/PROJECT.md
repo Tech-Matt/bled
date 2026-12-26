@@ -202,5 +202,5 @@ Pictures only show their description for now. A file over 1 MB has no preview.
 ## Not there yet
 
 - Creating, renaming and deleting files in the tree. `:w NAME` creates a new file.
-- Resizing panes, replacing in all files, and restoring your last session.
+- Replacing in all files, and restoring your last session.
 - Searching unsaved changes.
