@@ -102,6 +102,10 @@ pub struct App {
     leaving: bool = false
     quit: bool = false
     warned: bool = false
+    /// The last click on the text: how many came right after each other, when and where.
+    clicks: u64 = 0
+    clicked_at: u64 = 0
+    clicked: [f32; 2] = [0.0; 2]
     /// A message that isn't about the last key.
     note: str = ""
     /// Requests for the task that compares files with the last commit, and when to check for new commits again.
@@ -169,7 +173,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), talks: [], places: [], recent: [], sense: Sense.new(), chat_saves: [], pasts: [], fresh: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), talks: [], places: [], recent: [], sense: Sense.new(), chat_saves: [], pasts: [], fresh: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(true), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -382,6 +386,7 @@ pub fn App.use_config(mut a: App, move c: bled.config.Config) {
     a.theme = c.theme.clone()
     a.size_pt = c.font_size
     a.line_h = std.f64.round(c.font_size.to_f64() * 20.0 / 13.0).to_f32()
+    if c.vim != a.conf.vim { a.commands = bled.command.all(c.vim); a.menu = .None }
     a.conf = move c
     a.held.clear()
     a.tail.clear()
@@ -391,6 +396,7 @@ pub fn App.use_config(mut a: App, move c: bled.config.Config) {
 /// The file's own indentation, or else the one from the settings.
 fn App.indent(mut a: App, i: u64) {
     let (tab, spaces) = bled.config.indent_of(a.docs[i].vim.buf.rope) ?? (a.conf.tab, a.conf.spaces)
+    a.docs[i].vim.set_plain(!a.conf.vim)
     a.docs[i].vim.spaces = spaces
     a.docs[i].vim.shift = tab
     // Tabs are as wide as you like them, however deep the levels in this file are.
@@ -425,6 +431,8 @@ pub fn App.next_key(mut a: App) -> Option<u32> {
     loop {
         if a.ready.len() > 0 { return .Some(first(mut a.ready)) }
         if a.held.is_empty() { return .None }
+        // Mappings are about Vim's modes, so without those there's nothing to look up.
+        if !a.conf.vim { return .Some(first(mut a.held)) }
         let d = a.doc()
         let free = !a.is_covered() && !a.tree.has_keys && !a.chat.has_keys && a.docs[d].vim.keys.is_empty()
         let mode = a.docs[d].vim.mode
@@ -506,8 +514,19 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     // `G`, a search and the like count as jumps as well, so Ctrl-O takes you back from those too.
     if a.docs[d].vim.buf.revision == was && a.docs[d].vim.last_jump() != jump { a.remember(a.stop_at(d, head)) }
     a.answer()
+    a.give_back()
+    if a.quit { return }
     a.after()
     a.suggest(k, was)
+}
+
+/// With Vim's keys off, a command from a menu borrows the text. Here it comes back, once the command is done and
+/// all its keys have been typed.
+priv fn App.give_back(mut a: App) {
+    if a.conf.vim { return }
+    for i in 0..a.docs.len() {
+        if a.docs[i].vim.lent && (i != a.doc() || (a.ready.is_empty() && a.docs[i].vim.is_done())) { a.docs[i].vim.take_back() }
+    }
 }
 
 // The finder and the tree.
@@ -621,7 +640,7 @@ fn App.open_short(mut a: App, path: str) -> bool needs { std.sys.Fs } {
 
 priv fn App.tree_key(mut a: App, k: u32) needs { std.sys.Fs } {
     // Space and Ctrl-W mean the same here as in the text, so they go there with whatever follows.
-    if k == ' ' || k == 23 || k == ':' || k == '/' { a.tree.has_keys = false; a.from_tree = k == 23; a.key(k); return }
+    if a.conf.vim && (k == ' ' || k == 23 || k == ':' || k == '/') { a.tree.has_keys = false; a.from_tree = k == 23; a.key(k); return }
     match a.tree.key(k) {
         .None => (), .Leave => { a.tree.has_keys = false }, .Close => { a.tree.on = false; a.tree.has_keys = false }
         .Open { how } => a.open_from_tree(how)
@@ -738,10 +757,24 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
     let .Some(p) = a.pane_at(x, y) else { return false }
     a.focus(p)
     if y < a.panes[p].y { return false }
+    let near = (x - a.clicked[0]) * (x - a.clicked[0]) + (y - a.clicked[1]) * (y - a.clicked[1]) < 16.0
+    a.clicks = if near && a.clicked_at > 0 && a.now < a.clicked_at + AGAIN { a.clicks % 3 + 1 } else { 1 }
+    a.clicked_at = a.now
+    a.clicked = [x, y]
+    if a.clicks > 1 { let d = a.doc(); a.docs[d].vim.pick_at(a.clicks == 3); return true }
     a.point(x, y, false)
     // The marks are thin, so a little beside them is fine too.
     if x - a.panes[p].x < 10.0 && a.scar_here() is .Some(_) { a.at_scar(false); return false }
     true
+}
+
+/// How fast the next click has to come to count as a double click.
+priv const AGAIN: u64 = 400_000_000
+
+/// This point is in the text of the pane with the keys, and not on a button.
+pub fn App.is_text(a: App, x: f32, y: f32) -> bool {
+    if a.spot(x, y) != .None || y >= a.h - BAR_H || x < a.tree_w() || a.pane_at(x, y) != .Some(a.at) { return false }
+    y >= a.panes[a.at].y && !(a.chat.on && x >= a.w - a.chat_w())
 }
 
 /// Puts the cursor where the mouse is, or selects up to there.
@@ -834,6 +867,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .SaveAll => { let _ = a.save_all() }
         .SaveQuitAll => { if a.save_all() { a.leaving = true; a.maybe_leave() } }
         .QuitAll { force } => {
+            if !a.conf.vim && !force { a.close(); return }
             for i in 0..n {
                 if a.docs[i].vim.buf.is_dirty() && !force { a.put(a.at, i); a.note = "There are unsaved changes. :wa saves them all, :qa! throws them away"; return }
             }
@@ -848,7 +882,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .Problems => a.show_issues(), .NextIssue => a.next_issue(false), .PrevIssue => a.next_issue(true)
         .Unsure => { if a.sense.unsure.is_empty() { a.note = "The last rename didn't skip anything" } else { a.show_places(.Places, a.sense.unsure.clone()) } }
         .NextScar => a.next_scar(false), .PrevScar => a.next_scar(true), .ShowScar => a.at_scar(false), .UndoScar => a.at_scar(true)
-        .Update => a.update()
+        .Update => a.update(), .Vim => a.change_option(.Vim, true)
         .Back => a.go_back(true), .Ahead => a.go_back(false), .Trust => a.trust(), .Restart => a.restart_help()
         .Grep => a.open_finder(.Grep, ""), .Palette => a.open_finder(.Commands, "")
         .Options => { a.options.on = true }
@@ -1009,7 +1043,7 @@ priv fn App.compare(mut a: App, i: u64, seen: bled.disk.Stamp) -> bool needs { s
     if stamp == (bled.disk.Stamp {}) { a.docs[i].told = stamp; a.note = "$name was deleted or moved. :w! writes it again"; return true }
     if a.docs[i].vim.buf.is_dirty() { a.docs[i].told = stamp; a.note = "Something else changed $name. :w! replaces it, :e! loads it"; return true }
     // Not in the middle of a command or a word. It gets checked again in a second.
-    if a.docs[i].vim.mode != .Normal || a.docs[i].vim.keys.len() > 0 { return false }
+    if !a.docs[i].vim.is_idle() { return false }
     // An empty file is probably being written right now, so it gets a second to fill up.
     if stamp.len == 0 && a.docs[i].vim.buf.rope.len() > 0 && !a.docs[i].hollow { a.docs[i].hollow = true; return false }
     let was = a.docs[i].vim.buf.now
@@ -1183,8 +1217,12 @@ priv fn App.words(mut a: App) {
     else if a.tip() is .Some(s) { a.status.push(s) }
     else if a.pop_words() is .Some(s) { a.status.push(s) }
     else if a.docs[d].vim.prompt() is .Some(q) {
-        a.status.push_scalar(q.sign)
-        a.status.push(q.text)
+        // Not everyone knows what a colon or a slash is for.
+        if a.conf.vim { a.status.push_scalar(q.sign); a.status.push(q.text) }
+        else if q.sign != ':' { a.status.push("Find: "); a.status.push(q.text) }
+        else if q.text.starts_with("w ") { a.status.push("Save as: "); a.status.push(q.text[2..q.text.len()]) }
+        else if q.text.starts_with("rename ") { a.status.push("New name: "); a.status.push(q.text[7..q.text.len()]) }
+        else { a.status.push("Line or command: "); a.status.push(q.text) }
     } else if !a.note.is_empty() { a.status.push(a.note) }
     else if !a.docs[d].vim.message.is_empty() { a.status.push(a.docs[d].vim.message) }
     else if hunting {
@@ -1194,11 +1232,14 @@ priv fn App.words(mut a: App) {
         a.status.push(if a.docs[d].vim.hunt.more { " left of the first " } else { " left" })
         if a.docs[d].vim.hunt.more { std.text.push_u64(mut a.status, bled.vim.MOST_PREY) }
         a.status.push("   n takes  x skips  a takes all  u goes back")
+        if !a.conf.vim { a.status.push("  Then type or press Enter") }
     }
+    else if !a.conf.vim && a.docs[d].vim.vein { a.status.push("Up takes the block around it, Down goes back in, Left and Right go to the next one, Enter keeps it") }
     else if (a.docs[d].vim.keys.len() == 1 && a.docs[d].vim.keys[0] == ' ') || (a.held.len() == 1 && a.held[0] == ' ') { a.status.push("f files  o open  / search  e tree  b tabs  h hunt  v vein  r rename  d problems  p commands  x close  , options  ? tour") }
     else if a.docs[d].path.is_empty() { a.status.push(if a.docs[d].vim.buf.is_dirty() { "no name yet" } else { "" }) }
     else { a.status.push(a.docs[d].file) }
 
+    if !a.conf.vim { a.status = bled.command.reword(a.status) }
     if a.docs[d].vim.recording != 0 { a.place.push("recording @"); a.place.push_scalar(a.docs[d].vim.recording); a.place.push("   ") }
     if a.docs[d].vim.sels.len() > 1 { std.text.push_u64(mut a.place, a.docs[d].vim.sels.len()); a.place.push(" cursors   ") }
     if a.docs[d].vim.prompt() is .None {

@@ -33,7 +33,7 @@ fn Hunt.new() -> Hunt { Hunt { on: false, prey: [], now: 0, whole: false, more: 
 
 /// Finds `what` between `from` and `to`, letter for letter. With `word`, only where it's a word of
 /// its own. False if it had to stop because there's no room for more.
-priv fn track(r: bled.text.Rope, what: [u8], word: bool, from: u64, to: u64, most: u64, mut out: Vec<Prey>) -> bool {
+fn track(r: bled.text.Rope, what: [u8], word: bool, from: u64, to: u64, most: u64, mut out: Vec<Prey>) -> bool {
     let bite: u64 = 1 << 20
     let buf = std.bytes.Bytes.new()
     let at = from
@@ -161,7 +161,7 @@ fn Vim.hunt_key(mut v: Vim, k: u32) -> Option<bool> {
 }
 
 /// Puts a cursor on everything that was taken, or just on the current one if nothing was.
-priv fn Vim.end_hunt(mut v: Vim) {
+fn Vim.end_hunt(mut v: Vim) {
     v.hunt.on = false
     if v.hunt.count(.Taken) == 0 { v.hunt.prey[v.hunt.now].fate = .Taken }
     let from = v.sels[0].head
@@ -169,10 +169,12 @@ priv fn Vim.end_hunt(mut v: Vim) {
     v.sels.clear()
     for p in v.hunt.prey {
         if p.fate != .Taken { continue }
-        let head = if v.hunt.whole { prev(v.buf.rope, p.to) } else { p.from }
+        // With Vim's keys off, the word is selected, so typing replaces it.
+        let whole = v.hunt.whole || v.plain
+        let head = if whole { prev(v.buf.rope, p.to) } else { p.from }
         v.sels.push(bled.text.Sel { anchor: p.from, head, want: FROM_POS })
     }
-    if v.hunt.whole { v.mode = .Visual }
+    if v.hunt.whole || v.plain { v.mode = .Visual }
     v.marks[MARK_JUMP] = from
     v.hunt.prey.clear()
 }

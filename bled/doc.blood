@@ -59,7 +59,7 @@ pub fn Doc.new(id: u64, state: Option<str>, pid: u32) -> Doc {
 }
 
 /// Nothing opened and nothing typed, so another file can take its place.
-pub fn Doc.is_blank(d: Doc) -> bool { d.path.is_empty() && d.vim.buf.rope.len() == 0 && !d.vim.buf.is_dirty() && d.vim.mode == .Normal }
+pub fn Doc.is_blank(d: Doc) -> bool { d.path.is_empty() && d.vim.buf.rope.len() == 0 && !d.vim.buf.is_dirty() && d.vim.is_idle() }
 
 /// Takes in a file that's been read, and brings back what a crash left unsaved.
 pub fn Doc.take(mut d: Doc, name: str, move f: bled.disk.Loaded) needs { std.sys.Fs } {
@@ -205,6 +205,8 @@ pub fn Doc.write(mut d: Doc, name: str, force: bool) -> bool needs { std.sys.Fs 
         d.vim.buf.log.on = true
         d.track(false)
     }
+    d.vim.breathe()
+    d.settle()
     d.flush()
     let bytes = bled.disk.to_disk(d.vim.buf.rope, d.ends)
     d.jobs.push(.Save { path: move path, bytes: bytes.into_vec(), own, text_len: d.vim.buf.rope.len() })

@@ -22,6 +22,31 @@ the file as it is, comments included.
 The start screen is animated at 28 frames per second. It stops 30 seconds after your last key press or mouse
 movement, and whenever another window has focus. `animation = false` turns the animation off.
 
+## Without Vim's keys
+
+The first line in the options switches Vim's keys off. So does `:vim`, the Modes menu, or `vim_keys = false` in the
+settings. Letters are then typed, and the rest works like in most editors:
+
+| Keys | |
+|---|---|
+| Shift with an arrow, Home or End | selects. With Ctrl it goes by words |
+| `Ctrl-C`, `Ctrl-X`, `Ctrl-V` | copy, cut and paste. With nothing selected they take the whole line |
+| `Ctrl-Z`, `Ctrl-Y` | undo and redo |
+| `Ctrl-F`, `F3`, `Ctrl-H` | find, find the next one, replace |
+| `Ctrl-D` | selects the word, and then the next place with the same text too |
+| `Ctrl-Shift-L`, `Ctrl-Shift-H` | selects every place with this word, or lets you pick them (Hunt) |
+| `Ctrl-B`, then the arrows | selects blocks of code (Vein) |
+| `Tab`, `Shift-Tab` | indent the selected lines, or take a level away |
+| `Alt-Up`, `Alt-Down` | moves the line. With Shift too it makes a copy, and with Ctrl it adds a cursor |
+| `Ctrl-P`, `Ctrl-O`, `Ctrl-E` | find a file, open a folder, list the open files |
+| `Ctrl-G` | goes to a line. Any command that starts with `:` works there too, without the `:` |
+| `F12`, `Shift-F12`, `F2`, `Ctrl-K` | definition, everywhere it's used, rename, what this is |
+
+On a Mac it's Command instead of Ctrl, and Option with the arrows goes by words. The menus show these shortcuts too.
+Macros and Aim need Vim's keys, and so do your own keys from `[keys]`.
+
+A double click selects a word and a third click the line, with or without Vim's keys.
+
 ## The blood
 
 The cursor, selections and search matches are drawn like smudged ink. The cursor drips when you stop typing, long

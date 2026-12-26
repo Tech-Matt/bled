@@ -81,7 +81,10 @@ fn Vim.selected(v: Vim, mode: Mode) -> Vec<Range> {
     for i in 0..v.sels.len() {
         let s = v.sels[i]
         let (a, b) = (low(s), high(s))
-        if mode == .VisualLine {
+        if mode == .Insert {
+            // The selection of someone who doesn't use Vim's keys.
+            out.push(Range { from: a, to: b, cur: a, ok: true, sel: i })
+        } else if mode == .VisualLine {
             let g = whole(r, r.line_of(a), r.line_of(b), a)
             // Selected downwards, the cursor goes to the start of the line. Upwards, it's already on
             // the first line and stays where it is.

@@ -149,12 +149,17 @@ fn before_sign(text: str, sign: u32) -> str {
     text.clone()
 }
 
+/// What was typed after the `/`. With Vim's keys off it's just text, so `a/b` and `f(x)` find exactly that.
+fn Vim.wanted(v: Vim, text: str, sign: u32) -> str { if v.plain { text.clone() } else { before_sign(text, sign) } }
+
+priv fn Vim.pattern(v: Vim, text: str) -> Option<regex.Matcher> { if v.plain && !text.is_empty() { compile(quote(text)) } else { compile(text) } }
+
 /// Makes `text` what `n` looks for. An empty one keeps the last, so `//` searches again.
 fn Vim.look_for(mut v: Vim, text: str, back: bool) -> bool {
     v.search.back = back
     v.search.lit = true
     if text.is_empty() { return v.search.found.len() > 0 }
-    let .Some(m) = compile(text) else { return false }
+    let .Some(m) = v.pattern(text) else { return false }
     v.search.text = text.clone()
     v.search.found = [move m]
     true
@@ -183,7 +188,7 @@ fn Vim.look_for_word(mut v: Vim, back: bool, loose: bool) -> bool {
 pub fn Vim.trial(v: Vim) -> Option<regex.Matcher> {
     let .Some(p) = v.prompt() else { return .None }
     if p.sign == ':' { return .None }
-    compile(before_sign(p.text, p.sign))
+    v.pattern(v.wanted(p.text, p.sign))
 }
 
 /// How far a search looks while it's still being typed. Enter looks everywhere, but going through

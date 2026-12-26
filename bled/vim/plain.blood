@@ -1,0 +1,584 @@
+/// Editing without Vim's keys, for people who switched them off: letters are typed, Shift with an arrow selects,
+/// and Ctrl-C copies.
+///
+/// It's the same engine, so undo, several cursors and the clipboard are shared. A selection goes from `anchor` up to
+/// `head` and doesn't include the letter after it, like in other editors. The commands in the menus are still Vim
+/// commands. For those the text is lent to the normal mode, and it comes back as soon as the command is done.
+namespace bled.vim
+
+// These go on top of a key, because Shift with an arrow has no number of its own.
+pub const SHIFT: u32 = 0x200000
+/// Ctrl with a key that isn't a letter. On a Mac it's Option.
+pub const WORD: u32 = 0x400000
+pub const ALT: u32 = 0x800000
+
+/// What's being typed or deleted right now. One undo takes back one of these, which is about a word.
+@derive(Copy, Eq)
+enum Run { None, Letters, Blanks, Rubbing, Deleting }
+
+/// Switches Vim's keys off or on again.
+pub fn Vim.set_plain(mut v: Vim, on: bool) {
+    if v.plain == on { return }
+    v.rest()
+    v.plain = on
+    v.lent = false
+    v.mode = if on { .Insert } else { .Normal }
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, v.sels[i].head, on)) }
+}
+
+/// Something is selected, in either way of editing.
+pub fn Vim.has_selection(v: Vim) -> bool { v.is_visual() || v.picks() }
+
+/// Something is selected and Vim's keys are off.
+fn Vim.picks(v: Vim) -> bool {
+    if !v.plain || v.lent { return false }
+    for s in v.sels { if s.anchor != s.head { return true } }
+    false
+}
+
+/// Nothing is half done: no command, no insert mode, no typing that isn't in the history yet.
+pub fn Vim.is_idle(v: Vim) -> bool {
+    if v.plain { return !v.lent && !v.buf.is_open }
+    v.mode == .Normal && v.keys.is_empty()
+}
+
+// Lending the text to normal mode and back.
+
+/// From here on the keys are Vim commands, until `take_back`. A selection stays one.
+pub fn Vim.lend(mut v: Vim) {
+    if !v.plain || v.lent { return }
+    v.pause()
+    v.home = v.sels.clone()
+    let picked = v.picks()
+    v.lent = true
+    v.sought = false
+    v.mode = if picked { .Visual } else { .Normal }
+    for i in 0..v.sels.len() {
+        let s = v.sels[i]
+        if !picked { v.put_cursor(i, resting(v.buf.rope, s.head, false)); continue }
+        // Vim's selection has its last letter under the cursor, and ours ends in front of the next one.
+        let (a, b) = (low(s), if s.head == s.anchor { s.head } else { prev(v.buf.rope, high(s)) })
+        v.sels[i] = if s.head >= s.anchor { bled.text.Sel { anchor: a, head: b, want: FROM_POS } } else { bled.text.Sel { anchor: b, head: a, want: FROM_POS } }
+    }
+    v.lent_sels = v.sels.clone()
+    v.lent_at = v.buf.revision
+}
+
+/// The command is finished, and nothing waits for another key.
+pub fn Vim.is_done(v: Vim) -> bool { v.keys.is_empty() && v.typing_at == NOWHERE && !v.hunt.on && !v.vein }
+
+/// The command is over, so letters are typed again. What it selected stays selected.
+pub fn Vim.take_back(mut v: Vim) {
+    if !v.lent { return }
+    v.keys.clear()
+    v.typing_at = NOWHERE
+    v.hunt.on = false
+    v.vein = false
+    v.buf.commit(v.sels.view_of())
+    v.ins.starts.clear()
+    v.ins.reg_next = false
+    v.ins.fresh_indent = false
+    let r = v.buf.rope
+    // Normal mode can't stand behind the last letter of a line. If nothing happened, the cursor goes back there.
+    if v.buf.revision == v.lent_at && v.sels.view_of() == v.lent_sels.view_of() && !v.is_visual() { v.sels = v.home.clone() }
+    else if v.mode == .VisualBlock {
+        let rows = v.selected(.VisualBlock)
+        v.sels.clear()
+        for g in rows { v.sels.push(bled.text.Sel { anchor: g.from, head: g.to, want: FROM_POS }) }
+    } else if v.is_visual() {
+        for i in 0..v.sels.len() {
+            let s = v.sels[i]
+            let lines = v.mode == .VisualLine
+            let a = if lines { line_start(r, low(s)) } else { low(s) }
+            let b = if lines { std.num.min(line_end(r, high(s)) + 1, r.len()) } else if high(s) < r.len() { next(r, high(s)) } else { r.len() }
+            v.sels[i] = if s.head >= s.anchor { bled.text.Sel { anchor: a, head: b, want: FROM_POS } } else { bled.text.Sel { anchor: b, head: a, want: FROM_POS } }
+        }
+    } else if v.sought && v.sels.len() == 1 && v.search.found.len() > 0 {
+        // A search ends with what it found selected, so typing replaces it.
+        let at = v.sels[0].head
+        if find_ahead(r, v.search.found[0], at, at + 1, mut v.search.scratch) is .Some(s) {
+            if s.lo == at { v.sels[0] = bled.text.Sel { anchor: s.lo, head: s.hi, want: FROM_POS } }
+        }
+    }
+    v.lent = false
+    v.mode = .Insert
+    v.merge()
+}
+
+/// A key while the text is lent, for the two modes that go on for a while. None if normal mode should have it.
+///
+/// Hunt and Vein only keep the keys the status bar shows. Any other one ends them and does what it always does, so
+/// you can type right after picking the matches.
+priv fn Vim.lent_key(mut v: Vim, k: u32) -> Option<bool> {
+    let ours = if v.hunt.on { k == 'n' || k == 'x' || k == 'a' || k == 'u' || k == ENTER || k == ESC || k == K_UP || k == K_DOWN }
+        else if v.vein && v.keys.is_empty() { k >= K_LEFT && k <= K_DOWN } else { true }
+    if ours { return .None }
+    if v.hunt.on { v.end_hunt() }
+    v.take_back()
+    .Some(k == ENTER || v.plain_key(k))
+}
+
+// Keys.
+
+/// One key with Vim's keys switched off.
+fn Vim.plain_key(mut v: Vim, k: u32) -> bool {
+    if v.lent { if v.lent_key(k) is .Some(ok) { return ok }; return v.feed(k) }
+    let fresh = v.ins.fresh_indent
+    if k >= 32 && k <= 0x10ffff && k != DEL {
+        v.run_on(if k == ' ' { .Blanks } else { .Letters })
+        v.ins.fresh_indent = false
+        let text = std.text.from_scalar(k)
+        each_back(mut v, { mut w, i => w.swap_in(i, text) })
+        return true
+    }
+    let base = k & 0x1fffff
+    let (shift, word, alt) = ((k & SHIFT) != 0, (k & WORD) != 0, (k & ALT) != 0)
+    if base >= K_LEFT && base <= K_PAGE_DOWN && base != K_DELETE {
+        if alt && (base == K_UP || base == K_DOWN) { return if word { v.add_caret(base == K_UP) } else { v.move_lines(base == K_UP, shift) } }
+        v.plain_move(base, word, shift)
+        return true
+    }
+    match base {
+        ENTER => {
+            v.pause_as(fresh)
+            v.buf.begin(v.sels.view_of())
+            // With Ctrl the new line comes after this one, wherever the cursor is.
+            if word { for i in 0..v.sels.len() { v.put_cursor(i, line_end(v.buf.rope, v.sels[i].head)) } }
+            each_back(mut v, { mut w, i => { w.swap_in(i, ""); w.break_line(i, fresh) } })
+            v.run = .Letters
+            true
+        }
+        BACK | DEL => { v.run_on(.Rubbing); v.ins.fresh_indent = false; each_back(mut v, { mut w, i => w.wipe(i, true, word) }); true }
+        K_DELETE => { v.run_on(.Deleting); v.ins.fresh_indent = false; each_back(mut v, { mut w, i => w.wipe(i, false, word) }); true }
+        9 => v.plain_tab(shift)
+        ESC => {
+            v.pause()
+            v.search.lit = false
+            let m = v.main()
+            v.sels = [v.sels[m]]
+            v.put_cursor(0, v.sels[0].head)
+            true
+        }
+        _ => v.plain_command(base, shift)
+    }
+}
+
+/// Ctrl with a letter.
+priv fn Vim.plain_command(mut v: Vim, base: u32, shift: bool) -> bool {
+    if base == ctrl('c') { return v.plain_copy(false) }
+    if base == ctrl('x') { return v.plain_copy(true) }
+    if base == ctrl('v') { return v.plain_paste() }
+    if base == ctrl('z') { return v.plain_undo(shift) }
+    if base == ctrl('y') { return v.plain_undo(true) }
+    if base == ctrl('d') { return v.pick_next() }
+    if base == ctrl('a') { v.pause(); v.sels = [bled.text.Sel { anchor: 0, head: v.buf.rope.len(), want: FROM_POS }]; return true }
+    if base == ctrl('l') {
+        v.pause()
+        for i in 0..v.sels.len() {
+            let r = v.buf.rope
+            let s = v.sels[i]
+            v.sels[i] = bled.text.Sel { anchor: line_start(r, low(s)), head: std.num.min(line_end(r, high(s)) + 1, r.len()), want: FROM_POS }
+        }
+        v.merge()
+        return true
+    }
+    if base == ctrl('k') && shift {
+        v.pause()
+        v.buf.begin(v.sels.view_of())
+        v.cut_lines()
+        v.pause()
+        return true
+    }
+    // Ctrl-Space asks for suggestions, and the app does the rest.
+    base == K_ASK
+}
+
+// History.
+
+/// Goes on with a word, or starts a new step of history if this is something else.
+priv fn Vim.run_on(mut v: Vim, what: Run) {
+    // The blank after a word belongs to it. The next letter starts another word.
+    let same = v.run == what || (v.run == .Letters && what == .Blanks)
+    if !same || v.picks() { v.buf.commit(v.sels.view_of()) }
+    v.buf.begin(v.sels.view_of())
+    v.run = what
+}
+
+/// Finishes what was being typed. A line with nothing but the indentation we put there becomes empty.
+pub fn Vim.pause(mut v: Vim) { v.pause_as(false) }
+
+priv fn Vim.pause_as(mut v: Vim, keep: bool) {
+    if v.ins.fresh_indent && !keep && v.buf.is_open {
+        each_back(mut v, { mut w, i => {
+            let at = w.sels[i].head
+            let start = line_start(w.buf.rope, at)
+            if start < at && first_text(w.buf.rope, at) == at && at_eol(w.buf.rope, at) { w.edit(start, at, ""); w.put_cursor(i, start) }
+        } })
+    }
+    v.ins.fresh_indent = false
+    v.buf.commit(v.sels.view_of())
+    v.run = .None
+}
+
+/// Puts everything typed so far into the history, so a save knows which step it saved. Typing goes on.
+pub fn Vim.breathe(mut v: Vim) {
+    if v.plain && !v.lent { v.pause(); return }
+    if !v.buf.is_open { return }
+    v.buf.commit(v.sels.view_of())
+    v.buf.begin(v.sels.view_of())
+}
+
+priv fn Vim.plain_undo(mut v: Vim, again: bool) -> bool {
+    v.pause()
+    let .Some(sels) = (if again { v.buf.redo() } else { v.buf.undo() }) else { return v.sorry(if again { "Nothing to redo" } else { "Nothing to undo" }) }
+    if sels.len() > 0 { v.sels = move sels }
+    let end = v.buf.rope.len()
+    for i in 0..v.sels.len() {
+        let s = v.sels[i]
+        v.sels[i] = bled.text.Sel { anchor: std.num.min(s.anchor, end), head: std.num.min(s.head, end), want: FROM_POS }
+    }
+    v.merge()
+    true
+}
+
+// Editing.
+
+/// Runs `f` for each cursor, the last one first. The end of its selection counts too, not only the cursor.
+priv fn each_back(mut v: Vim, f: |mut Vim, u64|) {
+    v.hold_back()
+    let i = v.sels.len()
+    while i > 0 { i -= 1; v.in_front(high(v.sels[i]) + 1); f(mut v, i) }
+    v.catch_up()
+    v.merge()
+}
+
+/// Puts `text` in place of what's selected.
+priv fn Vim.swap_in(mut v: Vim, i: u64, text: [u8]) {
+    let (a, b) = (low(v.sels[i]), high(v.sels[i]))
+    if a == b && text.len == 0 { return }
+    v.edit(a, b, text)
+    v.put_cursor(i, a + text.len)
+}
+
+/// Backspace and Delete: the selection if there is one, and otherwise a letter or a word.
+priv fn Vim.wipe(mut v: Vim, i: u64, back: bool, word: bool) {
+    let r = v.buf.rope
+    let at = v.sels[i].head
+    if v.sels[i].anchor != at { v.swap_in(i, ""); return }
+    if !back {
+        if at >= r.len() { return }
+        v.edit(at, if word { word_right(r, at) } else { next(r, at) }, "")
+        v.put_cursor(i, at)
+        return
+    }
+    if at == 0 { return }
+    let from = if word { word_left(r, at) } else { prev(r, at) }
+    let start = line_start(r, at)
+    // In front of the text, one Backspace takes a whole level of indentation.
+    if !word && v.spaces && at > start && first_text(r, at) >= at && r.byte(at - 1) == ' ' {
+        let n = (column(r, at, v.tab) - 1) % v.shift + 1
+        from = at
+        while from > start && at - from < n && r.byte(from - 1) == ' ' { from -= 1 }
+    }
+    v.edit(from, at, "")
+    v.put_cursor(i, from)
+}
+
+/// Tab indents if whole lines are selected, or a piece of more than one. Shift-Tab always takes a level away.
+priv fn Vim.plain_tab(mut v: Vim, back: bool) -> bool {
+    let many = back
+    for s in v.sels { if v.buf.rope.line_of(low(s)) != v.buf.rope.line_of(high(s)) { many = true } }
+    v.pause()
+    v.buf.begin(v.sels.view_of())
+    if many {
+        let lines = v.touched()
+        let n = lines.len()
+        while n > 0 {
+            n -= 1
+            // An insertion pushes along what stands right there, and the selection has to keep the start of its line.
+            let starts: Vec<bool> = []
+            for s in v.sels { starts.push(s.anchor != s.head && low(s) == v.buf.rope.line_start(lines[n])) }
+            v.shift_line(lines[n], !back, 1)
+            for i in 0..v.sels.len() {
+                if !starts[i] { continue }
+                let at = v.buf.rope.line_start(lines[n])
+                if v.sels[i].anchor < v.sels[i].head { v.sels[i].anchor = at } else { v.sels[i].head = at }
+            }
+        }
+    } else { each_back(mut v, { mut w, i => { w.swap_in(i, ""); w.type_tab(i) } }) }
+    v.pause()
+    true
+}
+
+/// The lines with a cursor or a selection on them, each one once. A selection that ends at the start of a line
+/// doesn't touch that one.
+priv fn Vim.touched(v: Vim) -> Vec<u64> {
+    let r = v.buf.rope
+    let out: Vec<u64> = []
+    for s in v.sels {
+        let to = r.line_of(high(s))
+        if s.anchor != s.head && at_bol(r, high(s)) { to -= 1 }
+        for l in r.line_of(low(s))..(to + 1) { if out.is_empty() || out[out.len() - 1] < l { out.push(l) } }
+    }
+    out
+}
+
+/// Takes out every line that's touched.
+priv fn Vim.cut_lines(mut v: Vim) {
+    let lines = v.touched()
+    let n = lines.len()
+    while n > 0 {
+        n -= 1
+        let r = v.buf.rope
+        let (a, b) = (r.line_start(lines[n]), r.line_end(lines[n]))
+        // The last line has no break of its own, so the one in front of it goes.
+        if b < r.len() { v.edit(a, b + 1, "") } else { v.edit(if a > 0 { a - 1 } else { 0 }, b, "") }
+    }
+    for i in 0..v.sels.len() { v.put_cursor(i, line_start(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()))) }
+    v.merge()
+}
+
+/// Copies or cuts what's selected, or the whole line if nothing is.
+priv fn Vim.plain_copy(mut v: Vim, cut: bool) -> bool {
+    let whole = !v.picks()
+    v.pause()
+    let parts: Vec<std.bytes.Bytes> = []
+    if whole {
+        for l in v.touched() {
+            let b = std.bytes.Bytes.new()
+            v.buf.rope.read(v.buf.rope.line_start(l), v.buf.rope.line_end(l), mut b)
+            b.push_str("\n")
+            parts.push(move b)
+        }
+    } else {
+        for s in v.sels {
+            if s.anchor == s.head { continue }
+            let b = std.bytes.Bytes.new()
+            v.buf.rope.read(low(s), high(s), mut b)
+            parts.push(move b)
+        }
+    }
+    v.save(CLIP, move parts, if whole { .Lines } else { .Chars }, false)
+    v.whole_copy = whole
+    if !cut { return true }
+    v.buf.begin(v.sels.view_of())
+    if whole { v.cut_lines() } else { each_back(mut v, { mut w, i => w.swap_in(i, "") }) }
+    v.pause()
+    true
+}
+
+/// A line that was copied without selecting it goes above this one. Everything else goes where the cursor is.
+priv fn Vim.plain_paste(mut v: Vim) -> bool {
+    if v.regs[CLIP].parts.len() == 0 { return v.sorry("Nothing to paste yet") }
+    v.pause()
+    v.buf.begin(v.sels.view_of())
+    let n = v.sels.len()
+    let whole = v.whole_copy
+    each_back(mut v, { mut w, i => {
+        let text = w.text_of(CLIP, i, n)
+        let at = w.sels[i].head
+        if whole && w.sels[i].anchor == at {
+            let start = line_start(w.buf.rope, at)
+            w.edit(start, start, text.view_of())
+            w.put_cursor(i, at + text.len())
+        } else { w.swap_in(i, text.view_of()) }
+    } })
+    v.pause()
+    true
+}
+
+/// Moves the selected lines up or down by one, or puts a copy of them there.
+priv fn Vim.move_lines(mut v: Vim, up: bool, copy: bool) -> bool {
+    v.pause()
+    let m = v.main()
+    v.sels = [v.sels[m]]
+    let lines = v.touched()
+    let r = v.buf.rope
+    let (first, last) = (lines[0], lines[lines.len() - 1])
+    let s = v.sels[0]
+    if !copy && (if up { first == 0 } else { last + 1 >= r.line_count() }) { return false }
+    let block = std.bytes.Bytes.new()
+    r.read(r.line_start(first), r.line_end(last), mut block)
+    v.buf.begin(v.sels.view_of())
+    let by: i64 = 0
+    if copy {
+        let at = r.line_start(first)
+        block.push_str("\n")
+        by = if up { 0 } else { block.len().to_i64() }
+        v.edit(at, at, block.view_of())
+    } else {
+        let other = std.bytes.Bytes.new()
+        let l = if up { first - 1 } else { last + 1 }
+        let (from, to) = (r.line_start(std.num.min(l, first)), r.line_end(std.num.max(l, last)))
+        r.read(r.line_start(l), r.line_end(l), mut other)
+        by = other.len().to_i64() + 1
+        if up { by = 0 - by; block.push_str("\n"); block.push_bytes(other.view_of()) } else { other.push_str("\n"); other.push_bytes(block.view_of()) }
+        v.edit(from, to, if up { block.view_of() } else { other.view_of() })
+    }
+    let end = v.buf.rope.len()
+    v.sels = [bled.text.Sel { anchor: std.num.min((s.anchor.to_i64() + by).to_u64(), end), head: std.num.min((s.head.to_i64() + by).to_u64(), end), want: s.want }]
+    v.pause()
+    true
+}
+
+// Moving and selecting.
+
+/// Drops the selection and stands at its start, so that a search doesn't skip what's selected now.
+pub fn Vim.fold(mut v: Vim) {
+    if !v.plain || v.lent { return }
+    v.pause()
+    for i in 0..v.sels.len() { v.put_cursor(i, low(v.sels[i])) }
+}
+
+priv fn Vim.plain_move(mut v: Vim, key: u32, word: bool, keep: bool) {
+    v.pause()
+    let r = v.buf.rope
+    let last = r.line_count() - 1
+    let tall = key == K_UP || key == K_DOWN || key == K_PAGE_UP || key == K_PAGE_DOWN
+    let step = if key == K_PAGE_UP || key == K_PAGE_DOWN { std.num.max(v.rows, 2) - 1 } else { 1 }
+    for i in 0..v.sels.len() {
+        let s = v.sels[i]
+        let at = s.head
+        let line = r.line_of(at)
+        // Without Shift, an arrow goes to that end of the selection and no further.
+        let drop = s.anchor != at && !keep && !word
+        let want = if s.want == FROM_POS { column(r, at, v.tab) } else { s.want }
+        let to = match key {
+            K_LEFT => if drop { low(s) } else if at == 0 { 0 } else if word { word_left(r, at) } else { prev(r, at) }
+            K_RIGHT => if drop { high(s) } else if at >= r.len() { r.len() } else if word { word_right(r, at) } else { next(r, at) }
+            K_UP | K_PAGE_UP => if line == 0 { 0 } else { at_column(r, if line > step { line - step } else { 0 }, want, true, v.tab) }
+            K_DOWN | K_PAGE_DOWN => if line == last { r.len() } else { at_column(r, std.num.min(line + step, last), want, true, v.tab) }
+            // Home goes to the first letter, and from there to the edge.
+            K_HOME => if word { 0 } else { let t = first_text(r, at); if t == at { line_start(r, at) } else { t } }
+            _ => if word { r.len() } else { line_end(r, at) }
+        }
+        v.sels[i] = bled.text.Sel { anchor: if keep { s.anchor } else { to }, head: to, want: if tall { want } else { FROM_POS } }
+    }
+    v.merge()
+}
+
+/// The start of the word before `at`.
+priv fn word_left(r: bled.text.Rope, at: u64) -> u64 {
+    let i = at
+    while i > 0 && kind(r, prev(r, i), false) == 0 { i = prev(r, i) }
+    if i == 0 { 0 } else { run_start(r, prev(r, i), false) }
+}
+
+/// The end of the word after `at`.
+priv fn word_right(r: bled.text.Rope, at: u64) -> u64 {
+    let i = at
+    while i < r.len() && kind(r, i, false) == 0 { i = next(r, i) }
+    if i >= r.len() { r.len() } else { run_end(r, i, false) }
+}
+
+/// Sorts the selections and makes one of those that touch each other, which happens when two cursors meet.
+priv fn Vim.merge(mut v: Vim) {
+    if v.sels.len() < 2 || v.late.on { return }
+    v.tidy()
+    let kept: u64 = 0
+    for i in 1..v.sels.len() {
+        let (a, b) = (v.sels[kept], v.sels[i])
+        let lone = a.anchor == a.head || b.anchor == b.head
+        if low(b) > high(a) || (low(b) == high(a) && !lone) { kept += 1; v.sels[kept] = b; continue }
+        let (from, to) = (low(a), std.num.max(high(a), high(b)))
+        let back = if a.anchor == a.head { b.head < b.anchor } else { a.head < a.anchor }
+        v.sels[kept] = bled.text.Sel { anchor: if back { to } else { from }, head: if back { from } else { to }, want: b.want }
+    }
+    v.sels.truncate(kept + 1)
+}
+
+/// Another cursor on the line above the first one or below the last one.
+priv fn Vim.add_caret(mut v: Vim, up: bool) -> bool {
+    v.pause()
+    let r = v.buf.rope
+    let s = v.sels[if up { 0 } else { v.sels.len() - 1 }]
+    let line = r.line_of(s.head)
+    if if up { line == 0 } else { line + 1 >= r.line_count() } { return false }
+    let want = if s.want == FROM_POS { column(r, s.head, v.tab) } else { s.want }
+    let at = at_column(r, if up { line - 1 } else { line + 1 }, want, true, v.tab)
+    v.sels.push(bled.text.Sel { anchor: at, head: at, want })
+    v.merge()
+    v.bring(at)
+    true
+}
+
+/// Selects the word, and after that the next place with the same text, together with the ones before.
+priv fn Vim.pick_next(mut v: Vim) -> bool {
+    v.pause()
+    let r = v.buf.rope
+    if !v.picks() {
+        for i in 0..v.sels.len() {
+            let at = v.sels[i].head
+            // Right behind a word still means that word.
+            let from = if at > 0 && kind(r, at, false) < 2 && kind(r, prev(r, at), false) >= 2 { prev(r, at) } else { at }
+            if near_word(r, from) is .Some(w) { v.sels[i] = bled.text.Sel { anchor: w.lo, head: w.hi, want: FROM_POS } }
+        }
+        v.merge()
+        return true
+    }
+    let end = v.sels[v.sels.len() - 1]
+    let what = std.bytes.Bytes.new()
+    r.read(low(end), high(end), mut what)
+    if what.is_empty() { return false }
+    let hits: Vec<Prey> = []
+    let _ = track(r, what.view_of(), false, high(end), r.len(), 1, mut hits)
+    if hits.is_empty() {
+        // Around the end of the file, to the first one that isn't selected yet.
+        let _ = track(r, what.view_of(), false, 0, low(end), v.sels.len() + 1, mut hits)
+        let k: u64 = 0
+        while k < hits.len() {
+            let taken = false
+            for s in v.sels { if low(s) < hits[k].to && high(s) > hits[k].from { taken = true } }
+            if !taken { break }
+            k += 1
+        }
+        if k == hits.len() { return v.sorry("That's all of them") }
+        hits = [hits[k]]
+    }
+    let p = hits[0]
+    v.sels.push(bled.text.Sel { anchor: p.from, head: p.to, want: FROM_POS })
+    v.merge()
+    v.bring(p.from)
+    true
+}
+
+/// Scrolls to a cursor that isn't the first one, since the view only follows the one it already sees.
+priv fn Vim.bring(mut v: Vim, at: u64) {
+    let line = v.buf.rope.line_of(at)
+    if line < v.top || line >= v.top + v.rows { v.top = if line > v.rows / 2 { line - v.rows / 2 } else { 0 } }
+}
+
+/// A click puts the cursor there, and dragging selects up to there.
+fn Vim.plain_click(mut v: Vim, line: u64, col: u64, drag: bool) {
+    v.take_back()
+    v.pause()
+    let r = v.buf.rope
+    let at = at_column(r, std.num.min(line, r.line_count() - 1), col, true, v.tab)
+    v.sels.truncate(1)
+    if drag { v.sels[0].head = at; v.sels[0].want = FROM_POS } else { v.put_cursor(0, at) }
+}
+
+/// A second click takes the word, and a third the line.
+pub fn Vim.pick_at(mut v: Vim, line: bool) {
+    // Whatever was half done ends here, a selection in Vim's way included.
+    if v.plain { v.pause() } else { v.rest() }
+    let r = v.buf.rope
+    let at = v.sels[0].head
+    if v.plain {
+        let (lo, hi) = if line { (line_start(r, at), std.num.min(line_end(r, at) + 1, r.len())) } else { (run_start(r, at, false), run_end(r, at, false)) }
+        v.sels = [bled.text.Sel { anchor: lo, head: hi, want: FROM_POS }]
+        return
+    }
+    if at_eol(r, at) && !line { return }
+    v.mode = if line { .VisualLine } else { .Visual }
+    if !line { v.sels = [bled.text.Sel { anchor: run_start(r, at, false), head: prev(r, run_end(r, at, false)), want: FROM_POS }] }
+}
+
+/// The part of a line that's selected, in columns.
+fn Vim.plain_lit(v: Vim, i: u64, line: u64) -> Option<regex.Span> {
+    let r = v.buf.rope
+    let (a, b) = (low(v.sels[i]), high(v.sels[i]))
+    let (start, end) = (r.line_start(line), r.line_end(line))
+    if a == b || b <= start || a > end { return .None }
+    .Some(regex.Span { lo: if a <= start { 0 } else { column(r, a, v.tab) }, hi: if b > end { FAR } else { column(r, b, v.tab) } })
+}

@@ -5,6 +5,7 @@ namespace bled.vim
 /// `selected` knows the same thing, but for a whole file at once, which is too slow to do for every frame. The
 /// painter calls this one for each line on screen.
 pub fn Vim.lit(v: Vim, i: u64, line: u64) -> Option<regex.Span> {
+    if v.plain && !v.lent { return v.plain_lit(i, line) }
     if !v.is_visual() { return .None }
     let r = v.buf.rope
     let s = v.sels[i]
@@ -29,6 +30,7 @@ pub fn Vim.cursor_width(v: Vim, i: u64, col: u64) -> u64 { cell(v, v.sels[i].hea
 
 /// A click: one cursor, right there. With `drag`, the text from the last click to here is selected.
 pub fn Vim.click(mut v: Vim, line: u64, col: u64, drag: bool) {
+    if v.plain { v.plain_click(line, col, drag); return }
     let r = v.buf.rope
     let typing = v.mode == .Insert || v.mode == .Replace
     let at = at_column(r, std.num.min(line, r.line_count() - 1), col, typing || drag, v.tab)
@@ -73,6 +75,7 @@ pub fn Vim.first_near(v: Vim, start: u64) -> u64 {
 /// True if `k` is about to use the system clipboard, so its text has to be put in first. Asking for
 /// it means a trip to another program, so we don't do that for every key.
 pub fn Vim.wants_clip(v: Vim, k: u32) -> bool {
+    if v.plain && !v.lent { return k == ctrl('v') || k == (ctrl('v') | SHIFT) }
     if k != '+' && k != '*' { return false }
     if v.mode == .Insert || v.mode == .Replace { return v.ins.reg_next }
     v.typing_at == NOWHERE && v.keys.len() > 0 && v.keys[v.keys.len() - 1] == '"'
@@ -88,6 +91,7 @@ pub fn Vim.set_clip(mut v: Vim, text: str) {
     // does, like that it was a block.
     if v.regs[CLIP].parts.len() > 0 && std.bytes.eq(v.text_of(CLIP, 0, 1).view_of(), bytes.view_of()) { return }
     let lines = bytes.len() > 0 && bytes.view_of()[bytes.len() - 1] == '\n'
+    v.whole_copy = false
     v.regs[CLIP].parts = [move bytes]
     v.regs[CLIP].shape = if lines { .Lines } else { .Chars }
 }
@@ -98,7 +102,9 @@ pub fn Vim.clip(v: Vim) -> str { std.text.from_utf8_lossy(v.text_of(CLIP, 0, 1).
 pub fn Vim.swap(mut v: Vim, move buf: bled.text.Buffer) {
     v.buf = move buf
     v.sels = [bled.text.Sel { want: FROM_POS }]
-    v.mode = .Normal
+    v.mode = if v.plain { .Insert } else { .Normal }
+    v.lent = false
+    v.run = .None
     v.hunt.on = false
     v.vein = false
     v.wounds.clear()
@@ -150,7 +156,7 @@ pub fn Vim.absorb(mut v: Vim, new: bled.text.Rope, cuts: [bled.text.Cut]) {
         new.read(cuts[k].new_from, cuts[k].new_to, mut text)
         v.edit(cuts[k].from, cuts[k].to, text.view_of())
     }
-    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), false)) }
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), v.plain)) }
     v.buf.commit(v.sels.view_of())
     v.tidy()
 }
@@ -162,7 +168,7 @@ pub fn Vim.put_in(mut v: Vim, cuts: [(u64, u64, str)]) {
     v.buf.begin(v.sels.view_of())
     let k = cuts.len
     while k > 0 { k -= 1; v.edit(cuts[k].0, cuts[k].1, std.bytes.of_str(cuts[k].2).view_of()) }
-    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), false)) }
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), v.plain)) }
     v.buf.commit(v.sels.view_of())
     v.tidy()
 }
@@ -172,6 +178,13 @@ pub fn Vim.last_jump(v: Vim) -> u64 { v.marks[MARK_JUMP] }
 
 /// Back to normal mode with nothing half typed, for when the keys are about to go somewhere else.
 pub fn Vim.rest(mut v: Vim) {
+    if v.plain {
+        v.take_back()
+        v.pause()
+        for i in 0..v.sels.len() { v.put_cursor(i, v.sels[i].head) }
+        v.tidy()
+        return
+    }
     v.hunt.on = false
     v.keys.clear()
     v.typing_at = NOWHERE
@@ -184,14 +197,14 @@ pub fn Vim.jump(mut v: Vim, at: u64) {
     v.rest()
     v.marks[MARK_JUMP] = v.sels[0].head
     v.sels.truncate(1)
-    v.put_cursor(0, resting(v.buf.rope, std.num.min(at, v.buf.rope.len()), false))
+    v.put_cursor(0, resting(v.buf.rope, std.num.min(at, v.buf.rope.len()), v.plain))
 }
 
 /// Takes over the cursors of another view of this text.
 pub fn Vim.adopt(mut v: Vim, sels: [bled.text.Sel]) {
     if sels.len == 0 { return }
     v.sels = sels.to_vec()
-    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), false)) }
+    for i in 0..v.sels.len() { v.put_cursor(i, resting(v.buf.rope, std.num.min(v.sels[i].head, v.buf.rope.len()), v.plain)) }
     v.tidy()
 }
 

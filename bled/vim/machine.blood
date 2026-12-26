@@ -99,6 +99,20 @@ pub struct Vim {
     spaces: bool = true
     /// A new line starts with the indentation of the one before.
     indent: bool = true
+
+    /// Vim's keys are off, and `plain.blood` has the keys. `lent` means a command from a menu is running, and for
+    /// that long it's all Vim again.
+    plain: bool = false
+    lent: bool = false
+    run: Run = .None
+    /// Where the cursors were before the text was lent, and what the command found there.
+    home: Vec<bled.text.Sel>
+    lent_sels: Vec<bled.text.Sel>
+    lent_at: u64 = 0
+    /// The command went to something it searched for.
+    sought: bool = false
+    /// The clipboard has whole lines, copied with nothing selected.
+    whole_copy: bool = false
 }
 
 pub fn Vim.new(move buf: bled.text.Buffer) -> Vim {
@@ -106,7 +120,7 @@ pub fn Vim.new(move buf: bled.text.Buffer) -> Vim {
     for _i in 0..REGS { regs.push(Register { parts: [], shape: .Chars }) }
     Vim {
         buf: move buf, sels: [bled.text.Sel { want: FROM_POS }], keys: [], regs: move regs
-        marks: [NOWHERE; 32], old_sels: [], tape: [], dot_keys: [], ins: Insert.new(), search: Search.new(), hunt: Hunt.new(), late: Late { edits: [], since: [] }, wounds: bled.wound.Wounds.new(), vein_way: []
+        marks: [NOWHERE; 32], old_sels: [], tape: [], dot_keys: [], ins: Insert.new(), search: Search.new(), hunt: Hunt.new(), late: Late { edits: [], since: [] }, wounds: bled.wound.Wounds.new(), vein_way: [], home: [], lent_sels: []
     }
 }
 
@@ -116,6 +130,7 @@ pub fn Vim.is_visual(v: Vim) -> bool { v.mode == .Visual || v.mode == .VisualLin
 pub fn Vim.key(mut v: Vim, k: u32) -> bool {
     if v.recording != 0 { v.tape.push(k) }
     v.message.clear()
+    if v.plain { return v.plain_key(k) }
     v.feed(k)
 }
 
@@ -150,7 +165,7 @@ fn Vim.feed(mut v: Vim, k: u32) -> bool {
                 }
                 return v.command(text)
             }
-            if cmd.text_at > 0 && !v.look_for(before_sign(text, cmd.key), cmd.key == '?') { return v.sorry("Nothing to search for yet") }
+            if cmd.text_at > 0 && !v.look_for(v.wanted(text, cmd.key), cmd.key == '?') { return v.sorry("Nothing to search for yet") }
             let ok = v.run(cmd)
             v.tidy()
             ok
@@ -274,6 +289,7 @@ fn Vim.travel_from(mut v: Vim, i: u64, m: Motion, count: u64, after_op: bool, pa
             v.message = "Not found: ${v.search.text}"
             return .None
         }
+        v.sought = true
         return .Some(Moved { to: resting(v.buf.rope, to, past || after_op) })
     }
     travel(v.buf.rope, at, want, m, count, after_op, past, v.tab)

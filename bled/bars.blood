@@ -16,6 +16,12 @@ pub fn App.is_covered(a: App) -> bool { a.finder.on || a.options.on || a.menu is
 pub fn App.play(mut a: App, s: str) {
     a.tree.has_keys = false
     a.chat.has_keys = false
+    if !a.conf.vim {
+        let d = a.doc()
+        // A selection would become part of a line typed after `:` or `/`.
+        if s.starts_with(":") || s.starts_with("/") { a.docs[d].vim.fold() }
+        a.docs[d].vim.lend()
+    }
     for c in std.text.chars(s) { let k: u32 = c; a.ready.push(k) }
 }
 
@@ -23,10 +29,11 @@ pub fn App.play(mut a: App, s: str) {
 pub fn App.run(mut a: App, i: u64) needs { std.sys.Fs } {
     let d = a.doc()
     let what = a.commands[i].what.clone()
-    let picked = a.docs[d].vim.is_visual()
+    let picked = a.docs[d].vim.has_selection()
     match move what {
         .Do { act } => a.act(act)
         .Keys { s } => { a.play("\u{1b}"); a.play(s) }
+        .Press { k } => { a.tree.has_keys = false; a.chat.has_keys = false; a.ready.push(k) }
         // Escape would drop the selection this is about.
         .Either { sel, line } => { if picked { a.play(sel) } else { a.play("\u{1b}"); a.play(line) } }
     }
@@ -103,9 +110,11 @@ fn App.options_key(mut a: App, k: u32) needs { std.sys.Fs } {
 pub fn App.change_option(mut a: App, i: bled.options.Item, up: bool) needs { std.sys.Fs } {
     let c = a.conf.clone()
     c.trouble = ""
+    let vim = c.vim
     let op = bled.options.change(mut c, i, up)
     a.use_config(move c)
     a.keep(op)
+    if a.conf.vim != vim && a.note.is_empty() { a.note = if a.conf.vim { "Vim keys are on" } else { "Vim keys are off. Letters are typed now, and the menus show the shortcuts" } }
 }
 
 /// Writes one setting into the file, and leaves everything else in there alone.
@@ -229,6 +238,12 @@ pub fn App.tip(a: App) -> Option<str> {
     .None
 }
 
+/// The shortcut the menus show for this.
+pub fn App.keys_for(a: App, act: bled.vim.Act) -> str {
+    for c in a.commands { if c.what is .Do { act: x } { if x == act { return c.keys.clone() } } }
+    ""
+}
+
 /// Keys that work wherever you are, the ones every other editor has. `mods` are ui's bits, 1 for Ctrl and
 /// 2 for Shift. False if it isn't one of them.
 pub fn App.chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sys.Fs } {
@@ -236,6 +251,7 @@ pub fn App.chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sys.Fs } 
     if a.closing is .Some(_) { return code != 13 && code != 27 && (mods & 1) != 0 }
     if code == 0xF70D { let on = a.menu is .Some(_); if on { a.menu = .None } else { a.leave_boxes(); a.open_menu(0) }; return true }
     if code == 0xF704 { a.leave_boxes(); a.act(.Tour); return true }
+    if !a.conf.vim && a.plain_chord(mods, code) { return true }
     if (mods & 1) == 0 || (mods & 12) != 0 { return false }
     let shift = (mods & 2) != 0
     let act: bled.vim.Act = match code {
@@ -251,11 +267,62 @@ pub fn App.chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sys.Fs } 
             for m in a.conf.insert { if m.from.view_of() == [19u32] { return false } }
             .Save
         }
+        'q' => { if shift { return false }; .QuitAll { force: false } }
         _ => { return false }
     }
     if act != .Bigger && act != .Smaller && act != .NormalSize && act != .Save { a.leave_boxes() }
     a.note.clear()
     a.act(act)
+    true
+}
+
+/// The keys go to the text, and Vim has no say in what they mean.
+pub fn App.is_plain(a: App) -> bool { !a.conf.vim && !a.is_covered() && !a.tree.has_keys && !a.chat.has_keys }
+
+/// The shortcuts that take the place of Vim's commands. The ones that change the text are in `vim/plain.blood`.
+priv fn App.plain_chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sys.Fs } {
+    let (ctrl, shift, alt) = ((mods & 1) != 0, (mods & 2) != 0, (mods & 4) != 0)
+    let text = a.is_plain()
+    let act: bled.vim.Act = .Palette
+    let keys = ""
+    if !ctrl {
+        if !text { return false }
+        match code {
+            0xF705 => { act = .Rename }
+            0xF706 => { let d = a.doc(); a.docs[d].vim.fold(); keys = if shift { "N" } else { "n" } }
+            0xF709 => { act = .NextPane }
+            0xF70B => { act = if shift { .PrevIssue } else { .NextIssue } }
+            0xF70F => { act = if shift { .Uses } else { .Define } }
+            // On a Mac these two go over a word.
+            63234 | 63235 => { if !alt || shift || std.os.target() is .MacOs { return false }; act = if code == 63234 { .Back } else { .Ahead } }
+            _ => { return false }
+        }
+    } else {
+        if alt { return false }
+        // The lists have their own meaning for some of these.
+        if a.finder.on && (code == 'n' || code == 'p' || code == 's') && !shift { return false }
+        if a.chat.has_keys && (code == 'n' || code == 9) { return false }
+        match code {
+            9 => { act = if shift { .PrevTab } else { .NextTab } }
+            'p' => { if shift { return false }; act = .Files }
+            'o' => { act = if shift { .Recent } else { .OpenFolder } }
+            'w' => { act = if shift { .ClosePane } else { .CloseAsk } }
+            'n' => { if shift { return false }; act = .NewFile }
+            's' => { if !shift { return false }; act = .SaveAll }
+            'e' => { if shift { return false }; act = .Tabs }
+            '\\' | '|' => { act = .SplitRight }
+            'k' => { if shift || !text { return false }; act = .Explain }
+            'f' => { if shift { return false }; keys = "/" }
+            'g' => { if shift { return false }; keys = ":" }
+            'h' => { keys = if shift { "\u{1b} h" } else { ":%s/" } }
+            'l' => { if !shift { return false }; keys = " ha\r" }
+            'b' => { if shift { return false }; keys = " v" }
+            _ => { return false }
+        }
+    }
+    a.leave_boxes()
+    a.note.clear()
+    if keys.is_empty() { a.act(act) } else { a.play(keys) }
     true
 }
 

@@ -246,14 +246,14 @@ fn App.prepare_chat(mut a: App) {
 fn App.open_chat(mut a: App) needs { std.sys.Fs } {
     let d = a.doc()
     let doc = a.docs[d]
-    if !a.is_empty() && doc.vim.is_visual() && !doc.path.is_empty() {
+    if !a.is_empty() && doc.vim.has_selection() && !doc.path.is_empty() {
         let r = doc.vim.buf.rope
         let g = doc.vim.selected(doc.vim.mode)[doc.vim.main()]
         let (from, to) = (r.line_of(g.from), r.line_of(if g.to > g.from { g.to - 1 } else { g.to }))
         let text = ""
         r.to_text(r.line_start(from), r.line_end(to), mut text)
         a.chat.scraps.push(bled.acp.Scrap { path: doc.path.clone(), from: from + 1, to: to + 1, text: move text })
-        a.play("\u{1b}")
+        if a.conf.vim { a.play("\u{1b}") } else { a.docs[d].vim.rest() }
     }
     a.chat.on = true
     a.tree.has_keys = false

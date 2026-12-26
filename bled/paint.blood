@@ -18,7 +18,7 @@ fn put(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, hex: u32) {
 pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
     let t = a.theme
     let vim = a.docs[a.doc()].vim
-    let shade = if vim.hunt.on { t.bar_visual } else { match vim.mode { .Insert | .Replace => t.bar_insert, .Normal => t.bar, _ => t.bar_visual } }
+    let shade = if vim.hunt.on || vim.vein { t.bar_visual } else if vim.plain { t.bar } else { match vim.mode { .Insert | .Replace => t.bar_insert, .Normal => t.bar, _ => t.bar_visual } }
     let ground = v.style(ui.Style { bg: .Some(bled.theme.ink(t.bg)), clip_children: true })
     let red = v.style(ui.Style { bg: .Some(bled.theme.ink(shade)), clip_children: true })
     let line = v.style(ui.Style { bg: .Some(bled.theme.ink(t.edge)) })
@@ -459,7 +459,7 @@ priv fn gutter(mut v: ui.View<u8>, a: bled.app.App, at: u64) {
 
 /// The line with the cursor is a little lighter.
 priv fn ground_of(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane, d: bled.doc.Doc, i: u64) {
-    if i == d.vim.buf.rope.line_of(p.focus(d)) && p.active && !d.vim.is_visual() { rect(mut v, 0.0, y_of(p, i), a.w, a.line_h, a.theme.line) }
+    if i == d.vim.buf.rope.line_of(p.focus(d)) && p.active && !d.vim.has_selection() { rect(mut v, 0.0, y_of(p, i), a.w, a.line_h, a.theme.line) }
 }
 
 /// With the big switch off, everything looks plain.
@@ -663,9 +663,11 @@ priv fn bar(mut v: ui.View<u8>, a: bled.app.App) {
         .Normal => "NORMAL", .Insert => "INSERT", .Replace => "REPLACE"
         .Visual => "VISUAL", .VisualLine => "V-LINE", .VisualBlock => "V-BLOCK"
     } }
-    if a.conf.blood { stamp(mut v, Grid { dot: a.dot, ox: 0.0, oy: a.h - bled.app.BAR_H }, 3, bled.pane.PAD + 5.4 * a.cell_w, ty + 1.0, (mode.len().to_f32() + 1.2) * a.cell_w, a.line_h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) }
-    put(mut v, a, bled.pane.PAD + 6.0 * a.cell_w, ty, mode, if a.conf.blood { t.black } else { t.bar_text })
-    let x = bled.pane.PAD + 15.0 * a.cell_w
+    // Without Vim there's only one mode, and it doesn't need a name.
+    let named = !vim.plain || vim.hunt.on || vim.vein
+    if named && a.conf.blood { stamp(mut v, Grid { dot: a.dot, ox: 0.0, oy: a.h - bled.app.BAR_H }, 3, bled.pane.PAD + 5.4 * a.cell_w, ty + 1.0, (mode.len().to_f32() + 1.2) * a.cell_w, a.line_h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) }
+    if named { put(mut v, a, bled.pane.PAD + 6.0 * a.cell_w, ty, mode, if a.conf.blood { t.black } else { t.bar_text }) }
+    let x = bled.pane.PAD + (if named { 15.0 } else { 8.0 }) * a.cell_w
     if vim.buf.is_dirty() { put(mut v, a, x - 2.0 * a.cell_w, ty, "●", t.bar_text) }
     let place_x = a.w - bled.pane.PAD - cells(a.place).to_f32() * a.cell_w
     // A long message wins over the numbers on the right.

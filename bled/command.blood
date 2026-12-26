@@ -17,6 +17,8 @@ pub enum What {
     Keys { s: str }
     /// The first with something selected, and the second without.
     Either { sel: str, line: str }
+    /// One key, for when Vim's keys are off.
+    Press { k: u32 }
 }
 
 pub struct Command {
@@ -29,7 +31,39 @@ pub struct Command {
     line: bool
 }
 
-pub fn all() -> Vec<Command> {
+/// With Vim's keys off, the shortcuts are other ones, and a few commands that only make sense in Vim are left out.
+pub fn all(vim: bool) -> Vec<Command> {
+    let out = with_vim()
+    if vim { return move out }
+    let kept: Vec<Command> = Vec.with_capacity(out.len())
+    for c in move out {
+        let keys = ""
+        let press: u32 = 0
+        let gone = false
+        for p in PLAIN { if p.name == c.name { keys = p.keys.clone(); press = p.press; gone = p.keys == "-" } }
+        if gone { continue }
+        if c.name == "Rename everywhere" {
+            // In Vim these are `dd` and a paste, so they're only in the menu without it.
+            for n in ["Move the line up", "Move the line down", "Copy the line down", "Delete the line"] { kept.push(own(.Edit, n, n == "Move the line up")) }
+        }
+        if c.name == "The block of code around here" { for n in ["A cursor above", "A cursor below"] { kept.push(own(.Select, n, false)) } }
+        kept.push(Command { group: c.group, name: c.name.clone(), keys: move keys, what: if press != 0 { .Press { k: press } } else { again(c.what) }, line: c.line })
+    }
+    kept
+}
+
+/// One that's only there with Vim's keys off.
+priv fn own(group: Group, name: str, line: bool) -> Command {
+    let (keys, k) = ("", 0u32)
+    for p in PLAIN { if p.name == name { keys = p.keys.clone(); k = p.press } }
+    Command { group, name: name.clone(), keys: move keys, what: .Press { k }, line }
+}
+
+priv fn again(w: What) -> What {
+    match w { .Do { act } => .Do { act }, .Keys { s } => .Keys { s: s.clone() }, .Either { sel, line } => .Either { sel: sel.clone(), line: line.clone() }, .Press { k } => .Press { k } }
+}
+
+priv fn with_vim() -> Vec<Command> {
     let out: Vec<Command> = Vec.with_capacity(64)
     let g: Group = .File
     act(mut out, g, "New file", ":new", .NewFile)
@@ -104,6 +138,7 @@ pub fn all() -> Vec<Command> {
     keys(mut out, g, "Record a macro in q", "qq", "qq"); line(mut out)
     keys(mut out, g, "Stop recording", "q", "q")
     keys(mut out, g, "Play it", "@q", "@q")
+    act(mut out, g, "Vim keys on or off", ":vim", .Vim); line(mut out)
     g = .Help
     act(mut out, g, "Take the tour", "Space ?", .Tour)
     act(mut out, g, "All commands", "Ctrl-Shift-P", .Palette)
@@ -120,3 +155,60 @@ priv fn keys(mut out: Vec<Command>, group: Group, name: str, keys: str, s: str) 
 priv fn either(mut out: Vec<Command>, group: Group, name: str, keys: str, sel: str, line: str) { out.push(Command { group, name: name.clone(), keys: keys.clone(), what: .Either { sel: sel.clone(), line: line.clone() }, line: false }) }
 /// Draws a line above the last one.
 priv fn line(mut out: Vec<Command>) { let n = out.len() - 1; out[n].line = true }
+
+/// The shortcuts for when Vim's keys are off. `press` is the key to press for you, or 0 to run the command as it is.
+/// The ones with "-" are left out.
+struct Plain { name: str, keys: str, press: u32 = 0 }
+
+priv const PLAIN: [Plain; 62] = [
+    Plain { name: "New file", keys: "Ctrl-N" }, Plain { name: "Open a folder or a file", keys: "Ctrl-O" }
+    Plain { name: "Open a recent project", keys: "Ctrl-Shift-O" }, Plain { name: "Find a file", keys: "Ctrl-P" }
+    Plain { name: "Save", keys: "Ctrl-S" }, Plain { name: "Save all", keys: "Ctrl-Shift-S" }
+    Plain { name: "Close file", keys: "Ctrl-W" }, Plain { name: "Quit", keys: "Ctrl-Q" }
+    Plain { name: "Undo", keys: "Ctrl-Z", press: 26 }, Plain { name: "Redo", keys: "Ctrl-Y", press: 25 }
+    Plain { name: "Cut", keys: "Ctrl-X", press: 24 }, Plain { name: "Copy", keys: "Ctrl-C", press: 3 }, Plain { name: "Paste", keys: "Ctrl-V", press: 22 }
+    Plain { name: "Find in this file", keys: "Ctrl-F" }, Plain { name: "Replace in this file", keys: "Ctrl-H" }
+    Plain { name: "Rename everywhere", keys: "F2" }
+    Plain { name: "Indent", keys: "Tab, on whole lines" }, Plain { name: "Outdent", keys: "Shift-Tab", press: 9 | bled.vim.SHIFT }
+    Plain { name: "Everything", keys: "Ctrl-A", press: 1 }, Plain { name: "Word", keys: "Ctrl-D", press: 4 }, Plain { name: "Line", keys: "Ctrl-L", press: 12 }
+    Plain { name: "A column", keys: "-" }, Plain { name: "Every place this word is used", keys: "Ctrl-Shift-L" }
+    Plain { name: "The block of code around here", keys: "Ctrl-B" }, Plain { name: "Back to one cursor", keys: "Escape", press: 27 }
+    Plain { name: "Folder tree", keys: "Ctrl-Shift-E" }, Plain { name: "Split beside", keys: "Ctrl-\\" }
+    Plain { name: "Close this pane", keys: "Ctrl-Shift-W" }
+    Plain { name: "Bigger text", keys: "Ctrl +" }, Plain { name: "Smaller text", keys: "Ctrl -" }, Plain { name: "Normal text size", keys: "Ctrl 0" }
+    Plain { name: "Talk to an agent", keys: "Ctrl-Shift-A" }, Plain { name: "Show or hide this bar", keys: "F10 opens it" }
+    Plain { name: "Find text in all files", keys: "Ctrl-Shift-F" }, Plain { name: "Open files", keys: "Ctrl-E" }
+    Plain { name: "Where this comes from", keys: "F12" }, Plain { name: "Everywhere it's used", keys: "Shift-F12" }
+    Plain { name: "What this is", keys: "Ctrl-K" }, Plain { name: "Back to where I was", keys: "Alt-Left" }, Plain { name: "Forward again", keys: "Alt-Right" }
+    Plain { name: "Next problem", keys: "F8" }, Plain { name: "Previous problem", keys: "Shift-F8" }
+    Plain { name: "Next file", keys: "Ctrl-Tab" }, Plain { name: "Previous file", keys: "Ctrl-Shift-Tab" }
+    Plain { name: "To a line", keys: "Ctrl-G" }
+    Plain { name: "Top of the file", keys: "Ctrl-Home", press: bled.vim.K_HOME | bled.vim.WORD }, Plain { name: "End of the file", keys: "Ctrl-End", press: bled.vim.K_END | bled.vim.WORD }
+    Plain { name: "Hunt: edit every match at once", keys: "Ctrl-Shift-H" }, Plain { name: "Vein: move by blocks of code", keys: "Ctrl-B" }
+    Plain { name: "Aim: see where a delete can go", keys: "-" }, Plain { name: "Record a macro in q", keys: "-" }
+    Plain { name: "Stop recording", keys: "-" }, Plain { name: "Play it", keys: "-" }
+    Plain { name: "Take the tour", keys: "F1" }, Plain { name: "All commands", keys: "Ctrl-Shift-P" }, Plain { name: "Options", keys: "Ctrl-," }
+    Plain { name: "Move the line up", keys: "Alt-Up", press: bled.vim.K_UP | bled.vim.ALT }, Plain { name: "Move the line down", keys: "Alt-Down", press: bled.vim.K_DOWN | bled.vim.ALT }
+    Plain { name: "Copy the line down", keys: "Shift-Alt-Down", press: bled.vim.K_DOWN | bled.vim.ALT | bled.vim.SHIFT }
+    Plain { name: "Delete the line", keys: "Ctrl-Shift-K", press: 11 | bled.vim.SHIFT }
+    Plain { name: "A cursor above", keys: "Ctrl-Alt-Up", press: bled.vim.K_UP | bled.vim.ALT | bled.vim.WORD }, Plain { name: "A cursor below", keys: "Ctrl-Alt-Down", press: bled.vim.K_DOWN | bled.vim.ALT | bled.vim.WORD }
+]
+
+/// Messages name the keys that help, and most of them were written for Vim's.
+priv const REWORDED: [(str, str); 24] = [
+    (":w saves them, :q! throws them away", "Ctrl-S saves them"), (":w keeps them in", "Ctrl-S keeps them in")
+    (":w saves them, :e! throws them away", "Ctrl-S saves them"), (":wa saves them all, :qa! throws them away", "Ctrl-Shift-S saves them all")
+    (":wa saves", "Ctrl-Shift-S saves"), (" ]w goes there, u goes back", " Ctrl-Z goes back"), ("u shows the file as it was saved", "Ctrl-Z shows the file as it was saved")
+    (". u takes that back", ". Ctrl-Z takes that back"), (". Space u puts it back as it was", ". The Edit menu can put it back as it was")
+    ("Use :w name", "Ctrl-S asks for one"), (":w! writes it again", "Ctrl-G and then w! writes it again"), (":w! replaces it, :e! loads it", "Ctrl-G and then w! replaces it, e! loads it")
+    (":w! replaces it", "Ctrl-G and then w! replaces it"), ("This is the only pane. :q closes the file", "This is the only pane. Ctrl-W closes the file")
+    ("Space B brings it back", "The drop in the toolbar brings it back"), ("Space o opens one", "Ctrl-O opens one"), ("Space ? brings the tour back", "F1 brings the tour back")
+    ("Space a opens it", "Ctrl-Shift-A opens it"), (", Space R shows them", ""), ("Put this away   Space a", "Put this away   Ctrl-Shift-A")
+    ("Close this file   Space x,", "Close this file   Ctrl-W,"), ("Close this pane   Ctrl-W c", "Close this pane   Ctrl-Shift-W")
+    ("type :trust", "take \"Trust this project\" in the Help menu"), (":update installs it", "\"Get the newest version\" in the Help menu installs it")
+]
+
+pub fn reword(s: str) -> str {
+    for r in REWORDED { if s.contains(r.0) { return s.replace(r.0, r.1) } }
+    s.clone()
+}

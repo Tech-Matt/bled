@@ -80,7 +80,7 @@ pub fn first_text(r: bled.text.Rope, at: u64) -> u64 {
 }
 
 /// Two characters of the same kind belong to the same word. 0 is blank.
-priv fn kind(r: bled.text.Rope, at: u64, big: bool) -> u32 {
+fn kind(r: bled.text.Rope, at: u64, big: bool) -> u32 {
     if at_eol(r, at) { return 0 }
     let c = char(r, at)
     if c == ' ' || c == '\t' || c == 0xa0 { return 0 }

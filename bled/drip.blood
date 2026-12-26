@@ -21,14 +21,15 @@ priv fn hints(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area) {
     // While it asks about the tour, the question stands here.
     if a.tour.offer { return }
     let t = a.theme
-    let lines = [("Open a folder", "Space o"), ("Open a recent project", "Space O"), ("Find a file", "Space f"), ("Find text in all files", "Space /"), ("Show the folder", "Space e"), ("Take the tour", "Space ?"), ("Options", "Space ,")]
+    let lines = ["Open a folder", "Open a recent project", "Find a file", "Find text in all files", "Show the folder", "Take the tour", "Options"]
     for i in 0..bled.app.HINTS.len {
         let b = a.hint_area(i)
         let (hx, hy) = (b.x - s.x, b.y - s.y)
         let on = a.hover == .Hint { n: i }
+        let keys = a.keys_for(bled.app.HINTS[i])
         let inked = on && a.conf.blood
         if inked { stamp(mut v, Grid { dot: a.dot, ox: s.x, oy: s.y }, i + 21, hx, hy + 1.0, b.w, b.h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else if on { round(mut v, hx, hy, b.w, b.h, t.select) }
-        put(mut v, a, hx + a.cell_w, hy + 3.0, lines[i].0, if inked { t.black } else if on { t.text } else { t.function })
-        put(mut v, a, hx + b.w - (lines[i].1.len() + 1).to_f32() * a.cell_w, hy + 3.0, lines[i].1, if inked { t.black } else if on { t.raised(t.comment) } else { t.comment })
+        put(mut v, a, hx + a.cell_w, hy + 3.0, lines[i], if inked { t.black } else if on { t.text } else { t.function })
+        put(mut v, a, hx + b.w - (keys.len() + 1).to_f32() * a.cell_w, hy + 3.0, keys, if inked { t.black } else if on { t.raised(t.comment) } else { t.comment })
     }
 }

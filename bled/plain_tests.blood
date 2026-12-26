@@ -1,0 +1,367 @@
+/// Editing with Vim's keys switched off.
+namespace bled.plain_tests
+
+const S: u32 = bled.vim.SHIFT
+const W: u32 = bled.vim.WORD
+const A: u32 = bled.vim.ALT
+const LEFT: u32 = bled.vim.K_LEFT
+const RIGHT: u32 = bled.vim.K_RIGHT
+const UP: u32 = bled.vim.K_UP
+const DOWN: u32 = bled.vim.K_DOWN
+const HOME: u32 = bled.vim.K_HOME
+const END: u32 = bled.vim.K_END
+const RUB: u32 = bled.vim.DEL
+
+priv fn vim(text: str) -> bled.vim.Vim {
+    let v = bled.vim.Vim.new(bled.text.Buffer.from_bytes(text))
+    v.set_plain(true)
+    v
+}
+
+priv fn press(mut v: bled.vim.Vim, ks: [u32]) { for k in ks { let _ = v.key(k) } }
+priv fn write(mut v: bled.vim.Vim, s: str) { for c in std.text.chars(s) { let k: u32 = c; let _ = v.key(k) } }
+
+priv fn text(v: bled.vim.Vim) -> str { let out = ""; v.buf.rope.to_text(0, v.buf.rope.len(), mut out); out }
+
+/// The text with `[` and `]` around what's selected, and `|` for a cursor.
+priv fn show(v: bled.vim.Vim) -> str {
+    let out = ""
+    let all = text(v)
+    for i in 0..(all.len() + 1) {
+        for s in v.sels {
+            let (a, b) = (std.num.min(s.anchor, s.head), std.num.max(s.anchor, s.head))
+            if a == b { if a == i { out.push("|") } } else { if b == i { out.push("]") }; if a == i { out.push("[") } }
+        }
+        if i < all.len() { out.push(all[i..i + 1]) }
+    }
+    out
+}
+
+test "plain: typing, selecting and replacing" {
+    let v = vim("")
+    write(mut v, "one two")
+    assert show(v) == "one two|"
+    press(mut v, [LEFT | S | W])
+    assert show(v) == "one [two]"
+    write(mut v, "x")
+    assert show(v) == "one x|"
+    // A letter is typed even if it's a command in Vim.
+    write(mut v, "dd:/ i")
+    assert text(v) == "one xdd:/ i"
+    press(mut v, [HOME, RIGHT | S, RIGHT | S, RIGHT])
+    assert show(v) == "on|e xdd:/ i"
+    press(mut v, [LEFT | S, LEFT])
+    assert show(v) == "o|ne xdd:/ i"
+    press(mut v, [END | S, RUB])
+    assert show(v) == "o|"
+    press(mut v, [RUB, RUB])
+    assert show(v) == "|"
+}
+
+test "plain: undo goes back a word at a time and brings the selection back" {
+    let v = vim("")
+    write(mut v, "one two three")
+    press(mut v, [26])
+    assert text(v) == "one two "
+    press(mut v, [26])
+    assert text(v) == "one "
+    press(mut v, [25])
+    assert text(v) == "one two "
+    press(mut v, [26 | S])
+    assert text(v) == "one two three"
+    press(mut v, [1])
+    write(mut v, "z")
+    assert text(v) == "z"
+    press(mut v, [26])
+    assert show(v) == "[one two three]"
+    // Nothing left is a message, not a crash.
+    press(mut v, [26, 26, 26, 26])
+    assert text(v) == "" && v.message == "Nothing to undo"
+}
+
+test "plain: copy, cut and paste" {
+    let v = vim("ab cd\nef\n")
+    press(mut v, [RIGHT | S | W, 3, END, 22])
+    assert show(v) == "ab cdab|\nef\n"
+    assert v.clip() == "ab"
+    // With nothing selected it's the whole line, and that goes above.
+    press(mut v, [DOWN, 24])
+    assert show(v) == "ab cdab\n|" && v.clip() == "ef\n"
+    press(mut v, [UP, 22])
+    assert text(v) == "ef\nab cdab\n"
+    // From another program it goes where the cursor is, whatever it ends with.
+    v.set_clip("Q\r\n")
+    press(mut v, [HOME | W, RIGHT, 22])
+    assert text(v) == "eQ\nf\nab cdab\n"
+    // Cutting the last line, which has no break behind it.
+    let w = vim("a\nb")
+    press(mut w, [DOWN, 24])
+    assert show(w) == "|a"
+}
+
+test "plain: indentation" {
+    let v = vim("")
+    write(mut v, "if x {\r")
+    press(mut v, [9])
+    write(mut v, "a\r")
+    assert text(v) == "if x {\n    a\n    "
+    // One Backspace takes the level, and an arrow leaves no blanks behind.
+    press(mut v, [RUB])
+    assert text(v) == "if x {\n    a\n"
+    press(mut v, [UP, END, 13, UP])
+    assert text(v) == "if x {\n    a\n\n"
+    press(mut v, [1, 9])
+    assert text(v) == "    if x {\n        a\n\n"
+    press(mut v, [9 | S])
+    assert text(v) == "if x {\n    a\n\n"
+    press(mut v, [HOME | W, DOWN | S, DOWN | S, 9])
+    assert show(v) == "[    if x {\n        a\n]\n"
+}
+
+test "plain: moving, copying and deleting lines" {
+    let v = vim("a\nb\nc")
+    press(mut v, [DOWN, DOWN | A])
+    assert show(v) == "a\nc\n|b"
+    press(mut v, [DOWN | A, UP | A, UP | A])
+    assert show(v) == "|b\na\nc"
+    press(mut v, [DOWN | A | S])
+    assert show(v) == "b\n|b\na\nc"
+    press(mut v, [UP | A | S])
+    assert show(v) == "b\n|b\nb\na\nc"
+    press(mut v, [11 | S, 11 | S])
+    assert show(v) == "b\n|a\nc"
+    press(mut v, [13 | W])
+    assert show(v) == "b\na\n|\nc"
+}
+
+test "plain: several cursors" {
+    let v = vim("foo bar foo\nfoo")
+    press(mut v, [4])
+    assert show(v) == "[foo] bar foo\nfoo"
+    press(mut v, [4, 4, 4])
+    assert show(v) == "[foo] bar [foo]\n[foo]" && v.message == "That's all of them"
+    write(mut v, "hi")
+    assert show(v) == "hi| bar hi|\nhi|"
+    press(mut v, [LEFT | S | W, 3, END, 22])
+    // Two of them end on the same line, so there are two left, and three pieces come together.
+    assert v.sels.len() == 2
+    press(mut v, [bled.vim.ESC])
+    assert v.sels.len() == 1
+    let w = vim("aa\nbb\ncc")
+    press(mut w, [DOWN | A | W, DOWN | A | W])
+    write(mut w, "-")
+    assert show(w) == "-|aa\n-|bb\n-|cc"
+    press(mut w, [RUB, RUB])
+    // The ones at the start of a line take the break in front, and nothing gets lost.
+    assert text(w) == "aabbcc"
+}
+
+test "plain: a double click takes the word and a third one the line" {
+    let v = vim("one two\nx")
+    v.click(0, 5, false)
+    v.pick_at(false)
+    assert show(v) == "one [two]\nx"
+    v.pick_at(true)
+    assert show(v) == "[one two\n]x"
+    v.click(0, 1, false)
+    v.click(1, 1, true)
+    assert show(v) == "o[ne two\nx]"
+}
+
+test "plain: random keys keep the cursors inside the text" {
+    let v = vim("fn a() {\n    let b = 1;\n\n    b\n}\n")
+    let keys: [u32; 38] = ['a', ' ', '{', 13, 9, RUB, bled.vim.K_DELETE, LEFT, RIGHT, UP, DOWN, HOME, END, LEFT | S, RIGHT | S, UP | S, DOWN | S, LEFT | W, RIGHT | W | S, RUB | W, bled.vim.K_DELETE | W, 9 | S, 3, 24, 22, 26, 25, 4, 4, 12, UP | A, DOWN | A, DOWN | A | S, DOWN | A | W, UP | A | W, 13 | W, 11 | S, bled.vim.ESC]
+    let seed: u64 = 7
+    for _n in 0..20000u64 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let _ = v.key(keys[(seed / 65536) % keys.len])
+        let len = v.buf.rope.len()
+        assert v.sels.len() > 0
+        for i in 0..v.sels.len() {
+            assert v.sels[i].anchor <= len && v.sels[i].head <= len
+            if i > 0 { assert std.num.min(v.sels[i].anchor, v.sels[i].head) >= std.num.max(v.sels[i - 1].anchor, v.sels[i - 1].head) }
+        }
+        if len > 4000 { v.sels = [bled.text.Sel { anchor: 0, head: len }]; let _ = v.key('x') }
+    }
+    // All the way back is where it started.
+    loop { let was = v.buf.now; press(mut v, [26]); if v.buf.now == was { break } }
+    assert text(v) == "fn a() {\n    let b = 1;\n\n    b\n}\n"
+}
+
+// The same in the app, where the menus and shortcuts are.
+
+priv fn sit(dir: str) -> bled.app.App {
+    let a = bled.app.App.new(.None, 1)
+    a.w = 1000.0
+    a.h = 700.0
+    a.conf_path = .Some("$dir/bled/config.toml")
+    let c = bled.config.Config.new()
+    c.vim = false
+    a.use_config(move c)
+    a.arrange()
+    a
+}
+
+priv fn settle(mut a: bled.app.App) needs { std.sys.Fs } {
+    while !a.quit { let .Some(k) = a.next_key() else { break }; a.key(k) }
+    if !a.quit { a.prepare() }
+}
+
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } { for c in std.text.chars(s) { let x: u32 = c; a.typed(x); settle(mut a) } }
+priv fn push(mut a: bled.app.App, k: u32) needs { std.sys.Fs } { a.typed(k); settle(mut a) }
+
+/// A shortcut the way the window sends it.
+priv fn chord(mut a: bled.app.App, mods: u32, code: i32) needs { std.sys.Fs, std.test.Asserts } { assert a.chord(mods, code); settle(mut a) }
+
+test "plain: find, go to a line, replace and select every match" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        keys(mut a, "one f(x)\rtwo a/b\rone two")
+        chord(mut a, 1, 'f')
+        keys(mut a, "f(x")
+        assert a.status == "Find: f(x"
+        keys(mut a, "\r")
+        assert show(a.docs[0].vim) == "one [f(x])\ntwo a/b\none two" && !a.docs[0].vim.lent
+        chord(mut a, 1, 'f')
+        keys(mut a, "one\r")
+        assert show(a.docs[0].vim) == "one f(x)\ntwo a/b\n[one] two"
+        chord(mut a, 0, 0xF706)
+        assert show(a.docs[0].vim) == "[one] f(x)\ntwo a/b\none two"
+        chord(mut a, 2, 0xF706)
+        assert show(a.docs[0].vim) == "one f(x)\ntwo a/b\n[one] two"
+        // Escape leaves everything where it was, even behind the last letter of a line.
+        push(mut a, END)
+        chord(mut a, 1, 'f')
+        keys(mut a, "\u{1b}")
+        assert show(a.docs[0].vim) == "one f(x)\ntwo a/b\none two|"
+        chord(mut a, 1, 'g')
+        keys(mut a, "2\r")
+        assert show(a.docs[0].vim) == "one f(x)\ntwo a/|b\none two"
+        chord(mut a, 1, 'h')
+        keys(mut a, "one/1/\r")
+        assert text(a.docs[0].vim) == "1 f(x)\ntwo a/b\n1 two"
+        push(mut a, HOME | W)
+        push(mut a, DOWN)
+        chord(mut a, 3, 'l')
+        assert show(a.docs[0].vim) == "1 f(x)\n[two] a/b\n1 [two]"
+        keys(mut a, "2")
+        assert text(a.docs[0].vim) == "1 f(x)\n2 a/b\n1 2"
+    }
+}
+
+test "plain: Hunt and Vein end when you type" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("/nowhere")
+        keys(mut a, "cat cat cat")
+        push(mut a, HOME)
+        chord(mut a, 3, 'h')
+        assert a.docs[0].vim.hunt.on
+        keys(mut a, "nxn")
+        keys(mut a, "dog")
+        assert text(a.docs[0].vim) == "dog cat dog"
+        let b = sit("/nowhere")
+        keys(mut b, "if a {\r    b\r}")
+        push(mut b, UP)
+        chord(mut b, 1, 'b')
+        assert b.docs[0].vim.vein && b.status.starts_with("Up takes")
+        push(mut b, UP)
+        push(mut b, RUB)
+        assert !b.docs[0].vim.vein && !b.docs[0].vim.lent && text(b.docs[0].vim).len() < 5
+    }
+}
+
+test "plain: every command in the menus works and gives the text back" {
+    provide { std.sys.Host, std.os.Libc } {
+        let all = bled.command.all(false)
+        assert all.len() > 50
+        for i in 0..all.len() {
+            let k = all[i].keys.clone()
+            assert !k.starts_with("Space") && !k.starts_with(":") && !k.starts_with("g") && !k.starts_with("]") && !k.starts_with("Ctrl-W ") && k != "-"
+            let a = sit("/nowhere")
+            keys(mut a, "one (two)\rthree")
+            a.run(i)
+            settle(mut a)
+            assert !a.quit
+            for _n in 0..3u64 { if a.is_covered() { a.key(bled.vim.ESC); settle(mut a) } }
+            if a.conf.vim { continue }
+            a.tree.has_keys = false
+            a.chat.has_keys = false
+            // Escape ends whatever still waits for an answer.
+            push(mut a, bled.vim.ESC)
+            let d = a.doc()
+            assert !a.docs[d].vim.lent
+            let was = a.docs[d].vim.buf.rope.len()
+            keys(mut a, "j")
+            assert a.docs[d].vim.buf.rope.len() == was + 1
+        }
+    }
+}
+
+test "plain: the setting switches back and forth, and saving knows what it saved" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let f = "${dir.path()}/x.txt"
+        std.sys.Fs.write_atomic(f, std.bytes.of_str("hi\n").view_of()) catch { _ => { assert false } }
+        let a = sit(dir.path())
+        let _ = a.open(f)
+        settle(mut a)
+        keys(mut a, "a")
+        chord(mut a, 1, 's')
+        let k = bled.keeper.Keepers.new(1)
+        for _i in 0..2u64 { for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } } }
+        assert !a.docs[a.doc()].vim.buf.is_dirty()
+        keys(mut a, "b")
+        assert a.docs[a.doc()].vim.buf.is_dirty()
+        a.change_option(.Vim, true)
+        assert a.conf.vim && a.docs[a.doc()].vim.mode == .Normal
+        let c = bled.config.parse(std.sys.Fs.read_text("${dir.path()}/bled/config.toml") catch { _ => "" })
+        assert c.trouble == "" && c.vim
+        keys(mut a, "0x:vim\r")
+        assert !a.conf.vim && text(a.docs[a.doc()].vim) == "bhi"
+        let c = bled.config.parse(std.sys.Fs.read_text("${dir.path()}/bled/config.toml") catch { _ => "" })
+        assert c.trouble == "" && !c.vim
+        // Without a name, Ctrl-S asks for one.
+        chord(mut a, 1, 'n')
+        keys(mut a, "new")
+        chord(mut a, 1, 's')
+        assert a.status == "Save as: "
+        keys(mut a, "${dir.path()}/y.txt\r")
+        for _i in 0..2u64 { for o in move a.orders() { if k.run(move o) is .Some(r) { a.done(move r) } } }
+        assert (std.sys.Fs.read_text("${dir.path()}/y.txt") catch { _ => "" }) == "new\n"
+        assert !a.docs[a.doc()].vim.lent
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "a double click selects in both ways of editing" {
+    provide { std.sys.Host, std.os.Libc } {
+        for vim in [true, false] {
+            let a = sit("/nowhere")
+            keys(mut a, "one two")
+            if vim { a.change_option(.Vim, true) }
+            a.prepare()
+            a.now = 1_000_000_000
+            let p = a.panes[0]
+            let (x, y) = (p.x + p.gutter_w(a.docs[0]) + bled.pane.PAD + 5.2 * a.cell_w, p.y + 5.0)
+            let _ = a.press(x, y)
+            assert !a.docs[0].vim.has_selection()
+            a.now += 200_000_000
+            let _ = a.press(x, y)
+            assert a.docs[0].vim.has_selection() && a.docs[0].vim.sels[0].anchor == 4
+            assert a.docs[0].vim.sels[0].head == (if vim { 6 } else { 7 })
+            // Much later it's a new click.
+            a.now += 900_000_000
+            let _ = a.press(x, y)
+            assert !a.docs[0].vim.has_selection()
+        }
+    }
+}
+
+test "plain: the keys of a real keyboard" {
+    assert bled.plain_key(7, 1, 'c') == .Some(3) && bled.plain_key(7, 3, 'z') == .Some(26 | S)
+    assert bled.plain_key(7, 2, 63234) == .Some(LEFT | S) && bled.plain_key(7, 3, 63235) == .Some(RIGHT | S | W)
+    assert bled.plain_key(7, 1, 127) == .Some(RUB | W) && bled.plain_key(7, 4, 63232) == .Some(UP | A)
+    assert bled.plain_key(7, 1, 'i') == .None && bled.plain_key(7, 1, 'h') == .None
+    assert bled.plain_key(8, 0, 'j') == .Some('j') && bled.plain_key(7, 0, 32) == .Some(32)
+    assert bled.plain_key(7, 2, 9) == .Some(9 | S) && bled.plain_key(7, 1, 32) == .Some(bled.vim.K_ASK)
+}

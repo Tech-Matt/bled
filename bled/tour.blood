@@ -147,7 +147,7 @@ fn App.follow_tour(mut a: App) {
     }
     if !a.tour.on || a.tour.offer { return }
     let d = a.doc()
-    let calm = a.docs[d].vim.mode == .Normal && a.docs[d].vim.keys.is_empty()
+    let calm = a.docs[d].vim.is_idle()
     let changed = a.docs[d].vim.buf.revision != a.tour.rev
     let s = a.docs[d].vim.sels[0]
     let box: Option<bled.finder.Kind> = if a.finder.on { .Some(a.finder.kind) } else { .None }

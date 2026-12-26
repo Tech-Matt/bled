@@ -26,14 +26,14 @@ pub fn object(r: bled.text.Rope, at: u64, key: u32, around: bool, count: u64, ha
 }
 
 /// The end of the run of same-kind characters that starts at `at`.
-priv fn run_end(r: bled.text.Rope, at: u64, big: bool) -> u64 {
+fn run_end(r: bled.text.Rope, at: u64, big: bool) -> u64 {
     let was = kind(r, at, big)
     let i = at
     while !at_eol(r, i) && kind(r, i, big) == was { i = next(r, i) }
     i
 }
 
-priv fn run_start(r: bled.text.Rope, at: u64, big: bool) -> u64 {
+fn run_start(r: bled.text.Rope, at: u64, big: bool) -> u64 {
     let was = kind(r, at, big)
     let i = at
     while !at_bol(r, i) && kind(r, prev(r, i), big) == was { i = prev(r, i) }

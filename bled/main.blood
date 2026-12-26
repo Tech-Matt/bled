@@ -123,6 +123,8 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
             let button = (ev.mods >> 16) & 3
             if button == 2 { if a.spot(x, y) is .Tab { n } | .Cross { n } { a.close_tab(n); return true }; return false }
             if button != 0 { return false }
+            // Shift with a click selects from the cursor up to there.
+            if (ev.mods & SHIFT) != 0 && a.is_plain() && a.is_text(x, y) { a.point(x, y, true); win.held = true; return true }
             win.held = a.press(x, y)
             win.shape(a)
             pump(mut win, mut a)
@@ -144,6 +146,7 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
                     if code == 'v' { if win.sh.clipboard_read() is .Some(t) { for c in std.text.chars(t) { let k: u32 = c; if k == '\n' { break }; a.key(k) } } }
                     return true
                 }
+                if a.is_plain() { press(mut win, mut a, bled.vim.ctrl(if code == 'c' { 'c' } else { 'v' })); return true }
                 if code == 'c' { if !a.docs[a.doc()].vim.is_visual() { return false }; presses(mut win, mut a, "\"+y") }
                 else { presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" }) }
                 return true
@@ -155,10 +158,15 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
                 if code == 9 { a.chat.next_mode(); return true }
                 if code == 13 && !a.is_picking() { a.chat.edit('\n'); return true }
             }
+            // Without Vim's keys Ctrl-V pastes everywhere, in the agent's box and after "Find" too.
+            if ev.kind == 7 && !a.conf.vim && (ev.mods & 11) == paste_mods() && code == 'v' && !a.is_covered() {
+                if a.chat.has_keys { if !a.is_picking() { if win.sh.clipboard_read() is .Some(t) { a.chat.insert(t.replace("\r", "")) } }; return true }
+                if a.docs[a.doc()].vim.prompt() is .Some(_) { if win.sh.clipboard_read() is .Some(t) { for c in std.text.chars(t) { let k: u32 = c; if k == '\n' { break }; a.key(k) } }; return true }
+            }
             if ev.kind == 7 && a.chord(ev.mods, code) { pump(mut win, mut a); return true }
             // Alt with a letter. AltGr, which types things like @ on many keyboards, is another key.
             if ev.kind == 8 && (ev.mods & 4) != 0 { if a.alt(code.to_u32()) { return true } }
-            let .Some(k) = vim_key(ev.kind, ev.mods, code) else { return false }
+            let .Some(k) = (if a.is_plain() { plain_key(ev.kind, ev.mods, code) } else { vim_key(ev.kind, ev.mods, code) }) else { return false }
             a.typed(k)
             pump(mut win, mut a)
             true
@@ -180,6 +188,7 @@ fn command(mut win: Win, mut a: bled.app.App, mods: u32, code: i32) -> bool need
     if code == 'q' { a.close(); return true }
     if a.chord((mods & 6) | 1, code) { pump(mut win, mut a); return true }
     if a.is_covered() { return false }
+    if !a.conf.vim { return false }
     match code {
         'c' | 'x' => { if a.docs[a.doc()].vim.is_visual() { presses(mut win, mut a, if code == 'c' { "\"+y" } else { "\"+d" }) } }
         'v' => presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" })
@@ -236,6 +245,39 @@ pub fn vim_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
     if (mods & 1) == 0 { return .None }
     if c >= 'a' && c <= 'z' { return .Some(c & 31) }
     if c == '[' { .Some(bled.vim.ESC) } else { .None }
+}
+
+/// ui's bits for Shift and Alt.
+const SHIFT: u32 = 2
+const ALT: u32 = 4
+
+/// The key that goes with C and V: Command on a Mac, and Ctrl everywhere else.
+priv fn paste_mods() -> u32 { if std.os.target() is .MacOs { SUPER } else { 1 } }
+
+/// The key of an event when Vim's keys are off. Here Shift and Ctrl mean something on the arrows and on Backspace.
+pub fn plain_key(kind: u32, mods: u32, code: i32) -> Option<u32> {
+    if kind != 7 { return vim_key(kind, mods, code) }
+    let mac = std.os.target() is .MacOs
+    let main = (mods & paste_mods()) != 0
+    let shift = if (mods & SHIFT) != 0 { bled.vim.SHIFT } else { 0 }
+    if code >= 'a' && code <= 'z' {
+        // These four would come out as Tab, Enter and Backspace.
+        if !main || (mods & ALT) != 0 || code == 'h' || code == 'i' || code == 'j' || code == 'm' { return .None }
+        return .Some((code.to_u32() & 31) | shift)
+    }
+    if code == 32 || code == '[' { return if code == 32 { vim_key(kind, mods, code) } else { .None } }
+    let .Some(k) = vim_key(kind, mods, code) else { return .None }
+    let word = (mods & (if mac { ALT } else { 1 })) != 0
+    let alt = !mac && (mods & ALT) != 0
+    if mac && main {
+        // Command goes all the way where Ctrl goes over a word.
+        if k == bled.vim.K_LEFT { return .Some(bled.vim.K_HOME | shift) }
+        if k == bled.vim.K_RIGHT { return .Some(bled.vim.K_END | shift) }
+        if k == bled.vim.K_UP { return .Some(bled.vim.K_HOME | bled.vim.WORD | shift) }
+        if k == bled.vim.K_DOWN { return .Some(bled.vim.K_END | bled.vim.WORD | shift) }
+    }
+    if mac && word && (k == bled.vim.K_UP || k == bled.vim.K_DOWN) { return .Some(k | bled.vim.ALT | shift) }
+    .Some(k | shift | (if word { bled.vim.WORD } else { 0 }) | (if alt { bled.vim.ALT } else { 0 }))
 }
 
 /// How long changes may wait before they go to the journal. This is what a crash can cost you.
