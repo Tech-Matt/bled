@@ -83,6 +83,8 @@ pub struct App {
 
     /// When blood on screen gets a step drier.
     dry_due: Option<u64> = .None
+    /// When somebody last pressed something.
+    touched: u64 = 0
     /// `:wqa` is waiting for the saves.
     leaving: bool = false
     quit: bool = false
@@ -123,6 +125,11 @@ priv const REST: u64 = 30_000_000_000
 /// Every sixth frame of a 165 Hz screen, which is a bit more than films have. The logo gets computed
 /// anew for each one, so twice as many would cost twice the power, and with grains nobody sees it.
 priv const FRAME: u64 = 35_500_000
+
+/// While keys come faster than this, blood doesn't ask for frames of its own to dry in. Each key draws one
+/// anyway and shows the drying along with it. An extra frame only gets in the way: the next key then waits up to
+/// 6 ms until the screen has taken it.
+priv const QUIET: u64 = 150_000_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
@@ -1095,6 +1102,7 @@ pub fn App.is_empty(a: App) -> bool { a.docs.len() == 1 && a.panes.len() == 1 &&
 
 /// Somebody is there. True if the start screen was resting and moves again.
 fn App.wake(mut a: App) -> bool {
+    a.touched = a.now
     a.drip.until = a.now + REST
     a.is_empty() && a.conf.moves() && a.drip.due is .None
 }
@@ -1129,6 +1137,7 @@ pub fn App.prepare(mut a: App) {
         if !a.conf.shows_fresh() { continue }
         if a.docs[d].vim.wounds.next_change(a.now) is .Some(ns) {
             let t = a.now + ns
+            let t = std.num.max(t, a.touched + QUIET)
             if a.dry_due is .Some(u) { if t < u { a.dry_due = .Some(t) } } else { a.dry_due = .Some(t) }
         }
     }

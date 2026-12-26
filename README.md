@@ -76,17 +76,23 @@ what's new, changed or gone since the last commit. `Space g` shows what was ther
 
 ## How fast?
 
-| | |
-|---|---|
-| From a key to its finished frame | 0.8 ms typically, 1.3 ms for the slowest 1 in 100 |
-| Scrolling on a 165 Hz screen | 6.06 ms between frames, which is what the screen can do |
-| Reading a 100 MB file with 1.2 million lines | 0.2 s |
-| Memory allocations while typing | 15 for 300 letters, and none for drawing them |
-| Frames drawn while you do nothing | none |
+| | **Bled** | Neovim 0.13 in Alacritty | Zed 1.33 |
+|---|---|---|---|
+| From a key to its frame, typically | **0.8 ms** | 2.4 ms | 2.9 ms |
+| The slowest 1 key in 100 | **1.7 ms** | 3.1 ms | 3.7 ms |
+| From starting it to the first picture | **81 ms** | 92 ms | 241 ms |
+| Memory with one file open | **43 MB** | 89 MB | 292 MB |
 
-Measured on a laptop with a Ryzen 7 6800H and its built-in graphics, running on battery. "Finished" means handed to the
-graphics card; your screen adds its own time. The `♥` in the status bar shows the same number for your computer, live.
-To check it yourself: `bled --bench FILE`. There's no comparison with other editors yet.
+Measured from the outside and in the same way for everybody: a program presses a key, and the clock stops when the
+editor hands its next frame to the desktop. Same file, same window size, empty profiles, no language servers, on a
+laptop with a Ryzen 7 6800H and its built-in graphics. `tools/versus/run.sh` does it again on your computer.
+
+What this doesn't tell you: your screen adds its own time, which is the same for all of them and longer than any of
+these numbers. Part of Neovim's time belongs to the terminal, and another one may do better. And Zed can do a lot that
+Bled can't.
+
+Also: scrolling keeps up with a 165 Hz screen, 100 MB of text load in 0.2 s, and while you do nothing, Bled draws
+nothing. The `♥` in the status bar shows the time of your last key, live.
 
 ## Install
 
