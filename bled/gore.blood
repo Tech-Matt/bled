@@ -59,7 +59,7 @@ pub fn App.bled_for(a: App) -> f32 {
 fn App.gush(mut a: App) {
     let cut = std.mem.replace(mut a.gore.cut, 0)
     a.gore.due = .None
-    if !a.conf.blood || a.is_empty() { a.gore.doc = bled.vim.FAR; a.gore.left = 0; return }
+    if !a.conf.blood || a.is_empty() || a.panes[a.at].read { a.gore.doc = bled.vim.FAR; a.gore.left = 0; return }
     let (at, d, now) = (a.at, a.doc(), a.now)
     let head = a.panes[at].focus(a.docs[d])
     let line = a.docs[d].vim.buf.rope.line_of(head)

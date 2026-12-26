@@ -82,6 +82,8 @@ pub struct App {
     conf_path: Option<str> = .None
     /// The window has to measure the font again.
     new_font: bool = false
+    /// The bold font for the preview, once that has been needed, or 0.
+    bold: u8 = 0
     /// Keys on their way to `key`, after your own ones were replaced.
     ready: Vec<u32>
     /// The beginning of one of your own keys, and since when it's been waiting.
@@ -96,6 +98,8 @@ pub struct App {
 
     /// When blood on screen gets a step drier.
     dry_due: Option<u64> = .None
+    /// When to make the preview of a big file again.
+    page_due: Option<u64> = .None
     /// The time of the last key press.
     touched: u64 = 0
     /// `:wqa` is waiting for the saves.
@@ -237,12 +241,13 @@ fn App.add_doc(mut a: App) -> u64 {
 pub fn App.put(mut a: App, p: u64, i: u64) {
     let old = a.panes[p].doc
     if old == i { return }
+    // Another file is there to be edited, so the preview ends here.
+    let read = std.mem.replace(mut a.panes[p].read, false)
     if a.panes[p].active { a.docs[old].vim.rest(); a.settle(old) }
     let syn = a.docs[i].spare.pop() catch { _ => bled.syn.Highlighter.new(a.docs[i].file) }
     std.mem.swap(mut a.panes[p].syn, mut syn)
     a.docs[old].spare.push(move syn)
-    a.docs[old].top = a.panes[p].top
-    a.docs[old].left = a.panes[p].left
+    if !read { a.docs[old].top = a.panes[p].top; a.docs[old].left = a.panes[p].left }
     a.panes[p].doc = i
     a.panes[p].top = a.docs[i].top
     a.panes[p].left = a.docs[i].left
@@ -497,6 +502,7 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     if a.finder.on { a.finder_key(k); return }
     if a.tree.has_keys { a.tree_key(k); return }
     if a.chat.has_keys { a.chat_key(k); return }
+    if a.panes[a.at].read { if a.reading_key(k) { return } }
     if a.sense.card.on { a.sense.card.on = false; if k == 'K' || k == bled.vim.ESC { return } }
     if a.sense.pop.on { if a.pop_key(k) { return } }
     let (p, d) = (a.at, a.doc())
@@ -516,6 +522,8 @@ pub fn App.key(mut a: App, k: u32) needs { std.sys.Fs } {
     a.answer()
     a.give_back()
     if a.quit { return }
+    // A Hunt or a selection would be about text that isn't on screen.
+    if a.panes[a.at].read && a.conf.vim && (a.docs[a.doc()].vim.hunt.on || a.docs[a.doc()].vim.mode != .Normal) { let d = a.doc(); a.docs[d].vim.rest(); a.settle(d) }
     a.after()
     a.suggest(k, was)
 }
@@ -755,6 +763,8 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         return false
     }
     let .Some(p) = a.pane_at(x, y) else { return false }
+    // A click on a link shouldn't take the keys away from the text you're writing.
+    if a.panes[p].read && y >= a.panes[p].y { a.press_page(p, x, y); return false }
     a.focus(p)
     if y < a.panes[p].y { return false }
     let near = (x - a.clicked[0]) * (x - a.clicked[0]) + (y - a.clicked[1]) * (y - a.clicked[1]) < 16.0
@@ -774,12 +784,13 @@ priv const AGAIN: u64 = 400_000_000
 /// This point is in the text of the pane with the keys, and not on a button.
 pub fn App.is_text(a: App, x: f32, y: f32) -> bool {
     if a.spot(x, y) != .None || y >= a.h - BAR_H || x < a.tree_w() || a.pane_at(x, y) != .Some(a.at) { return false }
-    y >= a.panes[a.at].y && !(a.chat.on && x >= a.w - a.chat_w())
+    y >= a.panes[a.at].y && !a.panes[a.at].read && !(a.chat.on && x >= a.w - a.chat_w())
 }
 
 /// Puts the cursor where the mouse is, or selects up to there.
 pub fn App.point(mut a: App, x: f32, y: f32, drag: bool) {
     if a.sizing { a.resize_chat(a.w - x); return }
+    if a.panes[a.at].read { return }
     let (p, d) = (a.at, a.doc())
     let (line, col) = a.panes[p].spot(a.docs[d], x - a.panes[p].x, y - a.panes[p].y)
     a.docs[d].vim.now = a.now
@@ -882,7 +893,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .Problems => a.show_issues(), .NextIssue => a.next_issue(false), .PrevIssue => a.next_issue(true)
         .Unsure => { if a.sense.unsure.is_empty() { a.note = "The last rename didn't skip anything" } else { a.show_places(.Places, a.sense.unsure.clone()) } }
         .NextScar => a.next_scar(false), .PrevScar => a.next_scar(true), .ShowScar => a.at_scar(false), .UndoScar => a.at_scar(true)
-        .Update => a.update(), .Vim => a.change_option(.Vim, true)
+        .Update => a.update(), .Preview => a.preview(), .Vim => a.change_option(.Vim, true)
         .Back => a.go_back(true), .Ahead => a.go_back(false), .Trust => a.trust(), .Restart => a.restart_help()
         .Grep => a.open_finder(.Grep, ""), .Palette => a.open_finder(.Commands, "")
         .Options => { a.options.on = true }
@@ -1061,6 +1072,7 @@ pub fn App.tick(mut a: App, now: u64) -> bool {
         if now >= t { a.panes[p].aim_due = .None; a.docs[d].vim.aims(mut a.panes[p].aims); changed = !a.panes[p].aims.is_empty() }
     }
     if a.dry_due is .Some(t) { if now >= t { a.dry_due = .None; changed = true } }
+    if a.page_due is .Some(t) { if now >= t { a.page_due = .None; changed = true } }
     if a.drip.due is .Some(t) { if now >= t { a.drip.due = .None; changed = true } }
     if a.gore.due is .Some(t) { if now >= t { a.gore.due = .None; changed = true } }
     if a.tour.due is .Some(t) { if now >= t { a.tour.due = .None; changed = true } }
@@ -1076,7 +1088,7 @@ priv fn sooner(x: Option<u64>, y: Option<u64>) -> Option<u64> {
 
 /// When the next tick has something to do. None if nothing will change without input.
 pub fn App.due(a: App) -> Option<u64> {
-    let soon = sooner(sooner(sooner(a.panes[a.at].aim_due, a.dry_due), sooner(a.drip.due, sooner(a.gore.due, a.tour.due))), a.past_due())
+    let soon = sooner(sooner(sooner(a.panes[a.at].aim_due, sooner(a.dry_due, a.page_due)), sooner(a.drip.due, sooner(a.gore.due, a.tour.due))), a.past_due())
     if a.held.is_empty() || a.held[0] == ' ' { soon } else { sooner(soon, .Some(a.held_at + PATIENT)) }
 }
 
@@ -1189,6 +1201,7 @@ pub fn App.prepare(mut a: App) {
     for i in 0..a.panes.len() {
         let d = a.panes[i].doc
         a.docs[d].vim.now = a.now
+        if a.panes[i].read { a.prepare_reading(i); continue }
         a.panes[i].prepare(a.docs[d])
         // Text outside the view doesn't need a new frame when it dries.
         if !a.conf.shows_fresh() { continue }

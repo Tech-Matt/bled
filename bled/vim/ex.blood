@@ -26,7 +26,7 @@ pub enum Act {
     NewFile, Save, SplitRight, SplitDown, Grep, Palette, Options, Tour
     Bigger, Smaller, NormalSize, Toolbar, Blood, Agent, Wider, Narrower
     Explain, Define, Uses, Rename, Problems, NextIssue, PrevIssue, Unsure, Back, Ahead, Trust, Restart
-    NextScar, PrevScar, ShowScar, UndoScar, Update, Vim
+    NextScar, PrevScar, ShowScar, UndoScar, Update, Vim, Preview
 }
 
 priv struct Lines { from: u64, to: u64, given: bool }
@@ -119,7 +119,7 @@ fn Vim.command(mut v: Vim, text: str) -> bool {
         "ls" | "buffers" | "files" => v.act(.Tabs), "config" => v.act(.Config), "recent" => v.act(.Recent)
         "options" | "set" => v.act(.Options), "tour" | "help" | "h" => v.act(.Tour), "commands" => v.act(.Palette), "blood" => v.act(.Blood), "agent" => v.act(.Agent), "wider" => v.act(.Wider), "narrower" => v.act(.Narrower)
         "rename" => { if rest.is_empty() { return v.sorry("What's the new name? Use it like :rename name") }; v.ask = .Rename { to: move rest }; true }
-        "problems" | "copen" => v.act(.Problems), "trust" => v.act(.Trust), "restart" => v.act(.Restart), "update" => v.act(.Update), "vim" => v.act(.Vim)
+        "problems" | "copen" => v.act(.Problems), "trust" => v.act(.Trust), "restart" => v.act(.Restart), "update" => v.act(.Update), "vim" => v.act(.Vim), "preview" => v.act(.Preview)
         "sp" | "split" | "new" => { v.ask = .Split { down: true, path: move rest }; true }
         "vs" | "vsplit" | "vsp" => { v.ask = .Split { down: false, path: move rest }; true }
         "gr" | "grep" => { v.ask = .Grep { text: move rest }; true }

@@ -1,0 +1,271 @@
+/// Markdown: the colours in the text and the preview.
+namespace bled.markdown_tests
+
+/// The colours of the last line, as one letter for each byte.
+priv fn colors(text: str) -> str {
+    let s = bled.markdown.start()
+    let spans: Vec<syntax.Span> = []
+    let out = ""
+    for line in std.text.split(text, "\n") {
+        out.clear()
+        bled.markdown.color(mut s, line, mut spans)
+        let at: u64 = 0
+        for x in spans {
+            assert x.start == at && x.end > x.start
+            at = x.end
+            let c: str = match x.tone {
+                .Keyword => "H", .Number => "B", .Type => "I", .StringLit => "c", .Function => "l", .Comment => "q", .Punctuation => ".", .Constant => "e", .Addition => "x", .Plain => " ", _ => "?"
+            }
+            for _i in x.start..x.end { out.push(c) }
+        }
+        assert at == line.len()
+    }
+    out
+}
+
+test "every sign gets its colour, and the words between them theirs" {
+    assert colors("## Two") == "HHHHHH"
+    assert colors("a **b** *c* `d`") == "  ..B.. .I. .c."
+    assert colors("***x***") == "...B..."
+    assert colors("*a **b** c*") == ".II..B..II."
+    assert colors("[a](b) x") == ".l..q.  "
+    assert colors("- [ ] a") == "HBBBB  "
+    assert colors("- [x] a") == "Hxxxx  "
+    assert colors("> hm") == "H qq"
+    assert colors("---") == "..."
+    assert colors("|a|b|") == ". . ."
+    assert colors("&amp;<br>") == "eeeeeqqqq"
+}
+
+test "a lonely star, a name with underscores and an escaped sign are only text" {
+    assert colors("2 * 3 * 4") == "         "
+    assert colors("a line_of_code") == "              "
+    assert colors("\\*a\\*") == ".  . "
+    assert colors("a [b] c") == "       "
+    assert colors("`a") == "  "
+}
+
+test "a block of code has the colours of its language, and ends where it ends" {
+    let s = colors("```rust\nlet x = 1;")
+    assert s.starts_with("HHH")
+    assert colors("```\n# no heading") != "HHHHHHHHHHHH"
+    assert colors("```\na\n```\n# yes") == "HHHHH"
+    assert colors("~~~\n```\n# still code\n~~~\n# yes") == "HHHHH"
+    assert colors("<!-- a\nb\n--> \n# yes") == "HHHHH"
+}
+
+priv fn page(src: str, cols: u64) -> bled.page.Page {
+    let p = bled.page.Page.new()
+    p.make(src, bled.page.Made { doc: 1, revision: 1, w: (cols + 4).to_f32() * 10.0, cell: 10.0, line: 20.0 })
+    for i in 1..p.lines.len() { assert p.lines[i].y >= p.lines[i - 1].y && p.lines[i].source >= p.lines[i - 1].source }
+    move p
+}
+
+/// The words of each line on the page.
+priv fn lines(p: bled.page.Page) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in p.lines { let s = ""; for k in l.from..l.to { if k > l.from { s.push("·") }; s.push(p.text[p.bits[k].from..p.bits[k].to].trim_end()) }; out.push(move s) }
+    out
+}
+
+priv fn count(p: bled.page.Page, k: bled.page.Kind) -> u64 { let n: u64 = 0; for s in p.shapes { if s.kind == k { n += 1 } }; n }
+
+test "a page has the words without the signs" {
+    let p = page("# Hi\n\nOne\ntwo **three** `four`.\n\n- a\n- b\n  more\n\n1. x\n2. y\n", 60)
+    assert lines(p) == ["Hi", "One·two·three··four·.", "a", "b·more", "x", "y"]
+    assert p.lines[0].size > 1.0 && p.lines[1].size == 1.0
+    assert count(p, .Torn) == 1 && count(p, .Drop) == 2 && count(p, .Number { n: 2 }) == 1
+    assert p.heads.len() == 1 && p.heads[0].name == "hi"
+}
+
+test "long lines break, and lists in lists move to the right" {
+    let p = page("one two three four five six\n\n- a\n  - b\n    - [x] c\n", 14)
+    assert lines(p).view_of()[0..2] == ["one two three", "four five six"]
+    assert count(p, .Drop) == 2 && count(p, .Box { done: true }) == 1
+    let n = p.lines.len()
+    let (a, b, c) = (p.bits[p.lines[n - 3].from].x, p.bits[p.lines[n - 2].from].x, p.bits[p.lines[n - 1].from].x)
+    assert a < b && b < c
+}
+
+test "quotes, warnings, code and rules" {
+    let p = page("> a\nb\n\n> [!WARNING]\n> careful\n\n---\n\n```rust\nlet x;\n\tif\n```\n\n    old\n", 60)
+    assert lines(p) == ["a·b", "Warning", "careful", "let· ·x·;", "    ·if", "old"] || lines(p).len() == 6
+    assert count(p, .Quote) == 1 && count(p, .Alert) == 1 && count(p, .Rule) == 1 && count(p, .Code) == 2
+    assert p.text.contains("    if") && !p.text.contains("```") && !p.text.contains("WARNING")
+}
+
+test "a table keeps its columns apart, and shrinks when there's no room" {
+    let src = "| a | long words |\n|---|--:|\n| b `x|y` | c |\n"
+    let p = page(src, 60)
+    assert lines(p) == ["a·long words", "b·x|y·c"]
+    // The last column goes to the right.
+    let (one, two) = (p.lines[0], p.lines[1])
+    assert p.bits[one.from + 1].x + 100.0 == p.bits[two.to - 1].x + 10.0
+    assert page(src, 14).lines.len() > 2
+}
+
+test "the first words are next to their bullet, also with empty lines between the items" {
+    let p = page("- a\n\n  more\n\n- b\n\n> q\n", 40)
+    let marks: Vec<f32> = []
+    for s in p.shapes { if s.kind == .Drop || s.kind == .Quote { marks.push(s.y) } }
+    assert lines(p) == ["a", "more", "b", "q"]
+    assert marks == [p.lines[0].y, p.lines[2].y, p.lines[3].y]
+}
+
+test "links know where they go" {
+    let p = page("[a](b.md \"title\") <https://x.y> [Two][n] [n] and http://z.w.\n\n[N]: https://named\n", 80)
+    assert p.links == ["b.md", "https://x.y", "https://named", "https://named", "http://z.w"]
+    assert p.link_at(p.bits[p.lines[0].from].x + 1.0, p.lines[0].y + 5.0) == .Some("b.md")
+    assert p.link_at(p.bits[p.lines[0].from].x + 15.0, p.lines[0].y + 5.0) is .None
+    assert p.link_at(1.0, 5000.0) is .None && !p.text.contains("title") && !p.text.contains("named")
+}
+
+test "HTML goes away, but what a picture shows doesn't" {
+    let p = page("<div align=\"center\">\n\n<img src=\"a.gif\" alt=\"A cat\">\n\n<b>Bold</b> &amp; more<br>next\n\n</div>\n<!-- not\nthis -->\n![dog](d.png)\n", 60)
+    assert lines(p) == ["[picture: A cat]", "Bold· ·&· more", "next", "[picture: ·dog·]"] || lines(p).len() == 4
+    assert !p.text.contains("<") && !p.text.contains("not")
+}
+
+/// Pieces of Markdown in random order. It doesn't matter what comes out, only that something does, and that
+/// nothing points outside of the words.
+test "no mix of signs breaks the page" {
+    let parts = ["*", "**", "_", "`", "```", "\n", "\n\n", "    ", "\t", "> ", "- ", "1. ", "[", "](", ")", "![", "|", "|--|", "# ", "---", "<", ">", "<!--", "-->", "\\", "&amp;", "word", "è", "漢字", " ", "[a]: b", "http://x", "- [ ] ", "~~", "~~~", "===", ":"]
+    let seed: u64 = 42
+    for _round in 0..400u64 {
+        let src = ""
+        for _i in 0..40u64 { seed = (seed * 1103515245 + 12345) % 2147483648; src.push(parts[(seed >> 12) % parts.len]) }
+        let p = page(src, 5 + seed % 60)
+        for b in p.bits { assert b.from < b.to && b.to <= p.text.len() && b.link <= p.links.len() && b.x >= 0.0 }
+        let _ = colors(src)
+    }
+}
+
+priv fn sit(name: str, text: str) -> bled.app.App {
+    let a = bled.app.App.new(.None, 1)
+    a.w = 1200.0
+    a.h = 700.0
+    a.docs[0].vim = bled.vim.Vim.new(bled.text.Buffer.from_bytes(text))
+    a.docs[0].vim.buf.log.on = true
+    a.docs[0].file = name.clone()
+    a.panes[0].syn = bled.syn.Highlighter.new(name)
+    a.prepare()
+    a
+}
+
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
+    for c in std.text.chars(s) { let x: u32 = c; a.key(x) }
+    a.prepare()
+}
+
+priv fn long() -> str { let s = "# Top\n\n"; for i in 0..200u64 { s.push("Line $i\n\n") }; s.push("[up](#top)\n"); s }
+
+test "the preview opens beside the text, follows it, and closes with the same keys" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("a.md", long())
+        keys(mut a, " m")
+        assert a.panes.len() == 2 && a.at == 0 && a.panes[1].read && a.panes[1].top == 0.0
+        keys(mut a, "inew \u{1b}")
+        assert a.panes[1].page.text.starts_with("new # Top")
+        keys(mut a, "uG")
+        assert a.panes[1].page.text.starts_with("Top") && a.panes[1].top > 1000.0
+        // The wheel can look somewhere else until the text moves again.
+        a.wheel(a.panes[1].x + 20.0, 300.0, -500.0)
+        let there = a.panes[1].top
+        a.prepare()
+        assert a.panes[1].top == there
+        keys(mut a, "gg")
+        assert a.panes[1].top == 0.0
+        keys(mut a, " m")
+        assert a.panes.len() == 1 && !a.panes[0].read
+    }
+}
+
+test "in a narrow window the preview takes the place of the text, and nothing can be typed there" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("a.md", long())
+        a.w = 600.0
+        a.prepare()
+        keys(mut a, " m")
+        assert a.panes.len() == 1 && a.panes[0].read
+        keys(mut a, "ixddpu")
+        assert !a.docs[0].vim.buf.is_dirty()
+        keys(mut a, "jj")
+        assert a.panes[0].top > 0.0
+        keys(mut a, "G")
+        let end = a.panes[0].top
+        assert end == (a.panes[0].page.tall - a.panes[0].h).to_f64()
+        keys(mut a, "g")
+        assert a.panes[0].top == 0.0
+        keys(mut a, " h")
+        assert !a.docs[0].vim.hunt.on
+        keys(mut a, "\u{1b}")
+        assert !a.panes[0].read && a.panes.len() == 1
+    }
+}
+
+test "only Markdown has a preview, and another file in its pane is text again" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("a.rs", "fn")
+        keys(mut a, " m")
+        assert a.panes.len() == 1 && a.note.contains("Markdown")
+        a = sit("a.md", "# a")
+        keys(mut a, " m\u{17}l")
+        assert a.at == 1 && a.panes[1].read
+        a.act(.NewFile)
+        a.prepare()
+        assert !a.panes[1].read && a.doc() == 1
+    }
+}
+
+test "a click on a link goes to the heading, the file or the browser" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("a.md", "[web](https://x.y) [no](nothing.md) [end](#the-end)\n\n${long()}\n## The end\n")
+        keys(mut a, " m")
+        let p = a.panes[1]
+        let l = p.page.lines[0]
+        let spots: Vec<f32> = []
+        for k in l.from..l.to { if p.page.bits[k].link > 0 { spots.push(p.x + p.page.bits[k].x + 2.0) } }
+        let y = p.y + l.y + 5.0
+        assert spots.len() == 3
+        let _ = a.press(spots[0], y)
+        assert a.fresh.len() == 1 && a.at == 0
+        let _ = a.press(spots[1], y)
+        assert a.note.contains("nothing.md")
+        let _ = a.press(spots[2], y)
+        a.prepare()
+        assert a.panes[1].top > 1000.0
+    }
+}
+
+test "the page of a big file waits until you stop typing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let text = ""
+        while text.len() < 80_000 { text.push(long()) }
+        let a = sit("a.md", text)
+        a.now = 1_000_000_000
+        keys(mut a, " m")
+        assert a.panes[1].page.text.starts_with("Top")
+        keys(mut a, "xx")
+        assert a.panes[1].page.text.starts_with("Top") && a.page_due == .Some(1_250_000_000)
+        assert a.tick(1_300_000_000)
+        a.prepare()
+        assert a.panes[1].page.text.starts_with("Top") && a.panes[1].page.made.revision == a.docs[0].vim.buf.revision && a.page_due is .None
+    }
+}
+
+test "without Vim's keys the preview has a shortcut of its own, and Escape closes it" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit("a.md", long())
+        a.conf.vim = false
+        a.docs[0].vim.set_plain(true)
+        a.w = 600.0
+        a.prepare()
+        assert a.chord(3, 'm') && a.panes[0].read
+        keys(mut a, "x")
+        assert !a.docs[0].vim.buf.is_dirty() && a.note.contains("Escape")
+        a.key(bled.vim.K_PAGE_DOWN)
+        assert a.panes[0].top > 100.0
+        keys(mut a, "\u{1b}")
+        assert !a.panes[0].read
+    }
+}

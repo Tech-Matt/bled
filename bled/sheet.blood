@@ -1,0 +1,69 @@
+/// How a page of the preview looks. Where everything goes is worked out in `page.blood`.
+namespace bled.paint
+
+/// Everything of a page that's in view.
+fn sheet(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane) {
+    let t = a.theme
+    let g = Grid { dot: a.dot, ox: p.x, oy: p.y }
+    let top = p.top.to_f32()
+    let cell = a.cell_w
+    let lh = a.line_h
+    for s in p.page.shapes {
+        let y = s.y - top
+        if y > p.h || y + s.h + 4.0 < 0.0 { continue }
+        let seed = s.y.to_u64() * 7 + 3
+        match s.kind {
+            // A long block only needs the part you can see.
+            .Code => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, p.h + 4.0) - from, t.line) }
+            .Quote => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, p.h + 4.0) - from, t.edge) }
+            .Alert => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, p.h + 4.0) - from, t.ink) }
+            .Rule => rect(mut v, s.x, y, s.w, s.h, t.edge)
+            .Torn => if a.conf.blood { stroke(mut v, g, seed, s.x, y, s.w, t.ink) } else { rect(mut v, s.x, y, s.w, 2.0, t.ink) }
+            .Drop => round(mut v, s.x + cell, y + lh / 2.0 - 2.5, 5.0, 5.0, t.ink)
+            .Number { n } => { let name = "$n."; put(mut v, a, s.x + s.w - (name.len() + 1).to_f32() * cell, y, name, t.keyword) }
+            .Box { done } => {
+                let (x, z) = (s.x + cell * 0.6, y + lh / 2.0 - 6.0)
+                outline(mut v, x, z, 12.0, 12.0, 2.0, if done { t.ink } else { t.gutter })
+                if done { rect(mut v, x + 3.0, z + 3.0, 6.0, 6.0, t.ink) }
+            }
+        }
+    }
+    for i in p.page.line_at(top)..p.page.lines.len() {
+        let l = p.page.lines[i]
+        let y = l.y - top
+        if y > p.h { break }
+        for k in l.from..l.to {
+            let b = p.page.bits[k]
+            let s = p.page.text[b.from..b.to]
+            let hex = match b.look {
+                .Head | .Strong | .Both => t.wordmark, .Slanted => t.kind, .Code => t.string, .Link => t.string, .Quiet => t.function
+                .Struck => t.comment, .Source => t.tone(b.tone), _ => t.text
+            }
+            let w = cells(s).to_f32() * cell * l.size
+            if b.look == .Code { round(mut v, b.x - 2.0, y + 2.0, w + 4.0, lh * l.size - 4.0, t.line) }
+            if b.link > 0 { rect(mut v, b.x, y + lh * l.size - 3.0, w, 1.0, t.gutter) }
+            if b.look == .Struck { rect(mut v, b.x, y + lh * l.size / 2.0, w, 1.0, t.comment) }
+            say(mut v, a, b.x, y, s, l.size, b.look == .Head || b.look == .Strong || b.look == .Both, hex)
+        }
+    }
+}
+
+/// Words in any size. Signs from other fonts go one by one, or they'd push the rest out of its cells.
+priv fn say(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, s: str, size: f32, bold: bool, hex: u32) {
+    let b: [u8] = s
+    let cell = a.cell_w * size
+    let font = ui.Font { face: if bold && a.bold != 0 { a.bold } else { a.face }, size_pt: a.size_pt * size, explicit_face: true }
+    let (i, col): (u64, u64) = (0, 0)
+    while i < b.len {
+        if b[i] == ' ' { i += 1; col += 1; continue }
+        let (from, at) = (i, col)
+        while i < b.len && b[i] >= ' ' && b[i] < 0x7f && !(b[i] == ' ' && i + 1 < b.len && (b[i + 1] <= ' ' || b[i + 1] >= 0x7f)) { i += 1; col += 1 }
+        if i == from {
+            i += 1
+            while i < b.len && (b[i] & 0xc0) == 0x80 { i += 1 }
+            col += bled.vim.cells(s[from..i])
+        }
+        let part = s[from..i]
+        let _ = v.paint_text(part, ui.PaintText { at: ui.Rect.new(x + at.to_f32() * cell, y, (part.len().to_f32() + 1.0) * cell * 2.0, a.line_h * size), color: bled.theme.ink(hex), font, rgb: .Some(bled.theme.bytes(hex)) })
+    }
+}

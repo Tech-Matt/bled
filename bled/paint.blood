@@ -31,6 +31,7 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             for i in 0..a.panes.len() {
                 let p = a.panes[i]
                 if p.head > 0.0 { place(mut v, 100 + i, Spot { x: p.x, y: p.y - p.head, w: p.w, h: p.head }, ground, { mut v => title(mut v, a, i) }) }
+                if p.read { place(mut v, 200 + i, Spot { x: p.x, y: p.y, w: p.w, h: p.h }, ground, { mut v => sheet(mut v, a, p) }); continue }
                 place(mut v, 200 + i, Spot { x: p.x, y: p.y, w: p.gutter_w(a.docs[p.doc]), h: p.h }, ground, { mut v => gutter(mut v, a, i) })
                 let g = p.gutter_w(a.docs[p.doc])
                 place(mut v, 300 + i, Spot { x: p.x + g, y: p.y, w: std.num.max(p.w - g, 0.0), h: p.h }, ground, { mut v =>
@@ -388,6 +389,7 @@ priv fn title(mut v: ui.View<u8>, a: bled.app.App, i: u64) {
     let p = a.panes[i]
     if p.active { rect(mut v, 0.0, 0.0, p.w, p.head, a.theme.line) }
     let name = if a.docs[p.doc].file.is_empty() { "no name" } else { a.docs[p.doc].file.clone() }
+    if p.read { name = "Preview of $name" }
     let room = (std.num.max(p.w - bled.pane.PAD * 2.0 - bled.app.CROSS_W, 0.0) / a.cell_w).to_u64()
     cross(mut v, p.w - bled.app.CROSS_W, 0.0, bled.app.CROSS_W, p.head, a.hover == .PaneCross { n: i }, a.theme.gutter, a.theme)
     letters(mut v, a, bled.pane.PAD, (p.head - a.line_h) / 2.0, name, [], false, room, true, if p.active { a.theme.text } else { a.theme.comment })
@@ -631,12 +633,12 @@ priv fn bar(mut v: ui.View<u8>, a: bled.app.App) {
     let t = a.theme
     let vim = a.docs[a.doc()].vim
     put(mut v, a, bled.pane.PAD, ty, bled.brand.NAME, t.wordmark)
-    let mode = if vim.hunt.on { "HUNT" } else if vim.vein { "VEIN" } else { match vim.mode {
+    let mode = if a.panes[a.at].read { "READ" } else if vim.hunt.on { "HUNT" } else if vim.vein { "VEIN" } else { match vim.mode {
         .Normal => "NORMAL", .Insert => "INSERT", .Replace => "REPLACE"
         .Visual => "VISUAL", .VisualLine => "V-LINE", .VisualBlock => "V-BLOCK"
     } }
     // Without Vim there's only one mode, and it doesn't need a name.
-    let named = !vim.plain || vim.hunt.on || vim.vein
+    let named = !vim.plain || a.panes[a.at].read || vim.hunt.on || vim.vein
     if named && a.conf.blood { stamp(mut v, Grid { dot: a.dot, ox: 0.0, oy: a.h - bled.app.BAR_H }, 3, bled.pane.PAD + 5.4 * a.cell_w, ty + 1.0, (mode.len().to_f32() + 1.2) * a.cell_w, a.line_h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) }
     if named { put(mut v, a, bled.pane.PAD + 6.0 * a.cell_w, ty, mode, if a.conf.blood { t.black } else { t.bar_text }) }
     let x = bled.pane.PAD + (if named { 15.0 } else { 8.0 }) * a.cell_w

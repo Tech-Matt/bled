@@ -1,0 +1,133 @@
+/// The preview: a pane that shows a Markdown file the way people will read it.
+///
+/// It's an ordinary pane with `read` set. That way splitting, closing and moving between panes already work, and only
+/// what's in it and what the keys do there is different.
+namespace bled.app
+
+/// With less room than this, two halves would both be too narrow, so the preview takes the place of the text.
+priv const ROOMY: f32 = 100.0
+
+/// Pages of files up to this size are made again after every key, and bigger ones after a pause this long.
+priv const QUICK_PAGE: u64 = 60_000
+priv const LULL: u64 = 250_000_000
+
+/// Opens the preview beside the text, or closes it again.
+fn App.preview(mut a: App) {
+    let (p, d) = (a.at, a.doc())
+    if a.panes[p].read {
+        for q in 0..a.panes.len() { if q != p && !a.panes[q].read && a.panes[q].doc == d { a.focus(q); a.drop_pane(p); return } }
+        a.panes[p].read = false
+        a.panes[p].top = 0.0
+        a.arrange()
+        a.panes[p].reveal(a.docs[d])
+        return
+    }
+    for q in 0..a.panes.len() { if a.panes[q].read && a.panes[q].doc == d { a.drop_pane(q); return } }
+    if a.panes[p].syn.name() != "Markdown" { a.note = "The preview is only for Markdown files, the ones that end in .md"; return }
+    if a.panes[p].w >= ROOMY * a.cell_w && a.split(false) {
+        a.start_reading(a.at)
+        a.focus(p)
+        a.after()
+    } else {
+        a.start_reading(p)
+        a.note = "Space m goes back to the text"
+    }
+}
+
+fn App.start_reading(mut a: App, p: u64) {
+    a.panes[p].read = true
+    a.panes[p].top = 0.0
+    a.panes[p].seen = [bled.vim.FAR; 2]
+    a.panes[p].aims.clear()
+    a.panes[p].aim_due = .None
+}
+
+/// The keys while the preview has them. False for the ones that mean the same as everywhere else.
+fn App.reading_key(mut a: App, k: u32) -> bool {
+    let (p, d) = (a.at, a.doc())
+    // In the middle of `Space m` or `:q`.
+    if !a.docs[d].vim.keys.is_empty() || !(a.docs[d].vim.prompt() is .None) { return false }
+    if a.conf.vim && (k == ' ' || k == ':' || k == 23) { return false }
+    let line = a.line_h.to_f64()
+    let all = std.num.max(a.panes[p].h.to_f64() - line * 2.0, line)
+    let by = match k {
+        'j' | 5 | bled.vim.K_DOWN => line * 2.0, 'k' | 25 | bled.vim.K_UP => line * -2.0
+        4 => all / 2.0, 21 => all / -2.0
+        6 | ' ' | bled.vim.K_PAGE_DOWN => all, 2 | bled.vim.K_PAGE_UP => 0.0 - all
+        'g' | bled.vim.K_HOME => -1e12, 'G' | bled.vim.K_END => 1e12
+        bled.vim.ESC | 'q' => { a.preview(); return true }
+        _ => { a.note = "This is the preview, so you can't write here. Escape goes back to the text"; return true }
+    }
+    a.panes[p].scroll(a.docs[d], by)
+    true
+}
+
+/// Makes the page again if anything about it changed, and follows the text beside it.
+fn App.prepare_reading(mut a: App, p: u64) {
+    let d = a.panes[p].doc
+    let want = bled.page.Made { doc: a.docs[d].id, revision: a.docs[d].vim.buf.revision, w: a.panes[p].w, cell: a.cell_w, line: a.line_h }
+    let n = a.docs[d].vim.buf.rope.len()
+    // A README takes a tenth of a millisecond. A big file takes longer than a frame, so it waits until you stop typing.
+    let had = a.panes[p].page.made
+    let wait = n > QUICK_PAGE && had.doc == want.doc && had.revision != want.revision && a.now < a.touched + LULL
+    if wait { a.page_due = .Some(a.touched + LULL) }
+    if had != want && !wait {
+        let all = ""
+        if n > bled.page.MOST { all.push("This file is too big for the preview.") } else { a.docs[d].vim.buf.rope.to_text(0, n, mut all) }
+        a.panes[p].page.make(all, want)
+    }
+    a.panes[p].first = 0
+    a.panes[p].last = 0
+    a.panes[p].marks.clear()
+    let beside: Option<u64> = .None
+    for q in 0..a.panes.len() { if q != a.at && a.panes[q].doc == d && !a.panes[q].read { beside = .Some(q) } }
+    if a.at != p && a.doc() == d && !a.panes[a.at].read { beside = .Some(a.at) }
+    if beside is .Some(q) { if a.at != p {
+        let top = a.panes[q].top_line()
+        let line = a.docs[d].vim.buf.rope.line_of(a.panes[q].focus(a.docs[d]))
+        let was = a.panes[p].seen
+        // Only when the text moved, so the wheel can still take the preview somewhere else.
+        if was[0] != top { a.panes[p].top = if top == 0 { 0.0 } else { (a.panes[p].page.y_of(top) - 8.0).to_f64() } }
+        if was != [top, line] {
+            let y = a.panes[p].page.y_of(line).to_f64()
+            let h = a.panes[p].h.to_f64()
+            if y < a.panes[p].top || y + a.line_h.to_f64() * 3.0 > a.panes[p].top + h { a.panes[p].top = y - h / 3.0 }
+        }
+        a.panes[p].seen = [top, line]
+    } }
+    a.panes[p].scroll(a.docs[d], 0.0)
+}
+
+/// A click in the preview: it follows a link to a heading, to another file or to the web.
+fn App.press_page(mut a: App, p: u64, x: f32, y: f32) needs { std.sys.Fs } {
+    let .Some(to) = a.panes[p].page.link_at(x - a.panes[p].x, y - a.panes[p].y + a.panes[p].top.to_f32()) else { return }
+    if to.starts_with("http://") || to.starts_with("https://") || to.starts_with("mailto:") {
+        a.note = "Opening $to"
+        a.fresh.push(.Browse { url: move to })
+        return
+    }
+    let hash = to.find("#") ?? to.len()
+    let name = to[0..hash].clone()
+    if name.is_empty() { a.to_head(p, to[std.num.min(hash + 1, to.len())..to.len()]); return }
+    let d = a.panes[p].doc
+    // A slash at the beginning means the folder of the project, like on GitHub.
+    let path = if name.starts_with("/") { "${a.root}$name" } else if a.docs[d].path.is_empty() { name.clone() } else { "${std.path.parent(a.docs[d].path) catch { _ => "." }}/$name" }
+    let there = std.sys.Fs.stat(path) catch { _ => { a.note = "There's no file called $name"; return } }
+    if there.kind == .Dir { a.note = "$name is a folder"; return }
+    if !a.open(path) { return }
+    // The next page opens where this one was.
+    if a.panes[a.at].syn.name() == "Markdown" {
+        if a.at != p { a.put(p, a.doc()) }
+        a.start_reading(p)
+        a.prepare_reading(p)
+        if hash < to.len() { a.to_head(p, to[hash + 1..to.len()]) }
+    }
+}
+
+priv fn App.to_head(mut a: App, p: u64, name: str) {
+    for h in a.panes[p].page.heads { if h.name == name { a.panes[p].top = std.num.max(h.y - 10.0, 0.0).to_f64(); return } }
+    if name.is_empty() { a.panes[p].top = 0.0 } else { a.note = "There's no heading for #$name" }
+}
+
+/// Whether there's a page on screen, because those need a bold font as well.
+pub fn App.is_reading(a: App) -> bool { for p in a.panes { if p.read { return true } }; false }

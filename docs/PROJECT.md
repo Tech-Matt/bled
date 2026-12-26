@@ -182,6 +182,17 @@ keyword = "#ff4d4d"
   error error_text warning
   added changed removed`.
 
+## Markdown
+
+Markdown files have colours, and blocks of code in them get the colours of their own language. `Space m` or `:preview`
+shows the page beside the text (Ctrl-Shift-M without Vim's keys). It changes while you type and scrolls along with you.
+In a narrow window it takes the place of the text.
+
+Click a link in the preview to go to a heading, open a file, or open a web page in your browser. To scroll with the
+keys, go there with `Ctrl-W l`. Then `j`, `k`, Ctrl-D, Ctrl-U, `g` and `G` work, and Escape closes the preview.
+
+Pictures only show their description for now. A file over 1 MB has no preview.
+
 ## Not there yet
 
 - Creating, renaming and deleting files in the tree. `:w NAME` creates a new file.

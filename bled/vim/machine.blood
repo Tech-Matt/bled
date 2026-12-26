@@ -392,7 +392,7 @@ fn Vim.special(mut v: Vim, k: u32) -> bool {
         'f' | ' ' => v.act(.Files), 'b' => v.act(.Tabs), 'e' => v.act(.Tree), 'o' => v.act(.OpenFolder), 'O' => v.act(.Recent), 'x' => v.act(.CloseAsk)
         'p' => v.act(.Palette), ',' => v.act(.Options), '?' => v.act(.Tour), 'B' => v.act(.Blood), 'a' => v.act(.Agent)
         'r' => v.act(.Rename), 'd' => v.act(.Problems), 'R' => v.act(.Unsure)
-        'g' => v.act(.ShowScar), 'u' => v.act(.UndoScar)
+        'm' => v.act(.Preview), 'g' => v.act(.ShowScar), 'u' => v.act(.UndoScar)
         // What's selected, or the word here with `*`.
         '/' | '*' => {
             let text = ""

@@ -29,6 +29,7 @@ priv fn open_window(mut a: bled.app.App, mode: ui.SurfaceMode, small: bool) -> W
 /// Loads the font from the settings and measures it.
 priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost } {
     a.new_font = false
+    a.bold = 0
     // The cell has to come from the font we draw with. Guess even 2% too small, and by column 90 the
     // caret sits two letters off and ui cuts the line short with an ellipsis.
     let family = "monospace"
@@ -43,6 +44,16 @@ priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
     let wide = win.sh.measure_bytes(hundred.view_of(), a.size_pt, 0u8, std.bytes.of_str(family))
     if wide > 0.0 { a.cell_w = wide / 100.0 }
     if !a.conf.font.is_empty() && family != a.conf.font { a.note = "There's no font called ${a.conf.font}" }
+}
+
+/// Loads the bold letters. Only the preview has any, so nobody else has to wait for them.
+priv fn Win.take_bold(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost } {
+    if a.bold != 0 || !a.is_reading() { return }
+    a.bold = a.face
+    for name in [a.conf.font.clone(), "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Cascadia Mono", "Consolas"] {
+        if name.is_empty() { continue }
+        if win.sh.font(ui.FACE_USER + 1, name, 3u8) { a.bold = ui.FACE_USER + 1; break }
+    }
 }
 
 /// Computes the logo's picture for this moment, or gives it back when there's no start screen to see.
@@ -92,6 +103,7 @@ pub fn frame(mut win: Win, mut a: bled.app.App, active: bool) -> bool needs { ui
     a.px = win.dot(a.w, 0.0)
     win.draw_logo(mut a)
     win.draw_icons(mut a)
+    win.take_bold(mut a)
     win.scene.invalidate()
     let kind = win.scene.step_host_with(a, mut win.sh, bled.paint.draw)
     win.sh.present(mut win.scene, kind, active) > 0

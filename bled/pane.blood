@@ -71,6 +71,12 @@ pub struct Pane {
     col_for: Asked = Asked {}
     col_is: u64 = 0
 
+    /// It shows the page a Markdown file makes, and not the text. `top` counts from the top of the page then.
+    read: bool = false
+    page: bled.page.Page
+    /// The first line in view in the text beside it, and the one with the cursor, when the page last followed.
+    seen: [u64; 2] = [0; 2]
+
     /// Its cursors while another pane has the keys. The document's own belong to the active one.
     sels: Vec<bled.text.Sel>
     /// The byte the first line starts at, so changes made above it from elsewhere don't move the view.
@@ -90,7 +96,7 @@ pub const PAD: f32 = 10.0
 
 pub fn Pane.new(doc: u64, move syn: bled.syn.Highlighter) -> Pane {
     let rows: Vec<Row> = []
-    Pane { doc, syn: move syn, rows: move rows, marks: Vec.with_capacity(256), sels: [bled.text.Sel {}], trial: [], aims: Vec.with_capacity(32) }
+    Pane { doc, syn: move syn, rows: move rows, marks: Vec.with_capacity(256), sels: [bled.text.Sel {}], trial: [], aims: Vec.with_capacity(32), page: bled.page.Page.new() }
 }
 
 /// How many lines fit, not counting one that's cut off.
@@ -109,7 +115,7 @@ priv fn digits(n: u64) -> u64 {
 
 /// Scrolls by `dy` points and stops at both ends of the file.
 pub fn Pane.scroll(mut p: Pane, d: bled.doc.Doc, dy: f64) {
-    let end = (d.vim.buf.rope.line_count() - 1).to_f64() * p.line_h.to_f64()
+    let end = if p.read { std.num.max(p.page.tall - p.h, 0.0).to_f64() } else { (d.vim.buf.rope.line_count() - 1).to_f64() * p.line_h.to_f64() }
     p.top = std.num.clamp(p.top + dy, 0.0, end)
 }
 
@@ -168,6 +174,7 @@ pub fn Pane.focus(p: Pane, d: bled.doc.Doc) -> u64 {
 pub fn Pane.reveal(mut p: Pane, d: bled.doc.Doc) { p.show(d, p.focus(d)) }
 
 fn Pane.show(mut p: Pane, d: bled.doc.Doc, at: u64) {
+    if p.read { return }
     let r = d.vim.buf.rope
     let line = r.line_of(at)
     let lh = p.line_h.to_f64()
@@ -199,7 +206,7 @@ pub fn Pane.follow(mut p: Pane, d: bled.doc.Doc) {
             s.head = bled.vim.shifted(s.head, e.at, e.at + e.gone, e.added, false)
         }
     }
-    if p.top_at == was { return }
+    if p.top_at == was || p.read { return }
     let lh = p.line_h.to_f64()
     let rest = p.top - (p.top / lh).to_u64().to_f64() * lh
     p.top = d.vim.buf.rope.line_of(p.top_at).to_f64() * lh + rest

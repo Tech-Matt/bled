@@ -1,0 +1,356 @@
+/// What Markdown means inside a line, and the colours it gets in the text.
+///
+/// The colours and the preview both ask `scan`, so they can't disagree about what's bold.
+namespace bled.markdown
+
+@derive(Copy, Eq)
+pub enum Look {
+    Plain, Quiet, Head, Strong, Slanted, Both, Struck, Code, Link, Picture, Address, Entity, Tag
+    /// The signs themselves, like the stars around a bold word. The preview leaves them out.
+    Mark
+    /// A line in a block of code.
+    Source
+}
+
+/// A piece of a line. `link` is where the address is, or the name of one if `named`.
+@derive(Copy, Eq)
+pub struct Run { from: u64, to: u64, look: Look, link: Link = Link {} }
+@derive(Copy, Eq)
+pub struct Link { from: u64 = 0, to: u64 = 0, named: bool = false }
+
+/// Addresses given a name somewhere else in the file, like `[blood]: https://...`.
+pub struct Name { name: str, address: str }
+
+/// How far to look for the other star or bracket. Without a limit, a line with ten thousand stars in it would
+/// take longer than the frame has.
+priv const FAR: u64 = 1500
+priv const DEEP: u64 = 8
+
+fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+fn is_letter(c: u8) -> bool { ((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= '0' && c <= '9') || c >= 0x80 }
+priv fn is_sign(c: u8) -> bool { c == '\n' || (c > ' ' && c < 0x7f && !is_letter(c)) }
+
+fn count(b: [u8], from: u64, to: u64, c: u8) -> u64 { let i = from; while i < to && b[i] == c { i += 1 }; i - from }
+fn begins(b: [u8], at: u64, to: u64, s: str) -> bool {
+    if at + s.len() > to { return false }
+    for k in 0..s.len() { if b[at + k] != s.byte(k) { return false } }
+    true
+}
+
+/// Splits `from..to` into pieces. Inside a link or a heading, `base` and `link` are what it's in.
+pub fn scan(b: [u8], from: u64, to: u64, base: Look, link: Link, names: [Name], depth: u64, mut out: Vec<Run>) {
+    let i = from
+    let start = from
+    while i < to {
+        let c = b[i]
+        let end = i
+        if c == '\\' && i + 1 < to && is_sign(b[i + 1]) {
+            add(mut out, start, i, base, link)
+            add(mut out, i, i + 1, .Mark, Link {})
+            start = i + 1
+            i += 2
+            continue
+        }
+        if c == '`' {
+            let k = count(b, i, to, '`')
+            let .Some(e) = ticks(b, i + k, to, k) else { i += k; continue }
+            add(mut out, start, i, base, link)
+            // `` `a` `` has spaces around it that aren't part of the code.
+            let pad = if e > i + k + 2 && b[i + k] == ' ' && b[e - 1] == ' ' { 1 } else { 0u64 }
+            add(mut out, i, i + k + pad, .Mark, Link {})
+            add(mut out, i + k + pad, e - pad, .Code, link)
+            add(mut out, e - pad, e + k, .Mark, Link {})
+            end = e + k
+        } else if c == '*' || c == '_' || c == '~' {
+            let k = count(b, i, to, c)
+            let .Some(e) = closing(b, from, i, if depth < DEEP { k } else { 9 }, to) else { i += k; continue }
+            add(mut out, start, i, base, link)
+            add(mut out, i, i + k, .Mark, Link {})
+            scan(b, i + k, e, mixed(base, c, k), link, names, depth + 1, mut out)
+            add(mut out, e, e + k, .Mark, Link {})
+            end = e + k
+        } else if c == '[' || (c == '!' && i + 1 < to && b[i + 1] == '[') {
+            let open = if c == '!' { i + 2 } else { i + 1 }
+            let .Some(e) = bracket(b, open, to) else { i = open; continue }
+            let .Some(w) = target(b, open, e, to, names) else { i = open; continue }
+            add(mut out, start, i, base, link)
+            add(mut out, i, open, .Mark, Link {})
+            if c == '!' { add(mut out, open, e, .Picture, link) }
+            else if depth < DEEP { scan(b, open, e, .Link, w.0, names, depth + 1, mut out) }
+            add(mut out, e, w.0.from, .Mark, Link {})
+            if w.0.from >= e { add(mut out, w.0.from, w.0.to, .Address, Link {}); add(mut out, w.0.to, w.1, .Mark, Link {}) } else { add(mut out, e, w.1, .Mark, Link {}) }
+            end = w.1
+        } else if c == '<' {
+            let .Some(e) = tag(b, i, to) else { i += 1; continue }
+            add(mut out, start, i, base, link)
+            if begins(b, i + 1, e, "http") || begins(b, i + 1, e, "mailto:") {
+                add(mut out, i, i + 1, .Mark, Link {})
+                add(mut out, i + 1, e - 1, .Link, Link { from: i + 1, to: e - 1 })
+                add(mut out, e - 1, e, .Mark, Link {})
+            } else { add(mut out, i, e, .Tag, Link {}) }
+            end = e
+        } else if c == '&' {
+            let e = i + 1
+            while e < to && e < i + 12 && (is_letter(b[e]) || b[e] == '#') { e += 1 }
+            if e >= to || b[e] != ';' || e < i + 3 { i += 1; continue }
+            add(mut out, start, i, base, link)
+            add(mut out, i, e + 1, .Entity, link)
+            end = e + 1
+        } else if c == 'h' && link.to == 0 && (i == from || !is_letter(b[i - 1])) && (begins(b, i, to, "https://") || begins(b, i, to, "http://")) {
+            let e = i
+            while e < to && b[e] > ' ' && b[e] != '<' && b[e] != '>' && b[e] != ')' && b[e] != ']' && b[e] != '"' && b[e] != '`' && b[e] != '*' { e += 1 }
+            // The dot at the end of a sentence isn't part of the address.
+            while e > i && (b[e - 1] == '.' || b[e - 1] == ',' || b[e - 1] == ';' || b[e - 1] == ':' || b[e - 1] == '!' || b[e - 1] == '?') { e -= 1 }
+            add(mut out, start, i, base, link)
+            add(mut out, i, e, .Link, Link { from: i, to: e })
+            end = e
+        } else { i += 1; continue }
+        i = end
+        start = end
+    }
+    add(mut out, start, to, base, link)
+}
+
+priv fn add(mut out: Vec<Run>, from: u64, to: u64, look: Look, link: Link) { if to > from { out.push(Run { from, to, look, link }) } }
+
+priv fn mixed(base: Look, c: u8, k: u64) -> Look {
+    if base == .Link || base == .Head { return base }
+    if c == '~' { return .Struck }
+    if k >= 3 || base == .Both || (k == 1 && base == .Strong) || (k == 2 && base == .Slanted) { return .Both }
+    if k == 1 { .Slanted } else { .Strong }
+}
+
+/// The same number of backticks again.
+priv fn ticks(b: [u8], from: u64, to: u64, k: u64) -> Option<u64> {
+    let i = from
+    let end = std.num.min(to, from + FAR)
+    while i < end {
+        if b[i] != '`' { i += 1; continue }
+        let n = count(b, i, to, '`')
+        if n == k { return .Some(i) }
+        i += n
+    }
+    .None
+}
+
+/// Where the text that starts with `k` stars at `at` ends. A star with a space after it, or an underscore in the
+/// middle of a word like `line_of_code`, doesn't start anything.
+priv fn closing(b: [u8], from: u64, at: u64, k: u64, to: u64) -> Option<u64> {
+    let c = b[at]
+    if k > 3 || (c == '~' && k != 2) || at + k >= to || is_space(b[at + k]) { return .None }
+    if c == '_' && at > from && is_letter(b[at - 1]) { return .None }
+    let i = at + k
+    let end = std.num.min(to, i + FAR)
+    while i < end {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] == '`' {
+            let n = count(b, i, to, '`')
+            i = if ticks(b, i + n, to, n) is .Some(e) { e + n } else { i + n }
+            continue
+        }
+        if b[i] != c { i += 1; continue }
+        let n = count(b, i, to, c)
+        let apart = !is_space(b[i - 1]) && (c != '_' || i + n >= to || !is_letter(b[i + n]))
+        // Three at once can end a bold word in a slanted sentence, and then the last ones are ours.
+        if apart && (n == k || n == 3) && i + n - k > at + k { return .Some(i + n - k) }
+        i += n
+    }
+    .None
+}
+
+/// The bracket that closes the one before `from`.
+priv fn bracket(b: [u8], from: u64, to: u64) -> Option<u64> {
+    let (i, deep): (u64, u64) = (from, 0)
+    let end = std.num.min(to, from + FAR)
+    while i < end {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] == '[' { deep += 1 }
+        if b[i] == ']' { if deep == 0 { return .Some(i) }; deep -= 1 }
+        i += 1
+    }
+    .None
+}
+
+/// Where a link goes whose text is `open..e`, and where all of it ends. None if it's only words in brackets.
+priv fn target(b: [u8], open: u64, e: u64, to: u64, names: [Name]) -> Option<(Link, u64)> {
+    if e + 1 < to && b[e + 1] == '(' {
+        let i = e + 2
+        while i < to && is_space(b[i]) { i += 1 }
+        let from = i
+        let deep: u64 = 0
+        while i < to && !is_space(b[i]) {
+            if b[i] == '(' { deep += 1 }
+            if b[i] == ')' { if deep == 0 { break }; deep -= 1 }
+            i += 1
+        }
+        let at = Link { from, to: i }
+        // After a space there can be a title in quotes.
+        while i < to && b[i] != ')' { i += 1 }
+        return if i < to { .Some((at, i + 1)) } else { .None }
+    }
+    if e + 1 < to && b[e + 1] == '[' {
+        let .Some(z) = bracket(b, e + 2, to) else { return .None }
+        return .Some((if z > e + 2 { Link { from: e + 2, to: z, named: true } } else { Link { from: open, to: e, named: true } }, z + 1))
+    }
+    for n in names { if is_same(b, open, e, n.name) { return .Some((Link { from: open, to: e, named: true }, e + 1)) } }
+    .None
+}
+
+/// Names don't care about capitals.
+pub fn is_same(b: [u8], from: u64, to: u64, name: str) -> bool {
+    if to - from != name.len() { return false }
+    for k in 0..name.len() { if low(b[from + k]) != low(name.byte(k)) { return false } }
+    true
+}
+fn low(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// The end of an HTML tag or comment.
+priv fn tag(b: [u8], at: u64, to: u64) -> Option<u64> {
+    if begins(b, at, to, "<!--") {
+        for i in (at + 4)..to { if begins(b, i, to, "-->") { return .Some(i + 3) } }
+        return .Some(to)
+    }
+    if at + 1 >= to || !((b[at + 1] | 32) >= 'a' && (b[at + 1] | 32) <= 'z') && b[at + 1] != '/' { return .None }
+    for i in (at + 1)..std.num.min(to, at + FAR) { if b[i] == '>' { return .Some(i + 1) }; if b[i] == '<' { return .None } }
+    .None
+}
+
+/// The start of a block of code: which letter, how many of them, and where the name of the language begins.
+pub fn fence(b: [u8], from: u64, to: u64) -> Option<(u8, u64, u64)> {
+    let i = from
+    while i < to && b[i] == ' ' { i += 1 }
+    if i >= to || i > from + 3 || (b[i] != '`' && b[i] != '~') { return .None }
+    let k = count(b, i, to, b[i])
+    if k < 3 { return .None }
+    // Three backticks with another one later on the line are code in the middle of a sentence.
+    if b[i] == '`' { for j in (i + k)..to { if b[j] == '`' { return .None } } }
+    .Some((b[i], k, i + k))
+}
+
+pub fn ends_fence(b: [u8], from: u64, to: u64, c: u8, long: u64) -> bool {
+    let i = from
+    while i < to && b[i] == ' ' { i += 1 }
+    let k = count(b, i, to, c)
+    if k < long { return false }
+    for j in (i + k)..to { if !is_space(b[j]) { return false } }
+    true
+}
+
+/// The first word after the backticks, like `rust` in "```rust,ignore".
+pub fn language(b: [u8], from: u64, to: u64) -> str {
+    let out = ""
+    let i = from
+    while i < to && is_space(b[i]) { i += 1 }
+    while i < to && (is_letter(b[i]) || b[i] == '+' || b[i] == '-') { out.push_scalar(b[i].to_u32()); i += 1 }
+    out
+}
+
+/// How many `#` a heading begins with, or 0.
+pub fn heading(b: [u8], from: u64, to: u64) -> u64 {
+    let k = count(b, from, to, '#')
+    if k <= 6 && (from + k == to || is_space(b[from + k])) { k } else { 0 }
+}
+
+/// A line of nothing but three or more stars, dashes or underscores.
+pub fn is_rule(b: [u8], from: u64, to: u64) -> bool {
+    let c: u8 = 0
+    let n: u64 = 0
+    for i in from..to {
+        if is_space(b[i]) { continue }
+        if c == 0 { c = b[i] }
+        if b[i] != c || (c != '*' && c != '-' && c != '_') { return false }
+        n += 1
+    }
+    n >= 3
+}
+
+/// The dash or number a list item begins with: where it ends, and the number, or -1 for a dash.
+pub fn bullet(b: [u8], from: u64, to: u64) -> Option<(u64, i64)> {
+    if from >= to { return .None }
+    let (i, n): (u64, i64) = (from, 0)
+    while i < to && i < from + 9 && b[i] >= '0' && b[i] <= '9' { n = n * 10 + (b[i] - '0').to_i64(); i += 1 }
+    if i > from { if i >= to || (b[i] != '.' && b[i] != ')') { return .None } }
+    else if b[i] == '-' || b[i] == '*' || b[i] == '+' { n = -1 }
+    else { return .None }
+    i += 1
+    if i < to && !is_space(b[i]) { return .None }
+    .Some((i, n))
+}
+
+/// The line under the head of a table, like `|---|:-:|`.
+pub fn is_table_line(b: [u8], from: u64, to: u64) -> bool {
+    let (dash, bar) = (false, false)
+    for i in from..to { if b[i] == '-' { dash = true } else if b[i] == '|' { bar = true } else if b[i] != ':' && !is_space(b[i]) { return false } }
+    dash && bar
+}
+
+/// What has to be known about the lines above.
+@derive(Copy, Eq)
+pub struct State {
+    /// The letter a block of code began with and how many, or 0 outside of one. `code` colours what's in it.
+    fence: u8 = 0
+    long: u64 = 0
+    code: syntax.Lexer
+    /// In an HTML comment.
+    note: bool = false
+}
+
+pub fn start() -> State { State { code: syntax.start("") } }
+
+/// Colours one line.
+pub fn color(mut s: State, line: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = line
+    let to = b.len
+    if s.fence != 0 {
+        if ends_fence(b, 0, to, s.fence, s.long) { s.fence = 0; out.clear(); ink(mut out, 0, to, .Comment) } else { syntax.lex_line(mut s.code, line, mut out) }
+        return
+    }
+    out.clear()
+    if s.note {
+        for i in 0..to { if begins(b, i, to, "-->") { s.note = false } }
+        ink(mut out, 0, to, .Comment)
+        return
+    }
+    if fence(b, 0, to) is .Some(f) {
+        s.fence = f.0
+        s.long = f.1
+        s.code = syntax.start(language(b, f.2, to))
+        ink(mut out, 0, to, .Comment)
+        return
+    }
+    let i: u64 = 0
+    let quoted = false
+    // Quotes and lists can be in each other, like `> - [ ] this`.
+    loop {
+        let was = i
+        while i < to && is_space(b[i]) { i += 1 }
+        ink(mut out, was, i, .Plain)
+        if i < to && b[i] == '>' { ink(mut out, i, i + 1, .Keyword); i += 1; quoted = true; continue }
+        if is_rule(b, i, to) { ink(mut out, i, to, .Punctuation); return }
+        let .Some(m) = bullet(b, i, to) else { break }
+        ink(mut out, i, m.0, .Keyword)
+        i = m.0
+        if begins(b, i, to, " [ ]") || begins(b, i, to, " [x]") || begins(b, i, to, " [X]") { ink(mut out, i, i + 4, if b[i + 2] == ' ' { .Number } else { .Addition }); i += 4 }
+    }
+    if heading(b, i, to) > 0 || (to > i && (count(b, i, to, '=') == to - i)) { ink(mut out, i, to, .Keyword); return }
+    if is_table_line(b, i, to) { ink(mut out, i, to, .Punctuation); return }
+    if begins(b, i, to, "<!--") { s.note = true; for k in i..to { if begins(b, k, to, "-->") { s.note = false } }; ink(mut out, i, to, .Comment); return }
+    // `[name]: address`
+    if i < to && b[i] == '[' { if bracket(b, i + 1, to) is .Some(e) { if e + 1 < to && b[e + 1] == ':' { ink(mut out, i, e + 2, .Function); ink(mut out, e + 2, to, .Comment); return } } }
+    let runs: Vec<Run> = []
+    scan(b, i, to, if quoted { .Quiet } else { .Plain }, Link {}, [], 0, mut runs)
+    let table = i < to && b[i] == '|'
+    for r in runs {
+        let tone: syntax.Tone = match r.look {
+            .Head => .Keyword, .Strong | .Both => .Number, .Slanted => .Type, .Code => .StringLit, .Link | .Picture => .Function
+            .Struck | .Address | .Quiet | .Tag => .Comment, .Mark => .Punctuation, .Entity => .Constant, _ => .Plain
+        }
+        let from = r.from
+        if table && r.look == .Plain {
+            for k in r.from..r.to { if b[k] == '|' { ink(mut out, from, k, tone); ink(mut out, k, k + 1, .Punctuation); from = k + 1 } }
+        }
+        ink(mut out, from, r.to, tone)
+    }
+}
+
+priv fn ink(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) { if end > start { out.push(syntax.Span { start, end, tone }) } }

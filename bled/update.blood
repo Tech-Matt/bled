@@ -7,6 +7,8 @@ pub enum Order {
     /// Check for a newer version, but at most once a day.
     Look
     Install
+    /// Show a page in the browser. It has nothing to do with updates, but this is the task that can start programs.
+    Browse { url: str }
 }
 
 pub enum News {
@@ -72,11 +74,13 @@ pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, where
     let found = ""
     loop {
         let o = orders.recv() catch { std.sync.ChannelClosed { .. } => { return } }
+        if o is .Browse { url } { if !browse(url) { let _ = news.send(.Word { text: "Couldn't open $url" }) }; continue }
         let .Some(p) = where else {
             let _ = news.send(.Word { text: "This Bled wasn't installed with the installer, so it can't update itself" })
             continue
         }
         match o {
+            .Browse { .. } => ()
             // Without a network it stays quiet and tries again tomorrow.
             .Look => {
                 if !p.is_due() { continue }
@@ -153,4 +157,23 @@ fn Place.run(p: Place, words: [str], seconds: u64, orders: std.sync.Channel<Orde
     let why = bled.agent.last_line(std.text.from_utf8_lossy(grumble.view_of()))
     if why.starts_with("bled: ") { why = why[6..why.len()].clone() }
     .Err(if why.is_empty() { "it took too long" } else { move why })
+}
+
+/// Opens an address in the browser. It's passed on as a word of its own, so nothing in it can turn into a command.
+fn browse(url: str) -> bool needs { std.sys.Process } {
+    let words: Vec<str> = match std.os.target() {
+        .Windows => ["rundll32", "url.dll,FileProtocolHandler", url.clone()], .MacOs => ["open", url.clone()]
+        // If this has to start the browser, it would run for as long as the browser does.
+        _ => ["sh", "-c", "command -v xdg-open >/dev/null && { xdg-open \"$$1\" >/dev/null 2>&1 & }", "sh", url.clone()]
+    }
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { cmd.args.push(words[i].clone()) }
+    // In a group of its own, the browser would be stopped together with the shell.
+    let how = bled.agent.options()
+    how.own_group = false
+    let child = std.sys.spawn_io(cmd, how) catch { _ => { return false } }
+    child.close_stdin()
+    let exit = child.wait_within(5_000_000_000) catch { _ => .None }
+    child.abort()
+    if exit is .Some(e) { e == (.Code { code: 0 }) } else { true }
 }

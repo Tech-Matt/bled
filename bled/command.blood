@@ -101,6 +101,7 @@ priv fn with_vim() -> Vec<Command> {
     act(mut out, g, "Split below", "Ctrl-W s", .SplitDown)
     act(mut out, g, "Close this pane", "Ctrl-W c", .ClosePane)
     act(mut out, g, "Only this pane", "Ctrl-W o", .OnlyPane)
+    act(mut out, g, "Preview of a Markdown file", "Space m", .Preview); line(mut out)
     act(mut out, g, "Bigger text", "Ctrl +", .Bigger); line(mut out)
     act(mut out, g, "Smaller text", "Ctrl -", .Smaller)
     act(mut out, g, "Normal text size", "Ctrl 0", .NormalSize)
@@ -160,7 +161,7 @@ priv fn line(mut out: Vec<Command>) { let n = out.len() - 1; out[n].line = true 
 /// The ones with "-" are left out.
 struct Plain { name: str, keys: str, press: u32 = 0 }
 
-priv const PLAIN: [Plain; 62] = [
+priv const PLAIN: [Plain; 63] = [
     Plain { name: "New file", keys: "Ctrl-N" }, Plain { name: "Open a folder or a file", keys: "Ctrl-O" }
     Plain { name: "Open a recent project", keys: "Ctrl-Shift-O" }, Plain { name: "Find a file", keys: "Ctrl-P" }
     Plain { name: "Save", keys: "Ctrl-S" }, Plain { name: "Save all", keys: "Ctrl-Shift-S" }
@@ -175,6 +176,7 @@ priv const PLAIN: [Plain; 62] = [
     Plain { name: "The block of code around here", keys: "Ctrl-B" }, Plain { name: "Back to one cursor", keys: "Escape", press: 27 }
     Plain { name: "Folder tree", keys: "Ctrl-Shift-E" }, Plain { name: "Split beside", keys: "Ctrl-\\" }
     Plain { name: "Close this pane", keys: "Ctrl-Shift-W" }
+    Plain { name: "Preview of a Markdown file", keys: "Ctrl-Shift-M" }
     Plain { name: "Bigger text", keys: "Ctrl +" }, Plain { name: "Smaller text", keys: "Ctrl -" }, Plain { name: "Normal text size", keys: "Ctrl 0" }
     Plain { name: "Talk to an agent", keys: "Ctrl-Shift-A" }, Plain { name: "Show or hide this bar", keys: "F10 opens it" }
     Plain { name: "Find text in all files", keys: "Ctrl-Shift-F" }, Plain { name: "Open files", keys: "Ctrl-E" }
@@ -195,13 +197,14 @@ priv const PLAIN: [Plain; 62] = [
 ]
 
 /// Messages name the keys that help, and most of them were written for Vim's.
-priv const REWORDED: [(str, str); 25] = [
+priv const REWORDED: [(str, str); 26] = [
     (":w saves them, :q! throws them away", "Ctrl-S saves them"), (":w keeps them in", "Ctrl-S keeps them in")
     (":w saves them, :e! throws them away", "Ctrl-S saves them"), (":wa saves them all, :qa! throws them away", "Ctrl-Shift-S saves them all")
     (":wa saves", "Ctrl-Shift-S saves"), (" ]w goes there, u goes back", " Ctrl-Z goes back"), ("u shows the file as it was saved", "Ctrl-Z shows the file as it was saved")
     (". u takes that back", ". Ctrl-Z takes that back"), (". Space u puts it back as it was", ". The Edit menu can put it back as it was")
     ("Use :w name", "Ctrl-S asks for one"), (":w! writes it again", "Ctrl-G and then w! writes it again"), (":w! replaces it, :e! loads it", "Ctrl-G and then w! replaces it, e! loads it")
     (":w! replaces it", "Ctrl-G and then w! replaces it"), ("This is the only pane. :q closes the file", "This is the only pane. Ctrl-W closes the file")
+    ("Space m goes back", "Escape goes back")
     ("Space B brings it back", "The drop in the toolbar brings it back"), ("Space o opens one", "Ctrl-O opens one"), ("Space ? brings the tour back", "F1 brings the tour back"), ("Space ? starts the tour", "F1 starts the tour")
     ("Space a opens it", "Ctrl-Shift-A opens it"), (", Space R shows them", ""), ("Put this away   Space a", "Put this away   Ctrl-Shift-A")
     ("Close this file   Space x,", "Close this file   Ctrl-W,"), ("Close this pane   Ctrl-W c", "Close this pane   Ctrl-Shift-W")

@@ -311,6 +311,7 @@ priv fn App.plain_chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sy
             's' => { if !shift { return false }; act = .SaveAll }
             'e' => { if shift { return false }; act = .Tabs }
             '\\' | '|' => { act = .SplitRight }
+            'm' => { if !shift { return false }; act = .Preview }
             'k' => { if shift || !text { return false }; act = .Explain }
             'f' => { if shift { return false }; keys = "/" }
             'g' => { if shift { return false }; keys = ":" }

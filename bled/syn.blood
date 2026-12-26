@@ -11,26 +11,36 @@ namespace bled.syn
 /// lexes one line. Type `/*` and the states stop matching, so everything below gets redone.
 pub struct Highlighter {
     lang: str
-    first: syntax.Lexer
+    first: Lexer
     /// `marks[k]` is the lexer just before line `k * STRIDE`.
-    marks: Vec<syntax.Lexer>
+    marks: Vec<Lexer>
     /// Line `i` lives in slot `i % SLOTS`.
     rows: Vec<Row>
     /// Lines `lo..hi` are cached and correct, so the state after any of them can be trusted.
     lo: u64
     hi: u64
     /// The state just before line `lo`.
-    top: syntax.Lexer
+    top: Lexer
     scratch: Vec<syntax.Span>
     line: str
     /// How many lines have been lexed so far. Only the tests look at it.
     lexed: u64
 }
 
+/// What's known about a line from the ones above it. Blood's `syntax` package doesn't know Markdown, so that has a
+/// lexer of its own.
+@derive(Copy, Eq)
+pub struct Lexer { code: syntax.Lexer, words: bled.markdown.State, is_words: bool }
+
+fn Lexer.new(ext: str) -> Lexer { Lexer { code: syntax.start(ext), words: bled.markdown.start(), is_words: ext == "md" || ext == "markdown" } }
+priv fn Lexer.line(mut l: Lexer, text: str, mut spans: Vec<syntax.Span>) {
+    if l.is_words { bled.markdown.color(mut l.words, text, mut spans) } else { syntax.lex_line(mut l.code, text, mut spans) }
+}
+
 pub struct Row {
     line: u64
-    before: syntax.Lexer
-    after: syntax.Lexer
+    before: Lexer
+    after: Lexer
     spans: Vec<syntax.Span>
     /// The line itself, or the first LONG bytes of it.
     text: str
@@ -50,7 +60,7 @@ pub fn Highlighter.name(h: Highlighter) -> str { h.lang.clone() }
 priv fn language(ext: str) -> str {
     match ext {
         "blood" => "Blood", "rs" => "Rust", "c" | "h" => "C", "cpp" | "cc" | "hpp" => "C++", "py" => "Python", "js" | "mjs" | "jsx" => "JavaScript"
-        "ts" | "tsx" => "TypeScript", "go" => "Go", "json" => "JSON", "toml" => "TOML", "md" => "Markdown", "sh" | "bash" | "zsh" => "Shell"
+        "ts" | "tsx" => "TypeScript", "go" => "Go", "json" => "JSON", "toml" => "TOML", "md" | "markdown" => "Markdown", "sh" | "bash" | "zsh" => "Shell"
         "html" => "HTML", "css" => "CSS", "yml" | "yaml" => "YAML", "java" => "Java", "rb" => "Ruby", "lua" => "Lua", "zig" => "Zig", _ => ""
     }
 }
@@ -60,7 +70,7 @@ pub fn Highlighter.new(path: str) -> Highlighter {
     let dot = path.len()
     while dot > 0 && path.byte(dot - 1) != '.' && path.byte(dot - 1) != '/' { dot -= 1 }
     let ext = if dot > 0 && path.byte(dot - 1) == '.' { name[dot..name.len()].clone() } else { "" }
-    let first = syntax.start(ext)
+    let first = Lexer.new(ext)
     let rows: Vec<Row> = Vec.with_capacity(SLOTS)
     for _i in 0..SLOTS { rows.push(Row { line: NOBODY, before: first, after: first, spans: Vec.with_capacity(64), text: "" }) }
     Highlighter { lang: language(ext), first, marks: [first], rows: move rows, lo: 0, hi: 0, top: first, scratch: Vec.with_capacity(256), line: "", lexed: 0 }
@@ -88,19 +98,19 @@ pub fn Highlighter.follow(mut h: Highlighter, log: bled.text.Log) {
 
 /// Lexes one line. A long one isn't lexed to its end, so we can't know what state it leaves behind,
 /// and the next line starts like this one did.
-priv fn lex(r: bled.text.Rope, i: u64, mut state: syntax.Lexer, mut text: str, mut spans: Vec<syntax.Span>) {
+priv fn lex(r: bled.text.Rope, i: u64, mut state: Lexer, mut text: str, mut spans: Vec<syntax.Span>) {
     let from = r.line_start(i)
     let to = r.line_end(i)
     if to - from <= LONG {
         r.to_text(from, to, mut text)
-        syntax.lex_line(mut state, text, mut spans)
+        state.line(text, mut spans)
         return
     }
     let end = from + LONG
     while end > from && (r.byte(end) & 0xc0) == 0x80 { end -= 1 }
     r.to_text(from, end, mut text)
     let was = state
-    syntax.lex_line(mut state, text, mut spans)
+    state.line(text, mut spans)
     state = was
 }
 
@@ -137,7 +147,7 @@ pub fn Highlighter.prepare(mut h: Highlighter, r: bled.text.Rope, from: u64, to:
     h.hi = to
 }
 
-priv fn Highlighter.mark(mut h: Highlighter, i: u64, state: syntax.Lexer) {
+priv fn Highlighter.mark(mut h: Highlighter, i: u64, state: Lexer) {
     if i % STRIDE == 0 && i / STRIDE == h.marks.len() { h.marks.push(state) }
 }
 

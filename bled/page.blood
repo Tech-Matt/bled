@@ -1,0 +1,632 @@
+/// A Markdown file as a page to read: where every line, box and bar goes, in points.
+///
+/// Every letter still has its cell, only that the cells of a heading are bigger. So nothing has to be measured, and a
+/// new page after every key is cheap.
+namespace bled.page
+
+/// A piece of a line on the page. `tone` is only for code, and `link` counts from 1.
+@derive(Copy)
+pub struct Bit { from: u64, to: u64, x: f32, look: bled.markdown.Look, tone: syntax.Tone = .Plain, link: u64 = 0 }
+
+/// One line on the page, and the line in the file it comes from.
+@derive(Copy)
+pub struct Line { y: f32, size: f32, from: u64, to: u64, source: u64 }
+
+@derive(Copy, Eq)
+pub enum Kind { Code, Quote, Alert, Rule, Torn, Drop, Number { n: u64 }, Box { done: bool } }
+/// What isn't text.
+@derive(Copy)
+pub struct Shape { kind: Kind, x: f32, y: f32, w: f32, h: f32 }
+
+pub struct Head { name: str, y: f32 }
+
+/// The same as `Bit`, before anyone knows where it goes.
+@derive(Copy)
+priv struct Piece { from: u64, to: u64, look: bled.markdown.Look, tone: syntax.Tone = .Plain, link: u64 = 0, source: u64 = 0 }
+
+/// A line of the file without the quotes and lists it's in.
+@derive(Copy)
+priv struct Ln { from: u64, to: u64, n: u64 }
+
+/// What a page was made for. If that's still the same, so is the page.
+@derive(Copy, Eq)
+pub struct Made { doc: u64 = 0, revision: u64 = 0, w: f32 = 0.0, cell: f32 = 0.0, line: f32 = 0.0 }
+
+pub struct Page {
+    made: Made = Made {}
+    /// All the words on the page.
+    text: str = ""
+    lines: Vec<Line>
+    bits: Vec<Bit>
+    shapes: Vec<Shape>
+    heads: Vec<Head>
+    links: Vec<str>
+    /// The height of everything.
+    tall: f32 = 0.0
+
+    names: Vec<bled.markdown.Name>
+    pieces: Vec<Piece>
+    runs: Vec<bled.markdown.Run>
+    rows: Vec<bled.chat.Row>
+    /// Where the next block goes, and how much room the last one wants below it.
+    y: f32 = 0.0
+    below: f32 = 0.0
+    /// The next block is the first one in a quote or next to a bullet, so it starts right there.
+    first: bool = false
+}
+
+/// A longer line is hard to read.
+pub const WIDEST: f32 = 88.0
+/// A file bigger than this takes too long for every key.
+pub const MOST: u64 = 1_000_000
+priv const TOP: f32 = 16.0
+priv const DEEP: u64 = 12
+
+pub fn Page.new() -> Page { Page { lines: [], bits: [], shapes: [], heads: [], links: [], names: [], pieces: [], runs: [], rows: [] } }
+
+/// Lays out the whole file.
+pub fn Page.make(mut p: Page, src: str, made: Made) {
+    p.made = made
+    p.text.clear(); p.lines.clear(); p.bits.clear(); p.shapes.clear(); p.heads.clear(); p.links.clear(); p.names.clear(); p.pieces.clear()
+    p.y = TOP
+    p.below = 0.0
+    p.first = false
+    let b: [u8] = src
+    let all: Vec<Ln> = []
+    let from: u64 = 0
+    while from < b.len {
+        let to = from
+        while to < b.len && b[to] != '\n' { to += 1 }
+        all.push(Ln { from, to: if to > from && b[to - 1] == '\r' { to - 1 } else { to }, n: all.len() })
+        from = to + 1
+    }
+    p.learn_names(src, all.view_of())
+    let x = made.cell * 2.0
+    let w = std.num.min(made.w - x * 2.0, made.cell * WIDEST)
+    let at: u64 = 0
+    // Settings at the top, between two lines of dashes.
+    if all.len() > 0 && src[all[0].from..all[0].to] == "---" {
+        for i in 1..std.num.min(all.len(), 60) {
+            let s = src[all[i].from..all[i].to]
+            if s == "---" || s == "..." { p.code(src, all.view_of()[1..i], "yaml", x, w); at = i + 1; break }
+        }
+    }
+    p.blocks(src, all.view_of()[at..all.len()], x, std.num.max(w, made.cell * 8.0), .Plain, false, 0)
+    p.tall = p.y + made.line * 2.0
+}
+
+/// Finds the lines like `[blood]: https://...`, because links can use a name before it's explained.
+priv fn Page.learn_names(mut p: Page, src: str, ls: [Ln]) {
+    let b: [u8] = src
+    for l in ls { if name_line(b, l) is .Some(e) {
+        let i = b_skip(b, l.from, l.to)
+        let from = b_skip(b, e + 2, l.to)
+        let to = from
+        while to < l.to && b[to] > ' ' { to += 1 }
+        p.names.push(bled.markdown.Name { name: src[i + 1..e].clone(), address: src[from..to].clone() })
+    } }
+}
+
+/// Where the bracket closes in a line like `[name]: address`.
+priv fn name_line(b: [u8], l: Ln) -> Option<u64> {
+    let i = b_skip(b, l.from, l.to)
+    if i >= l.to || i > l.from + 3 || b[i] != '[' { return .None }
+    for e in (i + 1)..l.to { if b[e] == ']' { return if e > i + 1 && e + 2 < l.to && b[e + 1] == ':' { .Some(e) } else { .None } } }
+    .None
+}
+
+priv fn b_skip(b: [u8], from: u64, to: u64) -> u64 { let i = from; while i < to && (b[i] == ' ' || b[i] == '\t') { i += 1 }; i }
+priv fn is_blank(b: [u8], l: Ln) -> bool { b_skip(b, l.from, l.to) >= l.to }
+/// How far a line is indented. A tab goes to the next multiple of four.
+priv fn indent(b: [u8], l: Ln) -> u64 {
+    let n: u64 = 0
+    for i in l.from..l.to { if b[i] == ' ' { n += 1 } else if b[i] == '\t' { n += 4 - n % 4 } else { break } }
+    n
+}
+/// The line without the first `n` columns of its indentation.
+priv fn cut(b: [u8], l: Ln, n: u64) -> Ln {
+    let (i, k): (u64, u64) = (l.from, 0)
+    while i < l.to && k < n { if b[i] == ' ' { k += 1 } else if b[i] == '\t' { k += 4 - k % 4 } else { break }; i += 1 }
+    Ln { from: i, to: l.to, n: l.n }
+}
+
+/// This line can't be the next one of a paragraph, because it starts something else.
+priv fn starts_block(b: [u8], l: Ln) -> bool {
+    if indent(b, l) > 3 { return false }
+    let i = b_skip(b, l.from, l.to)
+    if i >= l.to { return true }
+    if b[i] == '>' || bled.markdown.heading(b, i, l.to) > 0 || bled.markdown.is_rule(b, i, l.to) || !(bled.markdown.fence(b, l.from, l.to) is .None) { return true }
+    // A sentence can wrap right before a year and a dot, so only a list that starts at 1 counts here.
+    if bled.markdown.bullet(b, i, l.to) is .Some(m) { return m.1 < 2 && m.0 < l.to }
+    false
+}
+
+/// Leaves room before a block, unless it's the first one.
+priv fn Page.open(mut p: Page, above: f32) {
+    if p.y > TOP && !p.first { p.y += std.num.max(above, p.below) }
+    p.first = false
+    p.below = 0.0
+}
+
+priv fn Page.blocks(mut p: Page, src: str, ls: [Ln], x: f32, w: f32, base: bled.markdown.Look, tight: bool, depth: u64) {
+    let b: [u8] = src
+    let lh = p.made.line
+    let gap = if tight { 0.0 } else { lh * 0.6 }
+    let i: u64 = 0
+    while i < ls.len {
+        let l = ls[i]
+        let from = b_skip(b, l.from, l.to)
+        if from >= l.to { i += 1; continue }
+        let deep = indent(b, l)
+        if deep >= 4 {
+            let end = i + 1
+            let last = end
+            while end < ls.len && (is_blank(b, ls[end]) || indent(b, ls[end]) >= 4) { end += 1; if !is_blank(b, ls[end - 1]) { last = end } }
+            let inside: Vec<Ln> = []
+            for k in i..last { inside.push(cut(b, ls[k], 4)) }
+            p.code(src, inside.view_of(), "", x, w)
+            i = last
+            continue
+        }
+        if bled.markdown.fence(b, l.from, l.to) is .Some(f) {
+            let end = i + 1
+            while end < ls.len && !bled.markdown.ends_fence(b, ls[end].from, ls[end].to, f.0, f.1) { end += 1 }
+            let inside: Vec<Ln> = []
+            for k in (i + 1)..end { inside.push(cut(b, ls[k], deep)) }
+            p.code(src, inside.view_of(), bled.markdown.language(b, f.2, l.to), x, w)
+            i = end + 1
+            continue
+        }
+        let h = bled.markdown.heading(b, from, l.to)
+        if h > 0 {
+            let to = l.to
+            while to > from + h && (b[to - 1] == '#' || b[to - 1] == ' ') { to -= 1 }
+            p.heading(src, [Ln { from: std.num.min(b_skip(b, from + h, l.to), to), to, n: l.n }], h, x, w)
+            i += 1
+            continue
+        }
+        if bled.markdown.is_rule(b, from, l.to) {
+            p.open(lh * 0.9)
+            p.shapes.push(Shape { kind: .Rule, x, y: p.y, w, h: 1.0 })
+            p.y += 1.0
+            p.below = lh * 0.9
+            i += 1
+            continue
+        }
+        if b[from] == '>' { i = p.quote(src, ls, i, x, w, depth); continue }
+        if bled.markdown.bullet(b, from, l.to) is .Some(_) { i = p.list(src, ls, i, x, w, base, tight, depth); continue }
+        if i + 1 < ls.len && bled.markdown.is_table_line(b, ls[i + 1].from, ls[i + 1].to) && src[from..l.to].contains("|") {
+            let end = i + 2
+            while end < ls.len && !is_blank(b, ls[end]) && src[ls[end].from..ls[end].to].contains("|") { end += 1 }
+            p.table(src, ls[i..end], x, w, base)
+            i = end
+            continue
+        }
+        if name_line(b, l) is .Some(_) { i += 1; continue }
+        if src[from..l.to].starts_with("<!--") {
+            while i < ls.len && !src[ls[i].from..ls[i].to].contains("-->") { i += 1 }
+            i += 1
+            continue
+        }
+        // Everything else is a paragraph, or a heading with a line under it.
+        let end = i + 1
+        let under: u64 = 0
+        while end < ls.len && !is_blank(b, ls[end]) {
+            let z = b_skip(b, ls[end].from, ls[end].to)
+            let s = src[z..ls[end].to].trim_end()
+            if s.len() > 0 && indent(b, ls[end]) < 4 {
+                if bled.markdown.count(b, z, z + s.len(), '=') == s.len() { under = 1; break }
+                if bled.markdown.count(b, z, z + s.len(), '-') == s.len() { under = 2; break }
+            }
+            if starts_block(b, ls[end]) { break }
+            end += 1
+        }
+        if under > 0 { p.heading(src, ls[i..end], under, x, w); i = end + 1; continue }
+        let from_text = p.text.len()
+        let from_piece = p.pieces.len()
+        p.words(src, ls[i..end], base)
+        if p.has_words(from_text) {
+            p.open(gap)
+            p.lay(from_piece, from_text, p.text.len(), x, w, 1.0, ls[i].n)
+            p.below = gap
+        }
+        i = end
+    }
+}
+
+priv fn Page.has_words(p: Page, from: u64) -> bool { !p.text[from..p.text.len()].trim().is_empty() }
+
+priv fn Page.heading(mut p: Page, src: str, ls: [Ln], level: u64, x: f32, w: f32) {
+    let lh = p.made.line
+    let size: f32 = match level { 1 => 1.8, 2 => 1.4, 3 => 1.15, _ => 1.0 }
+    let (from_text, from_piece) = (p.text.len(), p.pieces.len())
+    p.words(src, ls, .Head)
+    if !p.has_words(from_text) { return }
+    p.open(lh * (if level < 3 { 1.5 } else { 1.1 }))
+    // GitHub makes the address of a heading out of its words, and people link to those.
+    let name = ""
+    for c in std.text.chars(p.text[from_text..p.text.len()]) {
+        let k: u32 = c
+        if k == ' ' { name.push("-") } else if k == '-' || k == '_' || k >= 0x80 || (k >= '0' && k <= '9') || ((k | 32) >= 'a' && (k | 32) <= 'z') { name.push_scalar(if k >= 'A' && k <= 'Z' { k + 32 } else { k }) }
+    }
+    p.heads.push(Head { name: move name, y: p.y })
+    p.lay(from_piece, from_text, p.text.len(), x, w, size, ls[0].n)
+    if level < 3 {
+        p.y += lh * 0.25
+        p.shapes.push(Shape { kind: if level == 1 { .Torn } else { .Rule }, x, y: p.y, w, h: 1.0 })
+        p.y += 2.0
+    }
+    p.below = lh * (if level < 3 { 0.8 } else { 0.4 })
+}
+
+/// A quote, and everything in it. The kind GitHub draws as a warning begins with `[!WARNING]`.
+priv fn Page.quote(mut p: Page, src: str, ls: [Ln], at: u64, x: f32, w: f32, depth: u64) -> u64 {
+    let b: [u8] = src
+    let (i, lh) = (at, p.made.line)
+    let inside: Vec<Ln> = []
+    while i < ls.len && !is_blank(b, ls[i]) {
+        let from = b_skip(b, ls[i].from, ls[i].to)
+        if b[from] == '>' { inside.push(Ln { from: if from + 1 < ls[i].to && b[from + 1] == ' ' { from + 2 } else { from + 1 }, to: ls[i].to, n: ls[i].n }) }
+        // The rest of a sentence may leave out the sign.
+        else if starts_block(b, ls[i]) { break }
+        else { inside.push(ls[i]) }
+        i += 1
+    }
+    p.open(lh * 0.6)
+    let y = p.y
+    let pad = p.made.cell * 2.0
+    let skip: u64 = 0
+    let first = src[inside[0].from..inside[0].to].trim()
+    if first.starts_with("[!") && first.ends_with("]") && first.len() > 3 {
+        let word = first[2..first.len() - 1]
+        let from = p.text.len()
+        p.text.push(word[0..1])
+        for k in 1..word.len() { p.text.push_scalar(bled.markdown.low(word.byte(k)).to_u32()) }
+        let piece = p.pieces.len()
+        p.pieces.push(Piece { from, to: p.text.len(), look: .Head, source: inside[0].n })
+        p.lay(piece, from, p.text.len(), x + pad, w - pad, 1.0, inside[0].n)
+        skip = 1
+    }
+    p.first = true
+    if depth < DEEP { p.blocks(src, inside.view_of()[skip..inside.len()], x + pad, w - pad, if skip == 1 { .Plain } else { .Quiet }, false, depth + 1) }
+    p.first = false
+    if p.y > y { p.shapes.push(Shape { kind: if skip == 1 { .Alert } else { .Quote }, x, y, w: 3.0, h: p.y - y }) }
+    p.below = lh * 0.6
+    i
+}
+
+priv fn Page.list(mut p: Page, src: str, ls: [Ln], at: u64, x: f32, w: f32, base: bled.markdown.Look, tight: bool, depth: u64) -> u64 {
+    let b: [u8] = src
+    let lh = p.made.line
+    let i = at
+    let counts = false
+    let n: u64 = 0
+    let first = true
+    let pad = p.made.cell * 3.0
+    while i < ls.len {
+        let from = b_skip(b, ls[i].from, ls[i].to)
+        if from >= ls[i].to || indent(b, ls[i]) > 3 || bled.markdown.is_rule(b, from, ls[i].to) { break }
+        let .Some(m) = bled.markdown.bullet(b, from, ls[i].to) else { break }
+        if first { counts = m.1 >= 0; n = std.num.max(m.1, 0).to_u64(); if counts { pad = p.made.cell * 4.0 } } else if counts != (m.1 >= 0) { break }
+        // The rest of the item starts where its first word does.
+        let word = b_skip(b, m.0, ls[i].to)
+        let room = if word >= ls[i].to || word > m.0 + 4 { m.0 + 1 } else { word } - ls[i].from
+        let start = std.num.min(ls[i].from + room, ls[i].to)
+        let mark: Kind = if counts { .Number { n } } else { .Drop }
+        if start + 3 <= ls[i].to && b[start] == '[' && b[start + 2] == ']' && (start + 3 == ls[i].to || b[start + 3] == ' ') && (b[start + 1] == ' ' || (b[start + 1] | 32) == 'x') {
+            mark = .Box { done: b[start + 1] != ' ' }
+            start = std.num.min(start + 4, ls[i].to)
+        }
+        let inside: Vec<Ln> = [Ln { from: start, to: ls[i].to, n: ls[i].n }]
+        i += 1
+        let loose = false
+        while i < ls.len {
+            if is_blank(b, ls[i]) {
+                let next = i
+                while next < ls.len && is_blank(b, ls[next]) { next += 1 }
+                if next >= ls.len || indent(b, ls[next]) < room { break }
+                while i < next { inside.push(ls[i]); i += 1 }
+                loose = true
+                continue
+            }
+            if indent(b, ls[i]) >= room { inside.push(cut(b, ls[i], room)); i += 1; continue }
+            if starts_block(b, ls[i]) || is_item(b, ls[i]) || is_blank(b, ls[i - 1]) { break }
+            inside.push(ls[i])
+            i += 1
+        }
+        p.open(if first { if tight { lh * 0.1 } else { lh * 0.6 } } else { lh * 0.15 })
+        let y = p.y
+        p.shapes.push(Shape { kind: mark, x, y, w: pad, h: lh })
+        p.first = true
+        if depth < DEEP { p.blocks(src, inside.view_of(), x + pad, w - pad, base, !loose, depth + 1) }
+        p.first = false
+        if p.y == y { p.y += lh }
+        p.below = if loose { lh * 0.5 } else { lh * 0.15 }
+        n += 1
+        first = false
+        // One empty line between two items is fine.
+        let next = i
+        while next < ls.len && is_blank(b, ls[next]) { next += 1 }
+        if next < ls.len && next > i && is_item(b, ls[next]) { i = next; p.below = lh * 0.5 }
+    }
+    p.below = if tight { lh * 0.1 } else { lh * 0.6 }
+    std.num.max(i, at + 1)
+}
+
+priv fn is_item(b: [u8], l: Ln) -> bool { indent(b, l) < 4 && !(bled.markdown.bullet(b, b_skip(b, l.from, l.to), l.to) is .None) }
+
+/// A block of code, in the colours of its language.
+priv fn Page.code(mut p: Page, src: str, ls: [Ln], language: str, x: f32, w: f32) {
+    let (lh, cell) = (p.made.line, p.made.cell)
+    p.open(lh * 0.6)
+    let y = p.y
+    p.y += lh * 0.5
+    let lexer = syntax.start(language)
+    let spans: Vec<syntax.Span> = []
+    let line = ""
+    for l in ls {
+        line.clear()
+        let col: u64 = 0
+        for c in std.text.chars(src[l.from..l.to]) {
+            let k: u32 = c
+            if k == '\t' { loop { line.push(" "); col += 1; if col % 4 == 0 { break } } } else { line.push_scalar(k); col += 1 }
+        }
+        syntax.lex_line(mut lexer, line, mut spans)
+        let (from, piece) = (p.text.len(), p.pieces.len())
+        p.text.push(line)
+        for s in spans { p.pieces.push(Piece { from: from + s.start, to: from + s.end, look: .Source, tone: s.tone, source: l.n }) }
+        p.lay(piece, from, p.text.len(), x + cell, w - cell * 2.0, 1.0, l.n)
+    }
+    p.y += lh * 0.5
+    p.shapes.push(Shape { kind: .Code, x, y, w, h: p.y - y })
+    p.below = lh * 0.6
+}
+
+@derive(Copy)
+priv struct Cell { from: u64, to: u64, piece: u64, end: u64 }
+
+priv fn Page.table(mut p: Page, src: str, ls: [Ln], x: f32, w: f32, base: bled.markdown.Look) {
+    let b: [u8] = src
+    let (lh, cell) = (p.made.line, p.made.cell)
+    let sides = columns(b, ls[1])
+    let n = sides.len()
+    if n == 0 { return }
+    let cells: Vec<Cell> = []
+    let wide: Vec<u64> = []
+    for _k in 0..n { wide.push(3) }
+    for r in 0..ls.len {
+        if r == 1 { continue }
+        let parts = columns(b, ls[r])
+        for k in 0..n {
+            let (from, piece) = (p.text.len(), p.pieces.len())
+            if k < parts.len() { p.words(src, [Ln { from: parts[k].0, to: parts[k].1, n: ls[r].n }], if r == 0 { .Strong } else { base }) }
+            wide[k] = std.num.max(wide[k], bled.vim.cells(p.text[from..p.text.len()]))
+            cells.push(Cell { from, to: p.text.len(), piece, end: p.pieces.len() })
+        }
+    }
+    // If it doesn't fit, the widest columns give up room first.
+    let room = std.num.max((w / cell).to_u64(), n * 6) - n * 2
+    loop {
+        let (sum, most): (u64, u64) = (0, 0)
+        for k in 0..n { sum += wide[k]; if wide[k] > wide[most] { most = k } }
+        if sum <= room || wide[most] <= 4 { break }
+        wide[most] -= 1
+    }
+    p.open(lh * 0.6)
+    for r in 0..(ls.len - 1) {
+        p.y += lh * 0.2
+        let source = ls[if r == 0 { 0 } else { r + 1 }].n
+        // Each cell breaks into lines on its own, and then the first ones go next to each other.
+        let parts: Vec<(u64, u64, u64)> = []
+        let most: u64 = 1
+        for k in 0..n {
+            let c = cells[r * n + k]
+            p.rows.clear()
+            let s = p.text[c.from..c.to].clone()
+            bled.chat.fold(mut p.rows, s, c.from, wide[k], .Plain)
+            for q in 0..p.rows.len() { parts.push((k, p.rows[q].from, p.rows[q].to)) }
+            most = std.num.max(most, p.rows.len())
+        }
+        for q in 0..most {
+            let first = p.bits.len()
+            let (left, seen, last): (f32, u64, u64) = (x, 0, n)
+            for t in parts {
+                if t.0 != last { seen = 0; last = t.0 } else { seen += 1 }
+                if seen != q { continue }
+                left = x
+                for k in 0..t.0 { left += (wide[k] + 2).to_f32() * cell }
+                let used = bled.vim.cells(p.text[t.1..t.2].trim_end())
+                let free = if wide[t.0] > used { wide[t.0] - used } else { 0 }
+                let c = cells[r * n + t.0]
+                p.place(c.piece, c.end, t.1, t.2, left + (match sides[t.0].2 { 0 => 0.0, 1 => (free / 2).to_f32(), _ => free.to_f32() }) * cell, 1.0)
+            }
+            p.lines.push(Line { y: p.y, size: 1.0, from: first, to: p.bits.len(), source })
+            p.y += lh
+        }
+        p.y += lh * 0.2
+        let across: f32 = 0.0
+        for k in 0..n { across += (wide[k] + (if k + 1 < n { 2 } else { 0 })).to_f32() * cell }
+        p.shapes.push(Shape { kind: .Rule, x, y: p.y, w: across, h: if r == 0 { 2.0 } else { 1.0 } })
+    }
+    p.below = lh * 0.7
+}
+
+/// The cells of a row, and on which side the words go: 0 for left, 1 for the middle and 2 for right.
+priv fn columns(b: [u8], l: Ln) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let i = b_skip(b, l.from, l.to)
+    let to = l.to
+    while to > i && bled.markdown.is_space(b[to - 1]) { to -= 1 }
+    if i < to && b[i] == '|' { i += 1 }
+    if to > i && b[to - 1] == '|' && b[to - 2] != '\\' { to -= 1 }
+    let from = i
+    let code = false
+    while i <= to {
+        if i < to && b[i] == '\\' { i += 2; continue }
+        if i < to && b[i] == '`' { code = !code }
+        if i == to || (b[i] == '|' && !code) {
+            let (s, e) = (b_skip(b, from, i), i)
+            while e > s && bled.markdown.is_space(b[e - 1]) { e -= 1 }
+            let right = e > s && b[e - 1] == ':'
+            out.push((s, e, if right { if b[s] == ':' { 1 } else { 2 } } else { 0 }))
+            from = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// Turns a few lines into the words people see, without the signs, and remembers what each piece looks like.
+priv fn Page.words(mut p: Page, src: str, ls: [Ln], base: bled.markdown.Look) {
+    let all = ""
+    for k in 0..ls.len {
+        if k > 0 { all.push("\n") }
+        all.push(src[b_skip(src, ls[k].from, ls[k].to)..ls[k].to])
+    }
+    let b: [u8] = all
+    p.runs.clear()
+    bled.markdown.scan(b, 0, b.len, base, bled.markdown.Link {}, p.names.view_of(), 0, mut p.runs)
+    let row: u64 = 0
+    let last = bled.markdown.Link {}
+    let link: u64 = 0
+    for k in 0..p.runs.len() {
+        let r = p.runs[k]
+        if r.link.to > 0 && r.link != last { p.links.push(p.address(all, r.link)); link = p.links.len() }
+        last = r.link
+        let to_link = if r.link.to > 0 { link } else { 0 }
+        let source = ls[row].n
+        let from = p.text.len()
+        match r.look {
+            .Mark | .Address => { for i in r.from..r.to { if b[i] == '\n' { row += 1 } }; continue }
+            .Tag => {
+                for i in r.from..r.to { if b[i] == '\n' { row += 1 } }
+                let s = all[r.from..r.to]
+                if s.starts_with("<br") || s.starts_with("<BR") { p.text.push("\n") }
+                else if s.starts_with("<img") { if quoted(s, "alt=") is .Some(w) { p.text.push("[picture: $w]") } else { continue } }
+                else { continue }
+                p.pieces.push(Piece { from, to: p.text.len(), look: .Quiet, link: to_link, source })
+            }
+            .Picture => {
+                p.text.push("[picture: ")
+                p.text.push(all[r.from..r.to])
+                p.text.push("]")
+                p.pieces.push(Piece { from, to: p.text.len(), look: .Quiet, link: to_link, source })
+            }
+            .Entity => { p.text.push(letter(all[r.from + 1..r.to - 1])); p.pieces.push(Piece { from, to: p.text.len(), look: base, link: to_link, source }) }
+            _ => {
+                // A new line in the file is only a space here, unless two spaces or a backslash say otherwise.
+                let i = r.from
+                while i < r.to {
+                    let e = i
+                    while e < r.to && b[e] != '\n' { e += 1 }
+                    let start = p.text.len()
+                    let hard = e < r.to && ((e >= 2 && b[e - 1] == ' ' && b[e - 2] == ' ') || (e >= 1 && b[e - 1] == '\\'))
+                    p.text.push(all[i..e])
+                    if e < r.to { p.text.push(if hard { "\n" } else { " " }) }
+                    if p.text.len() > start { p.pieces.push(Piece { from: start, to: p.text.len(), look: r.look, link: to_link, source: ls[row].n }) }
+                    if e < r.to { row = std.num.min(row + 1, ls.len - 1) }
+                    i = e + 1
+                }
+            }
+        }
+    }
+}
+
+priv fn Page.address(p: Page, all: str, l: bled.markdown.Link) -> str {
+    if l.named { for n in p.names { if bled.markdown.is_same(all, l.from, l.to, n.name) { return n.address.clone() } }; return "" }
+    let s = all[l.from..l.to]
+    if s.starts_with("<") && s.ends_with(">") && s.len() > 2 { return s[1..s.len() - 1].clone() }
+    s.clone()
+}
+
+/// What stands in quotes after `key` in an HTML tag.
+priv fn quoted(s: str, key: str) -> Option<str> {
+    let at = s.find(key) catch { _ => { return .None } }
+    let from = at + key.len()
+    if from >= s.len() || (s.byte(from) != '"' && s.byte(from) != '\'') { return .None }
+    let to = from + 1
+    while to < s.len() && s.byte(to) != s.byte(from) { to += 1 }
+    if to > from + 1 { .Some(s[from + 1..to].clone()) } else { .None }
+}
+
+/// The letter behind something like `&amp;` or `&#8212;`. Anything rarer stays as it was written.
+priv fn letter(s: str) -> str {
+    match s {
+        "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'", "nbsp" => " ", "copy" => "©", "mdash" => "—", "ndash" => "–", "hellip" => "…", "rarr" => "→", "larr" => "←", "times" => "×", "middot" => "·"
+        _ => {
+            if s.len() > 1 && s.byte(0) == '#' {
+                let n: u32 = 0
+                for k in 1..s.len() { let c = s.byte(k); if c < '0' || c > '9' || n > 200_000 { return "&$s;" }; n = n * 10 + (c - '0').to_u32() }
+                if n >= 32 && n < 0xd800 || n >= 0xe000 && n < 0x110000 { return std.text.from_scalar(n) }
+            }
+            "&$s;"
+        }
+    }
+}
+
+/// Breaks the words `from..to` into lines and puts them on the page.
+priv fn Page.lay(mut p: Page, piece: u64, from: u64, to: u64, x: f32, w: f32, size: f32, source: u64) {
+    let cols = std.num.max((w / (p.made.cell * size)).to_u64(), 4)
+    let s = p.text[from..to].clone()
+    let end = p.pieces.len()
+    p.rows.clear()
+    let i: u64 = 0
+    loop {
+        let e = i
+        while e < s.len() && s.byte(e) != '\n' { e += 1 }
+        bled.chat.fold(mut p.rows, s[i..e], from + i, cols, .Plain)
+        i = e + 1
+        if i >= s.len() { break }
+    }
+    let now = piece
+    for k in 0..p.rows.len() {
+        let (a, z) = (p.rows[k].from, p.rows[k].to)
+        while now + 1 < end && p.pieces[now].to <= a { now += 1 }
+        let first = p.bits.len()
+        p.place(now, end, a, z, x, size)
+        p.lines.push(Line { y: p.y, size, from: first, to: p.bits.len(), source: if now < end { p.pieces[now].source } else { source } })
+        p.y += p.made.line * size
+    }
+}
+
+/// Puts the part `a..z` of the words on a line, piece by piece.
+priv fn Page.place(mut p: Page, piece: u64, end: u64, a: u64, stop: u64, x: f32, size: f32) {
+    // The space a line was broken at would stick out as a piece of code or of a link.
+    let z = stop
+    while z > a && p.text.byte(z - 1) == ' ' { z -= 1 }
+    let at = x
+    for k in piece..end {
+        let q = p.pieces[k]
+        if q.from >= z { break }
+        let (from, to) = (std.num.max(q.from, a), std.num.min(q.to, z))
+        if to <= from { continue }
+        p.bits.push(Bit { from, to, x: at, look: q.look, tone: q.tone, link: q.link })
+        at += bled.vim.cells(p.text[from..to]).to_f32() * p.made.cell * size
+    }
+}
+
+/// The first line of the page that ends below `y`.
+pub fn Page.line_at(p: Page, y: f32) -> u64 {
+    let (lo, hi): (u64, u64) = (0, p.lines.len())
+    while lo < hi { let mid = (lo + hi) / 2; if p.lines[mid].y + p.made.line * p.lines[mid].size <= y { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+/// How far down the page line `n` of the file is.
+pub fn Page.y_of(p: Page, n: u64) -> f32 {
+    let (lo, hi): (u64, u64) = (0, p.lines.len())
+    while lo < hi { let mid = (lo + hi) / 2; if p.lines[mid].source < n { lo = mid + 1 } else { hi = mid } }
+    if lo < p.lines.len() { p.lines[lo].y } else { p.tall }
+}
+
+/// The address behind a point of the page.
+pub fn Page.link_at(p: Page, x: f32, y: f32) -> Option<str> {
+    let i = p.line_at(y)
+    if i >= p.lines.len() || p.lines[i].y > y { return .None }
+    let l = p.lines[i]
+    for k in l.from..l.to {
+        let b = p.bits[k]
+        if b.link > 0 && x >= b.x && x < b.x + bled.vim.cells(p.text[b.from..b.to]).to_f32() * p.made.cell * l.size { return .Some(p.links[b.link - 1].clone()) }
+    }
+    .None
+}
