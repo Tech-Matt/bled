@@ -70,6 +70,7 @@ margin stays until you commit. `Space g` shows the old version of a change and `
 - **Agents.** A side panel for Claude, Codex, Gemini and [others](docs/AGENTS.md). It uses your existing account and
   your MCP servers.
 - **Menus and mouse support**, so you can find the exit without knowing Vim.
+- **Vim keys are optional.** Switch them off in the options, and you get the [usual shortcuts](docs/PROJECT.md#without-vims-keys).
 - **An off switch.** Click the drop in the toolbar to turn off all the blood effects.
 
 ## How fast?
@@ -136,6 +137,7 @@ Press `Space ?` for a three-minute tour. The keys you'll need most:
 
 | Key | |
 |---|---|
+| `Space o` | open a folder |
 | `Space f` | find a file |
 | `Space /` | search in all files |
 | `Space e` | file tree |
