@@ -4,7 +4,7 @@ namespace bled.brand
 pub const NAME: str = "Bled"
 pub const VERSION: str = "0.0.1"
 /// Where new versions come from.
-pub const RELEASES: str = "https://github.com/Tech-Matt/blood-text-editor/releases"
+pub const RELEASES: str = "https://github.com/Tech-Matt/bled/releases"
 /// `tools/release.sh` turns this on in its own copy. Only those versions look for newer ones.
 pub const RELEASED: bool = false
 

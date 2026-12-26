@@ -96,13 +96,13 @@ There's no release yet, so for now you have to [build it yourself](#build-it-you
 install it on **Linux** and **macOS**:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Tech-Matt/blood-text-editor/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Tech-Matt/bled/main/install.sh | sh
 ```
 
 And on **Windows**, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/Tech-Matt/blood-text-editor/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Tech-Matt/bled/main/install.ps1 | iex
 ```
 
 It installs into your home folder and doesn't need admin rights. Bled checks for updates once a day, and `:update`

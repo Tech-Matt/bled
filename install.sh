@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs Bled, or brings it up to date, on Linux and macOS:
 #
-#     curl -fsSL https://raw.githubusercontent.com/Tech-Matt/blood-text-editor/main/install.sh | sh
+#     curl -fsSL https://raw.githubusercontent.com/Tech-Matt/bled/main/install.sh | sh
 #
 # Everything goes into your home folder, so it never asks for a password. `sh install.sh --remove` takes it
 # away again and leaves your settings. The updates inside Bled run this same file, so there's only one way
@@ -11,7 +11,7 @@
 # functions and done nothing.
 set -eu
 
-URL="${BLED_URL:-https://github.com/Tech-Matt/blood-text-editor/releases}"
+URL="${BLED_URL:-https://github.com/Tech-Matt/bled/releases}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'bled: %s\n' "$*" >&2; exit 1; }

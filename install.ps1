@@ -1,6 +1,6 @@
 # Installs Bled, or brings it up to date, on Windows 10 and 11:
 #
-#     irm https://raw.githubusercontent.com/Tech-Matt/blood-text-editor/main/install.ps1 | iex
+#     irm https://raw.githubusercontent.com/Tech-Matt/bled/main/install.ps1 | iex
 #
 # Everything goes into your own folders, so it doesn't need an administrator. To take it away again, run
 # this file with -Remove. The updates inside Bled run it too.
@@ -12,7 +12,7 @@ function Install-Bled([bool]$Remove) {
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $url = if ($env:BLED_URL) { $env:BLED_URL } else { 'https://github.com/Tech-Matt/blood-text-editor/releases' }
+    $url = if ($env:BLED_URL) { $env:BLED_URL } else { 'https://github.com/Tech-Matt/bled/releases' }
     $dir = Join-Path $env:LOCALAPPDATA 'Programs\Bled'
     $data = Join-Path $env:LOCALAPPDATA 'Bled\data\app'
     $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Bled.lnk'
