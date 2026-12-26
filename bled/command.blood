@@ -195,14 +195,14 @@ priv const PLAIN: [Plain; 62] = [
 ]
 
 /// Messages name the keys that help, and most of them were written for Vim's.
-priv const REWORDED: [(str, str); 24] = [
+priv const REWORDED: [(str, str); 25] = [
     (":w saves them, :q! throws them away", "Ctrl-S saves them"), (":w keeps them in", "Ctrl-S keeps them in")
     (":w saves them, :e! throws them away", "Ctrl-S saves them"), (":wa saves them all, :qa! throws them away", "Ctrl-Shift-S saves them all")
     (":wa saves", "Ctrl-Shift-S saves"), (" ]w goes there, u goes back", " Ctrl-Z goes back"), ("u shows the file as it was saved", "Ctrl-Z shows the file as it was saved")
     (". u takes that back", ". Ctrl-Z takes that back"), (". Space u puts it back as it was", ". The Edit menu can put it back as it was")
     ("Use :w name", "Ctrl-S asks for one"), (":w! writes it again", "Ctrl-G and then w! writes it again"), (":w! replaces it, :e! loads it", "Ctrl-G and then w! replaces it, e! loads it")
     (":w! replaces it", "Ctrl-G and then w! replaces it"), ("This is the only pane. :q closes the file", "This is the only pane. Ctrl-W closes the file")
-    ("Space B brings it back", "The drop in the toolbar brings it back"), ("Space o opens one", "Ctrl-O opens one"), ("Space ? brings the tour back", "F1 brings the tour back")
+    ("Space B brings it back", "The drop in the toolbar brings it back"), ("Space o opens one", "Ctrl-O opens one"), ("Space ? brings the tour back", "F1 brings the tour back"), ("Space ? starts the tour", "F1 starts the tour")
     ("Space a opens it", "Ctrl-Shift-A opens it"), (", Space R shows them", ""), ("Put this away   Space a", "Put this away   Ctrl-Shift-A")
     ("Close this file   Space x,", "Close this file   Ctrl-W,"), ("Close this pane   Ctrl-W c", "Close this pane   Ctrl-Shift-W")
     ("type :trust", "take \"Trust this project\" in the Help menu"), (":update installs it", "\"Get the newest version\" in the Help menu installs it")

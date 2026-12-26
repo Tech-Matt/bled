@@ -2,8 +2,12 @@
 
 ## Finding your way around
 
-The first time you start Bled, it offers a tour: 19 short exercises in a practice file that's thrown away
-afterwards. Alt-N goes to the next step, Alt-B back, and Alt-X quits. `Space ?`, F1 or `:tour` starts it again.
+When you start Bled, it offers a tour: short exercises in a practice file that's thrown away afterwards. The question
+also lets you choose between Vim's keys and the usual shortcuts, and the tour is about the ones you chose. Each step
+shows the keys to press and marks the place it's about. Alt-N goes to the next step, Alt-B back, and Alt-X quits.
+
+Bled asks at every start. "Don't ask again" stops that, and so does the options panel or `tour = false` in the settings.
+`Space ?`, F1 or `:tour` starts the tour at any time.
 
 | Key | |
 |---|---|

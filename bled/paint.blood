@@ -93,6 +93,8 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
         }
         if a.tour.on {
             let b = a.card_box()
+            let clear = v.style(ui.Style { clip_children: true })
+            if a.tour_target() is .Some(s) { place(mut v, 25, Spot { x: 0.0, y: 0.0, w: a.w, h: a.h }, clear, { mut v => pointer(mut v, a, s, b) }) }
             place(mut v, 11, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
             place(mut v, 12, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => card(mut v, a, b) })
         }
@@ -136,7 +138,7 @@ fn round(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hex: u32) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: bled.theme.ink(hex), radius: 4.0 })
 }
 
-priv fn outline(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, r: f32, hex: u32) {
+fn outline(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, r: f32, hex: u32) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), radius: r, border_w: 1.5, border_color: bled.theme.ink(hex) })
 }
 
@@ -208,36 +210,6 @@ priv fn options(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
     let y = a.box_head() + bled.options.MOST.to_f32() * a.item_h() + 10.0
     put(mut v, a, pad, y, bled.options.help(bled.options.item(a.options.page, a.options.at)), t.text)
     put(mut v, a, pad, y + a.line_h, "Left and right change it, Tab turns the page, Escape closes", t.comment)
-}
-
-/// The card of the tour.
-priv fn card(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
-    let t = a.theme
-    let pad = bled.pane.PAD + 4.0
-    let all = bled.app.STEPS.len
-    let offer = a.tour.offer
-    let s = bled.app.STEPS[a.tour.step]
-    if !offer { rect(mut v, 0.0, 0.0, b.w * (a.tour.step + 1).to_f32() / all.to_f32(), 3.0, t.cursor) }
-    put(mut v, a, pad, 12.0, if offer { "New here?" } else { s.title }, t.gutter_now)
-    if !offer { let n = "${a.tour.step + 1} of $all"; put(mut v, a, b.w - pad - n.len().to_f32() * a.cell_w, 12.0, n, t.comment) }
-    let y = 18.0 + a.line_h
-    if offer {
-        put(mut v, a, pad, y, "Bled has the keys of Vim, and a few things Vim", t.text)
-        put(mut v, a, pad, y + a.line_h, "doesn't. There's a tour of three minutes where", t.text)
-        put(mut v, a, pad, y + a.line_h * 2.0, "you try them.", t.text)
-        put(mut v, a, pad, y + a.line_h * 3.0, "Space ? starts it at any other time.", t.comment)
-    } else {
-        for i in 0..3u64 { put(mut v, a, pad, y + i.to_f32() * a.line_h, s.text[i], t.text) }
-        put(mut v, a, pad, y + a.line_h * 3.0, "›", t.cursor)
-        put(mut v, a, pad + a.cell_w * 2.0, y + a.line_h * 3.0, s.goal, t.number)
-    }
-    let names = if offer { ["", "Not now  Esc", "Start  Enter"] } else { ["Skip    Alt-X", "Back    Alt-B", "Next    Alt-N"] }
-    for n in 0..3u64 {
-        if names[n].is_empty() { continue }
-        let r = a.card_button(n)
-        round(mut v, r.x - b.x, r.y - b.y, r.w, r.h, if (a.hover == .Card { n }) || (offer && n == 2) { t.select } else { t.line })
-        put(mut v, a, r.x - b.x + (r.w - names[n].len().to_f32() * a.cell_w) / 2.0, r.y - b.y + 3.0, names[n], t.text)
-    }
 }
 
 priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {

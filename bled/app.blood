@@ -1063,6 +1063,7 @@ pub fn App.tick(mut a: App, now: u64) -> bool {
     if a.dry_due is .Some(t) { if now >= t { a.dry_due = .None; changed = true } }
     if a.drip.due is .Some(t) { if now >= t { a.drip.due = .None; changed = true } }
     if a.gore.due is .Some(t) { if now >= t { a.gore.due = .None; changed = true } }
+    if a.tour.due is .Some(t) { if now >= t { a.tour.due = .None; changed = true } }
     if a.give_up() { changed = true }
     changed
 }
@@ -1075,7 +1076,7 @@ priv fn sooner(x: Option<u64>, y: Option<u64>) -> Option<u64> {
 
 /// When the next tick has something to do. None if nothing will change without input.
 pub fn App.due(a: App) -> Option<u64> {
-    let soon = sooner(sooner(sooner(a.panes[a.at].aim_due, a.dry_due), sooner(a.drip.due, a.gore.due)), a.past_due())
+    let soon = sooner(sooner(sooner(a.panes[a.at].aim_due, a.dry_due), sooner(a.drip.due, sooner(a.gore.due, a.tour.due))), a.past_due())
     if a.held.is_empty() || a.held[0] == ' ' { soon } else { sooner(soon, .Some(a.held_at + PATIENT)) }
 }
 
@@ -1147,7 +1148,9 @@ pub fn App.box_head(a: App) -> f32 { a.line_h + 18.0 }
 pub fn App.finder_box(a: App) -> Area {
     let w = std.num.min(a.w - 40.0, if a.finder.has_hits() { 980.0 } else { 720.0 })
     let y = std.num.min(60.0, a.h / 10.0) + a.menu_h()
-    let room = std.num.min(((a.h - BAR_H - y - 60.0 - a.box_head()) / a.line_h).to_u64(), 20)
+    // The tour asks you to look at this, so its card may not cover it.
+    let foot = if a.tour.on && !a.tour.offer { std.num.max(a.card_box().y - 20.0, y + a.box_head() + a.line_h * 3.0) } else { a.h - BAR_H - 60.0 }
+    let room = std.num.min(((foot - y - a.box_head()) / a.line_h).to_u64(), 20)
     Area { x: (a.w - w) / 2.0, y, w, h: a.box_head() + room.to_f32() * a.line_h + 8.0 }
 }
 

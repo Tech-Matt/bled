@@ -3,13 +3,13 @@
 namespace bled.options
 
 @derive(Copy, Eq)
-pub enum Item { Vim, FontSize, Font, Numbers, Toolbar, Aim, AimDelay, Tab, Spaces, Help, Suggest, Git, Updates, Blood, Cursor, Trail, Selection, Matches, Splatter, Fresh, Motion, Gore, DripFor }
+pub enum Item { Vim, FontSize, Font, Numbers, Toolbar, Aim, AimDelay, Tab, Spaces, Help, Suggest, Git, Updates, Tour, Blood, Cursor, Trail, Selection, Matches, Splatter, Fresh, Motion, Gore, DripFor }
 
 /// The two pages of the panel, one after the other.
-priv const ITEMS: [Item; 23] = [.Vim, .FontSize, .Font, .Numbers, .Toolbar, .Aim, .AimDelay, .Tab, .Spaces, .Help, .Suggest, .Git, .Updates, .Blood, .Cursor, .Trail, .Selection, .Matches, .Splatter, .Fresh, .Motion, .Gore, .DripFor]
+priv const ITEMS: [Item; 24] = [.Vim, .FontSize, .Font, .Numbers, .Toolbar, .Aim, .AimDelay, .Tab, .Spaces, .Help, .Suggest, .Git, .Updates, .Tour, .Blood, .Cursor, .Trail, .Selection, .Matches, .Splatter, .Fresh, .Motion, .Gore, .DripFor]
 pub const PAGES: [str; 2] = ["Editor", "Blood"]
 /// Lines on the longer page. The panel has room for that many on both, so it doesn't jump.
-pub const MOST: u64 = 13
+pub const MOST: u64 = 14
 
 pub fn count(page: u64) -> u64 { if page == 0 { MOST } else { 10 } }
 pub fn item(page: u64, n: u64) -> Item { ITEMS[page * MOST + n] }
@@ -18,7 +18,7 @@ pub struct Options { on: bool = false, at: u64 = 0, page: u64 = 0 }
 
 pub fn name(i: Item) -> str {
     match i {
-        .Vim => "Vim keys", .FontSize => "Text size", .Font => "Font", .Numbers => "Line numbers", .Toolbar => "Menus and toolbar", .Motion => "Moving start screen"
+        .Vim => "Vim keys", .Tour => "Offer the tour at the start", .FontSize => "Text size", .Font => "Font", .Numbers => "Line numbers", .Toolbar => "Menus and toolbar", .Motion => "Moving start screen"
         .Blood => "All blood effects", .Cursor => "Cursor", .Trail => "Cursor leaves a trail", .Selection => "Selection", .Matches => "Search matches"
         .Splatter => "Splatter on delete", .Gore => "How much blood", .DripFor => "Cursor moves for"
         .Aim => "Aim hints", .AimDelay => "Pause before the hints", .Fresh => "Fresh blood", .Tab => "Indent new files by", .Spaces => "Indent with"
@@ -28,6 +28,7 @@ pub fn name(i: Item) -> str {
 
 pub fn help(i: Item) -> str {
     match i {
+        .Tour => "You can take it at any time from the Help menu."
         .Vim => "Without them Bled works like most other editors."
         .FontSize => "Ctrl + and Ctrl - do the same anywhere."
         .Font => "Any other font can go in the settings file."
@@ -58,7 +59,7 @@ priv const FONTS: [str; 4] = ["", "FiraCode Nerd Font Mono", "JetBrains Mono", "
 
 pub fn value(c: bled.config.Config, i: Item) -> str {
     match i {
-        .Vim => on(c.vim)
+        .Vim => on(c.vim), .Tour => on(c.tour)
         .FontSize => { let n = (c.font_size * 2.0 + 0.5).to_u64(); if n % 2 == 0 { "${n / 2}" } else { "${n / 2}.5" } }
         .Font => if c.font.is_empty() { "automatic" } else { c.font.clone() }
         .Numbers => match c.numbers { .On => "on", .Relative => "relative", .Off => "off" }
@@ -81,7 +82,7 @@ priv fn on(b: bool) -> str { if b { "on" } else { "off" } }
 /// Goes one step up or down, and says what to write in the file.
 pub fn change(mut c: bled.config.Config, i: Item, up: bool) -> toml.EditOp {
     match i {
-        .Vim => { c.vim = !c.vim }
+        .Vim => { c.vim = !c.vim }, .Tour => { c.tour = !c.tour }
         .FontSize => { c.font_size = std.num.clamp(c.font_size + (if up { 1.0 } else { -1.0 }), 6.0, 72.0) }
         .Font => {
             let at: u64 = 0
@@ -113,7 +114,7 @@ pub fn change(mut c: bled.config.Config, i: Item, up: bool) -> toml.EditOp {
 /// One setting as it goes in the file.
 pub fn write(c: bled.config.Config, i: Item) -> toml.EditOp {
     match i {
-        .Vim => set("vim_keys", yes(c.vim), false)
+        .Vim => set("vim_keys", yes(c.vim), false), .Tour => set("tour", yes(c.tour), false)
         .FontSize => set("font_size", value(c, i), false), .Font => set("font", c.font, true), .Numbers => set("line_numbers", value(c, i), true)
         .Toolbar => set("toolbar", yes(c.toolbar), false), .Motion => set("animation", yes(c.motion), false)
         .Aim => set("aim", yes(c.aim), false), .AimDelay => set("aim_delay", "${c.aim_delay}", false), .Fresh => set("fresh_blood", yes(c.fresh), false)

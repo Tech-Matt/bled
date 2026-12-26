@@ -58,6 +58,8 @@ pub struct Config {
     agent_w: u64 = 0
     /// Vim's keys. Without them Bled works like most other editors.
     vim: bool = true
+    /// Offer the tour at every start.
+    tour: bool = true
     /// Agents of your own, and servers with more tools for whichever agent it is.
     agents: Vec<Helper>
     servers: Vec<bled.acp.Server>
@@ -105,6 +107,7 @@ pub fn parse(text: str) -> Config {
             "font_size" => { if number(e.value) is .Some(n) { if n >= 6.0 && n <= 72.0 { c.font_size = n.to_f32() } else { c.wrong("font_size", "between 6 and 72") } } else { c.wrong("font_size", "a number") } }
             "tab" => { if whole(e.value, 1, 16) is .Some(n) { c.tab = n } else { c.wrong("tab", "between 1 and 16") } }
             "vim_keys" => { if e.value is .Bool { v } { c.vim = v } else { c.wrong("vim_keys", "true or false") } }
+            "tour" => { if e.value is .Bool { v } { c.tour = v } else { c.wrong("tour", "true or false") } }
             "aim_delay" => { if whole(e.value, 0, 60_000) is .Some(n) { c.aim_delay = n } else { c.wrong("aim_delay", "a number of milliseconds") } }
             "aim" => { if e.value is .Bool { v } { c.aim = v } else { c.wrong("aim", "true or false") } }
             "fresh_blood" => { if e.value is .Bool { v } { c.fresh = v } else { c.wrong("fresh_blood", "true or false") } }
@@ -335,6 +338,9 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 
 # Vim's keys. With false, letters are typed, Shift with an arrow selects, and Ctrl-C copies.
 # vim_keys = true
+
+# Offers the tour at every start.
+# tour = true
 
 # font = \"JetBrains Mono\"
 # font_size = 13

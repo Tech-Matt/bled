@@ -1,0 +1,133 @@
+/// The card of the tour, and what points from it to the place it's about.
+namespace bled.paint
+
+/// The card. On top is how far you are, one drop for each step, then what this is about, and the keys for it.
+fn card(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
+    let t = a.theme
+    let g = Grid { dot: a.dot, ox: b.x, oy: b.y }
+    let offer = a.tour.offer
+    let s = a.tour.now()
+    let time = a.tour_for()
+    let title = if offer { "New here?" } else { s.title }
+    // The title's ink runs in from the left when a step begins.
+    let f = std.num.min(time / 0.35, 1.0)
+    let long = (title.len().to_f32() + 1.6) * a.cell_w * (1.0 - (1.0 - f) * (1.0 - f))
+    if a.conf.blood { stamp(mut v, g, a.tour.step + 41, 12.0, 11.0, long, a.line_h + 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) }
+    put(mut v, a, 12.0 + a.cell_w * 0.8, 12.0, title, if a.conf.blood { if f > 0.6 { t.black } else { t.ink } } else { t.gutter_now })
+    let y = 22.0 + a.line_h * 1.4
+    if offer { question(mut v, a, g, b, y) } else {
+        drops(mut v, a, g, b, time)
+        for i in 0..3u64 { put(mut v, a, 16.0, y + i.to_f32() * a.line_h, s.text[i], t.text) }
+        caps(mut v, a, g, y + a.line_h * 3.4, s)
+    }
+    let last = s.done == .End
+    let names = if offer { ["Don't ask again  Alt-X", "Not now  Esc", "Start  Enter"] } else { [if last { "Don't offer it  Alt-X" } else { "Leave the tour  Alt-X" }, "Back  Alt-B", if last { "Done  Enter" } else { "Next  Alt-N" }] }
+    for n in 0..3u64 {
+        let r = a.card_button(n)
+        let main = n == 2 && (offer || last)
+        let on = a.hover == .Card { n }
+        let inked = a.conf.blood && (main || on)
+        if inked { stamp(mut v, g, n + 61, r.x - b.x, r.y - b.y, r.w, r.h, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else { round(mut v, r.x - b.x, r.y - b.y, r.w, r.h, if on || main { t.select } else { t.line }) }
+        put(mut v, a, r.x - b.x + (r.w - names[n].len().to_f32() * a.cell_w) / 2.0, r.y - b.y + 4.0, names[n], if inked { t.black } else { t.text })
+    }
+}
+
+/// The question at the start, with the choice between Vim's keys and the usual ones.
+priv fn question(mut v: ui.View<u8>, a: bled.app.App, g: Grid, b: bled.app.Area, y: f32) {
+    let t = a.theme
+    put(mut v, a, 16.0, y, "Bled can do a few things other editors can't. The tour", t.text)
+    put(mut v, a, 16.0, y + a.line_h, "takes three minutes, and you try everything yourself.", t.text)
+    put(mut v, a, 16.0, y + a.line_h * 2.0, "Which keys do you want?", t.function)
+    for n in 3..5u64 {
+        let r = a.card_button(n)
+        let (x, ry) = (r.x - b.x, r.y - b.y)
+        let on = a.conf.vim == (n == 3)
+        if on && a.conf.blood { stamp(mut v, g, n + 71, x, ry, r.w, r.h, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else { round(mut v, x, ry, r.w, r.h, if on || (a.hover == .Card { n }) { t.select } else { t.line }) }
+        let name = if n == 3 { "Vim keys" } else { "The usual shortcuts" }
+        put(mut v, a, x + (r.w - name.len().to_f32() * a.cell_w) / 2.0, ry + 7.0, name, if on && a.conf.blood { t.black } else { t.text })
+    }
+}
+
+/// One drop for each step. The done ones are full, and the one you're at beats.
+priv fn drops(mut v: ui.View<u8>, a: bled.app.App, g: Grid, b: bled.app.Area, time: f32) {
+    let t = a.theme
+    let all = a.tour.count()
+    let gap: f32 = 13.0
+    let left = b.w - 20.0 - all.to_f32() * gap
+    let y = 12.0 + a.line_h / 2.0
+    for i in 0..all {
+        let x = left + i.to_f32() * gap + gap / 2.0
+        let r: f32 = if i < a.tour.step { 4.0 } else if i == a.tour.step { 3.6 + 1.8 * std.num.min(beat(time), 1.0) } else { 2.5 }
+        let hex = if i < a.tour.step { t.ink } else if i == a.tour.step { t.cursor } else { t.edge }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), fill: bled.theme.ink(hex), radius: r })
+    }
+    // The step that was just done bursts.
+    if !a.tour.cheer || a.tour.step == 0 || !a.conf.blood || time > 0.8 { return }
+    let x = left + (a.tour.step - 1).to_f32() * gap + gap / 2.0
+    for n in 0..36u64 {
+        let turn = chance(n, 1.0) * 6.2832
+        let fast = (20.0 + 90.0 * chance(n, 2.0)) * (0.6 + 0.2 * a.conf.gore.to_f32())
+        if time > 0.35 + 0.45 * chance(n, 3.0) { continue }
+        let (px, py) = (x + std.f32.cos(turn) * fast * time, y + std.f32.sin(turn) * fast * time + 130.0 * time * time)
+        let d = g.dot * (if n % 3 == 0 { 2.0 } else { 1.0 })
+        rect(mut v, g.x(px), g.y(py), d, d, if n % 4 == 0 { t.cursor } else { t.ink })
+    }
+}
+
+/// The keys to press, drawn as keys. A pressed one is full of ink.
+priv fn caps(mut v: ui.View<u8>, a: bled.app.App, g: Grid, y: f32, s: bled.app.Step) {
+    let t = a.theme
+    let down = a.caps_down()
+    let x: f32 = 16.0
+    let h = a.line_h + 10.0
+    for i in 0..3u64 {
+        let k = s.keys[i]
+        if k.is_empty() { continue }
+        let w = std.num.max((k.len() + 2).to_f32() * a.cell_w, h)
+        let at = x + (w - k.len().to_f32() * a.cell_w) / 2.0
+        if i < down {
+            if a.conf.blood { stamp(mut v, g, i + 81, x, y + 2.0, w, h, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else { round(mut v, x, y + 2.0, w, h, t.ink) }
+            put(mut v, a, at, y + 7.0, k, t.black)
+        } else {
+            // The next one stands out, and the rest wait.
+            let next = i == down
+            round(mut v, x, y + 3.0, w, h, if next { t.ink } else { t.edge })
+            round(mut v, x, y, w, h, if next { t.cursor } else { t.edge })
+            round(mut v, x + 1.5, y + 1.5, w - 3.0, h - 3.0, t.select)
+            put(mut v, a, at, y + 5.0, k, if next { t.text } else { t.raised(t.comment) })
+        }
+        x += w + 8.0
+    }
+    put(mut v, a, x + 6.0, y + 5.0, s.goal, t.number)
+}
+
+/// A frame of ink around the place the step is about, and grains that run there from the card.
+fn pointer(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area, b: bled.app.Area) {
+    let t = a.theme
+    if !a.conf.blood { outline(mut v, s.x, s.y, s.w, s.h, 4.0, t.cursor); return }
+    let g = Grid { dot: a.dot, ox: 0.0, oy: 0.0 }
+    let time = a.tour_for()
+    let (seed, d) = (a.tour.step * 5 + 100, g.dot)
+    stroke(mut v, g, seed, s.x, s.y, s.w, t.cursor)
+    stroke(mut v, g, seed + 1, s.x, s.y + s.h - d * 2.0, s.w, t.cursor)
+    let (top, foot) = (g.y(s.y), g.y(s.y + s.h))
+    rect(mut v, g.x(s.x), top, d * 2.0, foot - top, t.cursor)
+    tear(mut v, d, seed + 2, top, foot, g.x(s.x), -1.0, true, t.cursor)
+    rect(mut v, g.x(s.x + s.w) - d * 2.0, top, d * 2.0, foot - top, t.cursor)
+    tear(mut v, d, seed + 3, top, foot, g.x(s.x + s.w), 1.0, true, t.cursor)
+    if !a.is_showing() { return }
+    // From the middle of the card's nearest edge to the frame.
+    let below = s.y > b.y
+    let (sx, sy) = (b.x + b.w / 2.0, if below { b.y + b.h } else { b.y })
+    let (ex, ey) = (std.num.clamp(sx, s.x, s.x + s.w), if below { s.y } else { s.y + s.h })
+    let fade = std.num.clamp((6.0 - time) / 1.5, 0.0, 1.0)
+    for n in 0..520u64 {
+        let u = part(chance(n, 1.0) + time * 0.45)
+        if chance(n, 2.0) > fade * (0.35 + 0.65 * u) { continue }
+        // Wide where it leaves the card, and narrow where it arrives.
+        let off = (chance(n, 3.0) - 0.5) * 34.0 * (1.0 - u) + (chance(n, 4.0) - 0.5) * 9.0
+        // It bends, so it reads as something that flows and not as a ruler.
+        let bend = std.f32.sin(u * 3.1416) * (if ex < sx { -30.0 } else { 30.0 })
+        rect(mut v, g.x(sx + (ex - sx) * u + off + bend), g.y(sy + (ey - sy) * u + off * 0.3), d * (if n % 5 == 0 { 2.0 } else { 1.0 }), d * (if n % 5 == 0 { 2.0 } else { 1.0 }), if n % 6 == 0 { t.cursor } else { t.ink })
+    }
+}

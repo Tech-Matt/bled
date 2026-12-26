@@ -164,7 +164,7 @@ priv fn is_in(b: Area, x: f32, y: f32) -> bool { x >= b.x && x < b.x + b.w && y 
 /// What there is to press at this point.
 pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
     if a.tour.on {
-        if is_in(a.card_box(), x, y) { for n in 0..3u64 { if is_in(a.card_button(n), x, y) { return if a.tour.offer && n == 0 { .None } else { .Card { n } } } }; return .None }
+        if is_in(a.card_box(), x, y) { for n in 0..(if a.tour.offer { 5 } else { 3u64 }) { if is_in(a.card_button(n), x, y) { return .Card { n } } }; return .None }
     }
     if a.closing is .Some(_) { for n in 0..3u64 { if is_in(a.closing_button(n), x, y) { return .Answer { n } } }; return .None }
     if y < a.menu_h() {
