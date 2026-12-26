@@ -1,0 +1,29 @@
+name: Something doesn't work
+description: Crashes, wrong behaviour, or anything that looks broken
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what Bled did instead. For Vim commands, the exact keys help a lot.
+    validations: { required: true }
+  - type: dropdown
+    attributes:
+      label: System
+      options: [Linux, Windows, macOS]
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Version
+      description: What `bled --version` prints, plus your distribution or system version
+      placeholder: bled 0.1.0, Arch Linux
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Graphics card and desktop
+      description: Only for drawing problems, slowness, or a window that doesn't open
+      placeholder: Radeon 680M, GNOME on Wayland
+  - type: textarea
+    attributes:
+      label: Output or screenshots
+      description: If it crashes, start it from a terminal and paste what it prints
