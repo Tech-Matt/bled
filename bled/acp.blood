@@ -9,10 +9,12 @@ namespace bled.acp
 pub const HELLO: u64 = 1
 pub const OPEN: u64 = 2
 pub const LOGIN: u64 = 3
-pub const FIRST: u64 = 4
+pub const PAST: u64 = 4
+pub const LOAD: u64 = 5
+pub const FIRST: u64 = 6
 
 @derive(Copy, Eq)
-pub enum Who { Agent, Thought }
+pub enum Who { Agent, Thought, You }
 @derive(Copy, Eq)
 pub enum Status { Waiting, Running, Done, Failed }
 
@@ -27,14 +29,21 @@ pub struct Login { id: str, name: str, command: Vec<str> }
 /// `yes` is true for the kinds that let the agent go on.
 pub struct Choice { id: str, name: str, yes: bool }
 pub struct Step { text: str, status: Status }
+/// Something you can type after a slash. `hint` says what can come after it, if anything can.
+pub struct Slash { name: str, about: str, hint: str = "" }
+/// An earlier conversation. `at` is when it last changed, in seconds since 1970, or 0 if it didn't say.
+pub struct Talk { session: str, title: str, at: u64 }
 
 /// Something the agent does, like reading a file. In an update only the parts that changed are there.
 pub struct Tool { id: str, title: Option<str>, kind: Option<str>, status: Option<Status>, detail: Option<str> }
 
 pub enum Heard {
-    Ready { embeds: bool, logins: Vec<Login> }
+    /// `recalls` says whether it can list earlier conversations and open them again.
+    Ready { embeds: bool, recalls: bool, logins: Vec<Login> }
     Opened { session: str, knobs: Vec<Knob> }
     Knobs { knobs: Vec<Knob> }
+    Slashes { list: Vec<Slash> }
+    Past { list: Vec<Talk> }
     /// Whose account it uses, or that it has none.
     Account { known: bool, label: str }
     /// The login worked.
@@ -78,13 +87,24 @@ pub fn hear(line: str) -> Heard {
         }
         let Option.Some(r) = m.get("result") else { return .Nothing }
         if n == HELLO {
-            let embeds = false
-            if r.get("agentCapabilities") is .Some(c) { if c.get("promptCapabilities") is .Some(p) { if p.get("embeddedContext") is .Some(b) { embeds = b.as_bool() ?? false } } }
+            let (embeds, recalls) = (false, false)
+            if r.get("agentCapabilities") is .Some(c) {
+                let loads = if c.get("loadSession") is .Some(b) { b.as_bool() ?? false } else { false }
+                if c.get("sessionCapabilities") is .Some(s) { recalls = loads && !(s.get("list") is .None) }
+                if c.get("promptCapabilities") is .Some(p) { if p.get("embeddedContext") is .Some(b) { embeds = b.as_bool() ?? false } }
+            }
             let logins: Vec<Login> = []
             if r.get("authMethods") is .Some(list) { for i in 0..list.len() { if list.at(i) is .Some(a) { if login(a) is .Some(l) { logins.push(move l) } } } }
-            return .Ready { embeds, logins: move logins }
+            return .Ready { embeds, recalls, logins: move logins }
         }
-        if n == OPEN {
+        if n == PAST {
+            let list: Vec<Talk> = []
+            if r.get("sessions") is .Some(all) { for i in 0..all.len() { if all.at(i) is .Some(x) { list.push(Talk { session: text_at(x, "sessionId"), title: first_words(text_at(x, "title")), at: seconds_of(text_at(x, "updatedAt")) }) } } }
+            list.sort_by({ x, y => y.at.cmp(x.at) })
+            return .Past { list: move list }
+        }
+        // Opening an old conversation answers like a new one, only without its name, because we know that.
+        if n == OPEN || n == LOAD {
             let knobs: Vec<Knob> = []
             old_knob(mut knobs, r, "modes", "mode", "Mode", "currentModeId", "availableModes", "id")
             if r.get("configOptions") is .Some(all) { settings(mut knobs, all) }
@@ -121,6 +141,18 @@ priv fn update(u: std.json.DocNode) -> Heard {
     match text_at(u, "sessionUpdate") {
         "agent_message_chunk" => said(u, .Agent)
         "agent_thought_chunk" => said(u, .Thought)
+        "user_message_chunk" => said(u, .You)
+        "available_commands_update" => {
+            let list: Vec<Slash> = []
+            if u.get("availableCommands") is .Some(all) {
+                for i in 0..all.len() {
+                    let Option.Some(x) = all.at(i) else { continue }
+                    let name = text_at(x, "name")
+                    if !name.is_empty() { list.push(Slash { name: move name, about: first_words(text_at(x, "description")), hint: if x.get("input") is .Some(h) { text_at(h, "hint") } else { "" } }) }
+                }
+            }
+            .Slashes { list: move list }
+        }
         "tool_call" | "tool_call_update" => .Tool { tool: tool_of(u) }
         "config_option_update" => {
             if u.get("configOptions") is .Some(all) { let knobs: Vec<Knob> = []; settings(mut knobs, all); return .Knobs { knobs: move knobs } }
@@ -136,6 +168,21 @@ priv fn update(u: std.json.DocNode) -> Heard {
         }
         _ => .Nothing
     }
+}
+
+/// The first line of a text, for places that only have room for one.
+priv fn first_words(s: str) -> str { let t = s.trim(); bled.chat.first_line(t).trim().clone() }
+
+/// Turns `2026-12-26T11:42:42.942Z` into seconds since 1970, or into 0 if it isn't a time.
+pub fn seconds_of(s: str) -> u64 {
+    if s.len() < 19 { return 0 }
+    let n: [u64; 6] = [0; 6]
+    for (i, from, to) in [(0u64, 0u64, 4u64), (1, 5, 7), (2, 8, 10), (3, 11, 13), (4, 14, 16), (5, 17, 19)] { n[i] = s[from..to].parse_u64() catch { _ => { return 0 } } }
+    if n[0] < 1970 || n[1] < 1 || n[1] > 12 || n[2] < 1 { return 0 }
+    // With March as the first month, the leap day is the last day of the year and needs no special case.
+    let (y, m) = if n[1] > 2 { (n[0], n[1] - 3) } else { (n[0] - 1, n[1] + 9) }
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + n[2] - 1 - 719_468
+    days * 86_400 + n[3] * 3600 + n[4] * 60 + n[5]
 }
 
 /// The settings with a list to choose from. Some lists come in groups, and those are put together again.
@@ -283,7 +330,15 @@ pub fn hello() -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$HELLO,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,\"writeTextFile\":true},\"terminal\":false,\"auth\":{\"terminal\":true},\"_meta\":{\"terminal-auth\":true}},\"clientInfo\":{\"name\":\"bled\",\"title\":${q(bled.brand.NAME)},\"version\":${q(bled.brand.VERSION)}}}}"
 }
 
-pub fn open(folder: str, servers: [Server]) -> str {
+pub fn open(folder: str, servers: [Server]) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$OPEN,\"method\":\"session/new\",\"params\":{\"cwd\":${q(folder)},\"mcpServers\":${list_of(servers)}}}" }
+
+/// Asks which conversations there have been in this folder.
+pub fn past(folder: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$PAST,\"method\":\"session/list\",\"params\":{\"cwd\":${q(folder)}}}" }
+
+/// Opens an earlier conversation. The agent sends everything that was said in it, and only then answers.
+pub fn load(session: str, folder: str, servers: [Server]) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$LOAD,\"method\":\"session/load\",\"params\":{\"sessionId\":${q(session)},\"cwd\":${q(folder)},\"mcpServers\":${list_of(servers)}}}" }
+
+priv fn list_of(servers: [Server]) -> str {
     let list = ""
     for s in servers {
         if !list.is_empty() { list.push(",") }
@@ -293,7 +348,7 @@ pub fn open(folder: str, servers: [Server]) -> str {
             list.push("{\"name\":${q(s.name)},\"command\":${q(s.command)},\"args\":[$args],\"env\":${pairs(s.env.view_of())}}")
         } else { list.push("{\"type\":\"${if s.sse { "sse" } else { "http" }}\",\"name\":${q(s.name)},\"url\":${q(s.url)},\"headers\":${pairs(s.headers.view_of())}}") }
     }
-    "{\"jsonrpc\":\"2.0\",\"id\":$OPEN,\"method\":\"session/new\",\"params\":{\"cwd\":${q(folder)},\"mcpServers\":[$list]}}"
+    "[$list]"
 }
 
 priv fn pairs(all: [(str, str)]) -> str {

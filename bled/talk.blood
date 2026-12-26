@@ -14,7 +14,46 @@ priv const BOX: u64 = 8
 
 pub fn App.chat_w(a: App) -> f32 {
     if !a.chat.on { return 0.0 }
+    if a.conf.agent_w > 0 { return std.f32.floor(std.num.max(std.num.min(a.conf.agent_w.to_f32(), a.w - 160.0), 0.0)) }
     std.f32.floor(std.num.max(std.num.min(std.num.clamp(a.w * 0.38, 300.0, 620.0), a.w - 160.0), 0.0))
+}
+
+/// The narrowest the panel gets. With less, the buttons at the bottom don't fit any more.
+priv const SLIM: f32 = 240.0
+
+/// Gives the panel another width. The text next to it always keeps a little room.
+pub fn App.resize_chat(mut a: App, w: f32) { a.conf.agent_w = std.num.max(std.num.min(w, a.w - 160.0), SLIM).to_u64() }
+
+/// Is this the edge between the text and the panel, where you can drag it?
+pub fn App.on_chat_edge(a: App, x: f32, y: f32) -> bool { a.chat.on && y >= a.top_h() && y < a.h - BAR_H && x >= a.w - a.chat_w() - 4.0 && x < a.w - a.chat_w() + 4.0 }
+
+/// The mouse button was let go. True if that ends a drag of the edge, and then the new width is kept.
+pub fn App.release(mut a: App) -> bool needs { std.sys.Fs } {
+    if !a.sizing { return false }
+    a.sizing = false
+    a.keep_chat_width()
+    true
+}
+priv fn App.keep_chat_width(mut a: App) needs { std.sys.Fs } { a.keep(.Set { path: "agent_width", raw_value: "${a.conf.agent_w}", as_string: false }) }
+
+/// Wider or narrower from the keyboard.
+fn App.step_chat(mut a: App, wider: bool) needs { std.sys.Fs } {
+    if !a.chat.on { a.note = "The agent panel isn't open. Space a opens it"; return }
+    a.resize_chat(a.chat_w() + (if wider { 5.0 } else { -5.0 }) * a.cell_w)
+    a.keep_chat_width()
+}
+
+/// The list of commands after a slash, right over the box you type in: where it is in the window, its first
+/// line, and how many fit.
+pub fn App.slash_box(a: App) -> Option<(Area, u64, u64)> {
+    if !a.chat.on || !(a.chat.menu is .None) { return .None }
+    let all = a.chat.offers().len()
+    if all == 0 { return .None }
+    let b = a.chat_box()
+    let bottom = a.foot().type_y - 6.0
+    let n = std.num.clamp((std.num.max(bottom - TALK_H - 8.0, 0.0) / a.item_h()).to_u64(), 1, std.num.min(all, 10))
+    let h = n.to_f32() * a.item_h() + 8.0
+    .Some((Area { x: b.x + bled.pane.PAD, y: b.y + bottom - h, w: b.w - bled.pane.PAD * 2.0, h }, if a.chat.slash_at >= n { a.chat.slash_at + 1 - n } else { 0 }, n))
 }
 
 pub fn App.chat_box(a: App) -> Area {
@@ -63,6 +102,7 @@ pub fn App.presses(a: App) -> (str, Vec<Press>) {
         }
         .Starting => {
             if c.secs < LONG { return ("", move out) }
+            if c.loading { out.push(press("Cancel", .Cancel, false)); return ("Opening the conversation. Long ones take a while. ${c.secs} s so far.", move out) }
             out.push(press("Cancel", .Cancel, false))
             ("${c.name} hasn't answered for ${c.secs} s. Check your browser, it may have opened a login page there.", move out)
         }
@@ -317,6 +357,16 @@ fn App.chat_key(mut a: App, k: u32) needs { std.sys.Fs } {
         }
         return
     }
+    let n = a.chat.offers().len()
+    if n > 0 {
+        match k {
+            bled.vim.K_DOWN => { a.chat.slash_at = (a.chat.slash_at + 1) % n; return }, bled.vim.K_UP => { a.chat.slash_at = (a.chat.slash_at + n - 1) % n; return }
+            '\t' => { a.chat.take_offer(a.chat.slash_at, false); return }
+            bled.vim.ENTER if a.chat.state == .Idle || a.chat.state == .Busy => { a.chat.take_offer(a.chat.slash_at, true); return }
+            bled.vim.ESC => { a.chat.slash_off = true; return }
+            _ => ()
+        }
+    }
     if k == '\t' { a.chat.open_menu(0); return }
     if a.chat.input.is_empty() && k >= '1' && k <= '9' { let n = (k - '1').to_u64(); if n < a.presses().1.len() { a.push_button(n); return } }
     match k {
@@ -325,8 +375,7 @@ fn App.chat_key(mut a: App, k: u32) needs { std.sys.Fs } {
         bled.vim.ENTER => {
             // What you typed gets sent when it's there.
             if a.chat.state == .Off || a.chat.state == .Locked { a.chat.waiting = !a.chat.input.trim().is_empty(); a.push_button(0) }
-            else if a.chat.state == .Busy { a.note = "It's still working. Escape stops it" }
-            else { let _ = a.chat.send() }
+            else if !a.chat.send() && a.chat.state == .Busy { a.note = "It's still working. Escape stops it" }
         }
         bled.vim.K_PAGE_UP => a.chat.scroll(0 - (a.chat.room / 2).to_i64()), bled.vim.K_PAGE_DOWN => a.chat.scroll((a.chat.room / 2).to_i64())
         // Ctrl-O goes to the other window here, since Ctrl-W already takes away a word.
@@ -344,10 +393,15 @@ pub fn App.chat_spot(a: App, x: f32, y: f32) -> Spot {
         let (m, first, n) = k
         if x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h { return .Talk { what: .Value { n: first + std.num.min((std.num.max(y - m.y - 4.0, 0.0) / a.item_h()).to_u64(), n - 1) } } }
     }
+    if a.slash_box() is .Some(k) {
+        let (m, first, n) = k
+        if x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h { return .Talk { what: .Slash { n: first + std.num.min((std.num.max(y - m.y - 4.0, 0.0) / a.item_h()).to_u64(), n - 1) } } }
+    }
     if py < TALK_H {
         if px >= b.w - CROSS_W { return .Talk { what: .Close } }
         if a.is_picking() { return .None }
         if px >= b.w - CROSS_W - 6.0 * a.cell_w { return .Talk { what: .New } }
+        if a.chat.recalls && px >= b.w - CROSS_W - 13.0 * a.cell_w { return .Talk { what: .Past } }
         return if px < bled.pane.PAD + (a.conf.agent.len() + 3).to_f32() * a.cell_w { .Talk { what: .Who } } else { .None }
     }
     if a.is_picking() {
@@ -373,7 +427,10 @@ pub fn App.press_chat(mut a: App, x: f32, y: f32) needs { std.sys.Fs } {
     let .Talk { what } = a.chat_spot(x, y) else { a.chat.menu = .None; return }
     match what { .Knob { .. } | .Value { .. } => (), _ => { a.chat.menu = .None } }
     match what {
-        .Close => a.close_chat(), .New => a.chat.again(), .Who => a.other_agent()
+        .Close => a.close_chat(), .New => a.chat.again(), .Past => a.chat.recall(), .Edge => ()
+        // One that takes more words goes into the box first, so you can type them.
+        .Slash { n } => { let list = a.chat.offers(); if n < list.len() { let run = list[n].hint.is_empty(); a.chat.take_offer(n, run) } }
+        .Who => a.other_agent()
         .Pick { n } => a.pick_agent(n), .Choice { n } => a.push_button(n), .Scraps => a.chat.scraps.clear(), .File => a.add_file()
         .Send => { if a.chat.state == .Busy { a.chat.stop() } else { let _ = a.chat.send() } }
         .Knob { n } => a.chat.open_menu(n), .Value { n } => { if open is .Some(i) { a.chat.turn_knob(i, n) } }
@@ -434,10 +491,27 @@ pub fn App.hear_agent(mut a: App, move news: bled.agent.News) -> bool needs { st
                 a.rewrite(d, text)
                 a.chat_saves.push((a.docs[d].id, move id))
             }
+            .Past { list } => a.show_talks(move list)
             heard => { if a.chat.hear(move heard) { if a.tree.on { a.tree.refresh() }; a.looked = 0 } }
         }
     }
     true
+}
+
+/// Shows the earlier conversations, unless you've started something else since you asked for them.
+priv fn App.show_talks(mut a: App, move list: Vec<bled.acp.Talk>) {
+    if !std.mem.replace(mut a.chat.asked, false) || a.is_covered() { return }
+    a.talks.clear()
+    for t in move list { if t.session != a.chat.session { a.talks.push(move t) } }
+    if a.talks.is_empty() { a.chat.say("There are no earlier conversations in ${bled.brand.leaf(a.root)}"); return }
+    a.open_finder(.Talks, "")
+}
+
+/// How long ago something was, in a few letters. `at` and `now` are seconds.
+pub fn how_old(at: u64, now: u64) -> str {
+    if at == 0 || at > now + 60 { return "" }
+    let s = if now > at { now - at } else { 0 }
+    if s < 60 { "now" } else if s < 3600 { "${s / 60} min ago" } else if s < 86_400 { "${s / 3600} h ago" } else if s < 172_800 { "yesterday" } else { "${s / 86_400} days ago" }
 }
 
 /// Puts a new text in an open file as one step, so a single `u` takes back what the agent did.

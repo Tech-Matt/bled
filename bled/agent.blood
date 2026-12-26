@@ -24,6 +24,9 @@ pub enum Order {
     Start { run: u64, how: Launch }
     /// A new conversation with the agent that's running.
     Again
+    /// Which conversations there were before, and opening one of them.
+    Past
+    Load { session: str }
     Say { line: str }
     /// The agent asks to read or write a file that isn't open. Those can be big, so it's done here in the
     /// background.
@@ -258,6 +261,8 @@ priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.
                 .Stop => { stop = true }
                 .Say { line } => { alive = say(mut child, line) }
                 .Again => { alive = say(mut child, bled.acp.open(how.folder, http)) }
+                .Past => { alive = say(mut child, bled.acp.past(how.folder)) }
+                .Load { session } => { alive = say(mut child, bled.acp.load(session, how.folder, http)) }
                 .Fetch { id, path, line, limit } => { alive = say(mut child, fetch(id, path, line, limit)) }
                 .Keep { id, path, text } => { alive = say(mut child, keep(id, path, text)) }
             }

@@ -34,6 +34,11 @@ pub struct App {
     finder: bled.finder.Finder
     tree: bled.tree.Tree
     chat: bled.chat.Chat
+    /// The mouse is dragging the edge of the agent's panel.
+    sizing: bool = false
+    /// The earlier conversations in the list, and the time of day in seconds since 1970, to say how old they are.
+    talks: Vec<bled.acp.Talk>
+    wall: u64 = 0
     sense: Sense
     /// Files the agent wrote that are still on their way to the disk, and which question each of them answers.
     chat_saves: Vec<(u64, str)>
@@ -138,7 +143,7 @@ priv const QUIET: u64 = 150_000_000
 pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 }, Offer { n: u64 }, Talk { what: Part } }
 /// The parts of the panel with the agent.
 @derive(Copy, Eq)
-pub enum Part { Close, New, Who, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 }, File, Send, Knob { n: u64 }, Value { n: u64 } }
+pub enum Part { Close, New, Past, Edge, Slash { n: u64 }, Who, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 }, File, Send, Knob { n: u64 }, Value { n: u64 } }
 
 pub const BAR_H: f32 = 26.0
 pub const TABS_H: f32 = 28.0
@@ -156,7 +161,7 @@ pub fn App.new(state: Option<str>, pid: u32) -> App {
     let first = bled.doc.Doc.new(0, state, pid)
     let pane = bled.pane.Pane.new(0, bled.syn.Highlighter.new(""))
     pane.active = true
-    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), sense: Sense.new(), chat_saves: [], pasts: [], fresh: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
+    App { docs: [move first], panes: [move pane], state: state.clone(), pid, late: [], finder: bled.finder.Finder.new(), tree: bled.tree.Tree.new(), chat: bled.chat.Chat.new(), talks: [], sense: Sense.new(), chat_saves: [], pasts: [], fresh: [], asks: [], files: [], conf: bled.config.Config.new(), commands: bled.command.all(), ready: [], held: [], tail: [], theme: bled.theme.Theme {} }
 }
 
 /// The document with the keys.
@@ -521,6 +526,11 @@ pub fn App.open_finder(mut a: App, kind: bled.finder.Kind, text: str) {
             // One Enter goes back to the tab before this one.
             a.finder.at = if a.docs.len() > 1 { (a.doc() + a.docs.len() - 1) % a.docs.len() } else { 0 }
         }
+        .Talks => {
+            a.finder.names.clear()
+            for t in a.talks { a.finder.names.push(if t.title.is_empty() { "no title" } else { t.title.clone() }); a.finder.notes.push(how_old(t.at, a.wall)) }
+            a.finder.rank()
+        }
         _ => {
             // The list we have is good enough to start with. A new one is on its way.
             a.finder.names = a.files.clone()
@@ -562,6 +572,7 @@ priv fn App.take_pick(mut a: App, how: bled.finder.How) needs { std.sys.Fs } {
     match kind {
         .Commands => { let n = a.finder.best[i]; a.finder.close(); a.run(n); return }
         .Tabs => { tab = a.finder.best[i] }
+        .Talks => { let s = a.talks[a.finder.best[i]].session.clone(); a.finder.close(); a.chat.load(s); return }
         .Files => { path = "${a.root}/${a.finder.names[a.finder.best[i]]}" }
         .Grep => { let h = a.finder.hits[i]; path = "${a.root}/${h.path}"; line = h.line; col = h.col }
         .Places | .Problems => {
@@ -702,6 +713,7 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         if row >= 0 && a.finder.first + row.to_u64() < a.finder.count() { a.finder.at = a.finder.first + row.to_u64(); a.take_pick(.Here) }
         return false
     }
+    if spot == (.Talk { what: .Edge }) { a.sizing = true; return true }
     if a.chat.on && y >= a.top_h() && x >= a.w - a.chat_w() { a.press_chat(x, y); return false }
     a.chat.has_keys = false
     if y >= a.top_h() && x < a.tree_w() {
@@ -729,6 +741,7 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
 
 /// Puts the cursor where the mouse is, or selects up to there.
 pub fn App.point(mut a: App, x: f32, y: f32, drag: bool) {
+    if a.sizing { a.resize_chat(a.w - x); return }
     let (p, d) = (a.at, a.doc())
     let (line, col) = a.panes[p].spot(a.docs[d], x - a.panes[p].x, y - a.panes[p].y)
     a.docs[d].vim.now = a.now
@@ -746,6 +759,7 @@ pub fn App.wheel(mut a: App, x: f32, y: f32, dy: f64) {
     if a.finder.on { a.finder.wheel(lines); return }
     if x < a.tree_w() && y >= a.top_h() { a.tree.wheel(lines); return }
     if a.chat.on && x >= a.w - a.chat_w() && y >= a.top_h() {
+        if a.slash_box() is .Some(b) { if y >= b.0.y { a.chat.slash_at = std.num.clamp(a.chat.slash_at.to_i64() + lines, 0, a.chat.offers().len().to_i64() - 1).to_u64(); return } }
         if a.chat.menu is .Some(i) { a.chat.menu_at = std.num.clamp(a.chat.menu_at.to_i64() + lines, 0, a.chat.knobs[i].options.len().to_i64() - 1).to_u64() } else { a.chat.scroll(lines) }
         return
     }
@@ -836,7 +850,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .Tour => a.start_tour()
         .Bigger => a.change_option(.FontSize, true), .Smaller => a.change_option(.FontSize, false)
         .NormalSize => { a.conf.font_size = bled.config.Config.new().font_size; a.use_config(a.conf.clone()); a.keep(bled.options.write(a.conf, .FontSize)) }
-        .Toolbar => a.change_option(.Toolbar, true)
+        .Toolbar => a.change_option(.Toolbar, true), .Wider => a.step_chat(true), .Narrower => a.step_chat(false)
         .Blood => {
             a.change_option(.Blood, true)
             if a.note.is_empty() { a.note = if a.conf.blood { "It bleeds again" } else { "No more blood. Space B brings it back" } }
@@ -1155,9 +1169,9 @@ priv fn App.words(mut a: App) {
         let n = a.finder.count()
         if a.finder.kind == .Grep && n >= bled.scout.MOST_HITS { a.status.push("the first ") }
         std.text.push_u64(mut a.status, n)
-        a.status.push(if a.finder.has_hits() { match a.finder.kind { .Places => if n == 1 { " place" } else { " places" }, .Problems => if n == 1 { " problem" } else { " problems" }, _ => if n == 1 { " line" } else { " lines" } } } else if n == 1 { (if a.finder.kind == .Commands { " command" } else { " file" }) } else if a.finder.kind == .Commands { " commands" } else { " files" })
+        a.status.push(if a.finder.has_hits() { match a.finder.kind { .Places => if n == 1 { " place" } else { " places" }, .Problems => if n == 1 { " problem" } else { " problems" }, _ => if n == 1 { " line" } else { " lines" } } } else { match a.finder.kind { .Commands => if n == 1 { " command" } else { " commands" }, .Talks => if n == 1 { " conversation" } else { " conversations" }, _ => if n == 1 { " file" } else { " files" } } })
         if a.finder.busy { a.status.push(", still looking") }
-        a.status.push(if a.finder.kind == .Commands { "   Enter does it  Escape closes" } else { "   Enter opens  Ctrl-V beside  Ctrl-S below  Escape closes" })
+        a.status.push(if a.finder.kind == .Commands { "   Enter does it  Escape closes" } else if a.finder.kind == .Talks { "   Enter opens  Escape closes" } else { "   Enter opens  Ctrl-V beside  Ctrl-S below  Escape closes" })
     }
     let hunting = a.docs[d].vim.hunt.on
     if a.finder.on { () }

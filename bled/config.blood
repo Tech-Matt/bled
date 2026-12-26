@@ -54,6 +54,8 @@ pub struct Config {
     helpers: Vec<Language>
     /// The agent in the panel. Nothing means you haven't picked one.
     agent: str = ""
+    /// How wide its panel is, in points. 0 means that it goes with the window.
+    agent_w: u64 = 0
     /// Agents of your own, and servers with more tools for whichever agent it is.
     agents: Vec<Helper>
     servers: Vec<bled.acp.Server>
@@ -122,6 +124,7 @@ pub fn parse(text: str) -> Config {
             }
             "spaces" => { if e.value is .Bool { v } { c.spaces = v } else { c.wrong("spaces", "true or false") } }
             "agent" => { if e.value is .Str { v } { c.agent = v.clone() } else { c.wrong("agent", "a name in quotes") } }
+            "agent_width" => { if whole(e.value, 0, 10_000) is .Some(n) { c.agent_w = n } else { c.wrong("agent_width", "a whole number") } }
             "agents" => { if e.value is .Table { entries: list } { for x in list { c.helper(x) } } else { c.wrong("agents", "a table") } }
             "mcp" => { if e.value is .Table { entries: list } { for x in list { c.server(x) } } else { c.wrong("mcp", "a table") } }
             "code_help" => { if e.value is .Bool { v } { c.help = v } else { c.wrong("code_help", "true or false") } }
@@ -373,6 +376,8 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # Who answers in the panel behind Space a: \"claude\", \"codex\", \"gemini\", \"opencode\", \"copilot\" or one of
 # your own from [agents] below.
 # agent = \"claude\"
+# How wide its panel is. Dragging its edge with the mouse changes this. With 0 it depends on the window.
+# agent_width = 0
 
 [colors]
 # background = \"#140306\"

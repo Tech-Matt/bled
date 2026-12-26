@@ -65,3 +65,15 @@ test "what we send is one line of good JSON, whatever is in it" {
     }
     assert uri("/a b/c.rs") == "file:///a%20b/c.rs" && uri("C:/x") == "file:///C:/x"
 }
+
+test "earlier conversations come newest first, with their time" {
+    assert seconds_of("1970-01-02T00:00:01Z") == 86_401 && seconds_of("2024-02-29T12:00:00.5Z") == 1_709_208_000 && seconds_of("2026-12-26T11:42:42.942Z") == 1_798_285_362
+    assert seconds_of("yesterday") == 0 && seconds_of("") == 0
+    let .Past { list } = hear("{\"id\":4,\"result\":{\"sessions\":[{\"sessionId\":\"a\",\"title\":\"One\",\"updatedAt\":\"2026-12-01T00:00:00Z\"},{\"sessionId\":\"b\",\"title\":\"Two\\nlines\",\"updatedAt\":\"2026-12-02T00:00:00Z\"}]}}") else { assert false; return }
+    assert list.len() == 2 && list[0].session == "b" && list[0].title == "Two" && list[1].title == "One"
+    assert hear("{\"id\":5,\"result\":{\"configOptions\":[]}}") is .Opened { session: "", .. }
+    let .Slashes { list: all } = hear("{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Make room\",\"input\":{\"hint\":\"how\"}},{\"name\":\"usage\",\"input\":null}]}}}") else { assert false; return }
+    assert all.len() == 2 && all[0].hint == "how" && all[1].hint == ""
+    assert hear("{\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true,\"sessionCapabilities\":{\"list\":{}}}}}") is .Ready { recalls: true, .. }
+    assert hear("{\"id\":1,\"result\":{\"agentCapabilities\":{\"loadSession\":true}}}") is .Ready { recalls: false, .. }
+}

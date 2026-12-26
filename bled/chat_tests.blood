@@ -135,7 +135,7 @@ test "typing: letters, arrows, words and lines" {
 
 test "a login: your message waits, and goes out once the agent knows you" {
     let c = talk()
-    let _ = c.hear(.Ready { embeds: false, logins: [bled.acp.Login { id: "w", name: "Web", command: [] }] })
+    let _ = c.hear(.Ready { embeds: false, recalls: true, logins: [bled.acp.Login { id: "w", name: "Web", command: [] }] })
     opened(mut c)
     words(mut c, "hi")
     assert c.send()
@@ -172,4 +172,51 @@ test "a setting changes with a click, and the agent's word is final" {
     let _ = c.hear(.Mode { id: "a" })
     let _ = c.hear(.Knobs { knobs: [bled.acp.Knob { id: "m", kind: "model", name: "Model", value: "x", options: [bled.acp.Mode { id: "x", name: "X" }] }] })
     assert c.knobs.len() == 2 && c.knobs[0].value == "a" && c.knobs[1].kind == "model"
+}
+
+test "a slash lists the agent's commands and Bled's own, and Enter runs one" {
+    let c = talk()
+    let _ = c.hear(.Ready { embeds: true, recalls: true, logins: [] })
+    opened(mut c)
+    let _ = said(mut c)
+    let _ = c.hear(.Slashes { list: [bled.acp.Slash { name: "compact", about: "Make room" }, bled.acp.Slash { name: "new", about: "not this one" }, bled.acp.Slash { name: "recap", about: "" }] })
+    words(mut c, "/")
+    // This agent has no models to choose from, and Bled's own /new comes before the agent's.
+    assert c.offers().len() == 4 && c.offers()[0].name == "new" && c.offers()[0].about != "not this one"
+    words(mut c, "c")
+    // compact begins with it, recap only has it.
+    assert c.offers().len() == 2 && c.offers()[0].name == "compact" && c.offers()[1].name == "recap"
+    c.take_offer(0, false)
+    assert c.input == "/compact " && c.offers().is_empty()
+    words(mut c, "gently")
+    assert c.send() && said(mut c).contains("\"text\":\"/compact gently\"")
+    let _ = c.hear(.Finished { id: c.turn, reason: "end_turn" })
+    // Ours doesn't go to the agent.
+    words(mut c, "/ne")
+    c.take_offer(0, true)
+    assert c.input.is_empty() && c.list.is_empty() && said(mut c) == "again\n"
+}
+
+test "an earlier conversation comes back with both sides of it" {
+    let c = talk()
+    let _ = c.hear(.Ready { embeds: true, recalls: true, logins: [] })
+    opened(mut c)
+    // Outside of that, an agent that repeats your words is ignored.
+    let _ = c.hear(.Text { who: .You, text: "echo" })
+    assert c.list.is_empty()
+    words(mut c, "/resume")
+    assert c.send() && c.asked
+    c.load("old")
+    assert c.state == .Starting && c.session == "old"
+    let _ = c.hear(.Text { who: .You, text: "hi" })
+    let _ = c.hear(.Text { who: .Agent, text: "hello" })
+    let _ = c.hear(.Opened { session: "", knobs: [] })
+    assert c.state == .Idle && c.session == "old" && c.list.len() == 2 && c.list[0].kind == .You && c.answer() == "hello"
+    let _ = said(mut c)
+    // If it can't be opened, you get an empty one and the reason.
+    c.load("gone")
+    let _ = c.hear(.Refused { id: bled.acp.LOAD, why: "no such thing", login: false })
+    assert said(mut c).ends_with("again\n") && c.list.len() == 1 && c.list[0].text.contains("no such thing")
+    opened(mut c)
+    assert c.session == "s" && c.state == .Idle
 }

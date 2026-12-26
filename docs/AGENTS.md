@@ -34,8 +34,16 @@ agent offers.
 | Ctrl-O | goes back to the text while the agent keeps working |
 | Tab | cycles through the agent's settings: mode, model and so on |
 | Shift-Tab | the agent's next mode, like "plan" |
-| Ctrl-N | starts a new conversation |
+| Ctrl-N, or `/new` | starts a new conversation |
+| `/resume` | goes on with an earlier conversation. The "Past" button does the same |
 | Ctrl-Shift-C, Ctrl-Shift-V | copies its last answer, pastes |
+
+Type `/` to see the commands. Most of them come from the agent, so with Claude you get `/compact`, `/context`, your own
+skills and so on. The arrows choose one, Enter runs it, and Tab puts it in the box so you can add something to it.
+`/new`, `/resume` and `/model` are Bled's own.
+
+Drag the left edge of the panel to resize it, or use `:wider` and `:narrower`. Bled keeps the width as `agent_width` in
+the settings, and with 0 it depends on the size of the window.
 
 Click a thought or a tool call to expand it. Click the agent's name to switch to another agent.
 
@@ -76,4 +84,4 @@ project you downloaded could run programs on your computer.
 
 ## Not there yet
 
-Images, past conversations, and the agent's own terminals.
+Images, and the agent's own terminals.

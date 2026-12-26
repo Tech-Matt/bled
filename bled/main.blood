@@ -109,7 +109,11 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
         }
         3 => {
             win.mouse = [x, y]
-            if !win.held { return a.point_at(x, y) }
+            if !win.held {
+                let changed = a.point_at(x, y)
+                win.shape(a)
+                return changed
+            }
             if y < 0.0 { return false }
             a.point(x, y, true)
             true
@@ -120,10 +124,11 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
             if button == 2 { if a.spot(x, y) is .Tab { n } | .Cross { n } { a.close_tab(n); return true }; return false }
             if button != 0 { return false }
             win.held = a.press(x, y)
+            win.shape(a)
             pump(mut win, mut a)
             true
         }
-        5 => { win.held = false; false }
+        5 => { win.held = false; let changed = a.release(); win.shape(a); changed }
         6 => { a.wheel(win.mouse[0], win.mouse[1], 0.0 - y.to_f64()); true }
         7 | 8 => {
             let code = if ev.kind == 7 { ev.a } else { ev.b }
@@ -163,6 +168,11 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
         13 => { a.focused = true; true }
         _ => false
     }
+}
+
+/// Over an edge that can be dragged, the mouse pointer says so.
+priv fn Win.shape(mut win: Win, a: bled.app.App) needs { ui.WindowHost } {
+    let _ = win.sh.set_cursor(if a.sizing || a.hover == (.Talk { what: .Edge }) { ui.PointerCursor.ResizeEW } else { ui.PointerCursor.Default })
 }
 
 /// Command and a letter. False if it doesn't mean anything here.
@@ -268,6 +278,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         wait = std.num.min(wait, std.num.min(a.sense.pace(a.now), a.past_pace()))
         let n = win.sh.poll(if next < typed.len() { 10 } else { wait }, mut evs)
         a.now = std.sys.Clock.now()
+        a.wall = std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()
         let since: u64 = 0
         for i in 0..n {
             if a.quit { break }

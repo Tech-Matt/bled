@@ -180,6 +180,8 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
         return if n < bled.options.count(a.options.page) { .Option { n, up: x < b.x + left - a.cell_w || x > b.x + left + a.cell_w * 2.0 } } else { .None }
     }
     if a.finder.on { return .None }
+    // The edge is only one point wide, so it counts from a little before to a little after.
+    if a.on_chat_edge(x, y) { return .Talk { what: .Edge } }
     if a.pop_box() is .Some(b) { if is_in(b, x, y) { return .Offer { n: std.num.min(a.sense.pop.first + ((y - b.y - 4.0) / a.line_h).to_u64(), a.sense.pop.best.len() - 1) } } }
     if y >= a.h - BAR_H {
         let col = (x - (a.w - bled.pane.PAD - bled.vim.cells(a.place).to_f32() * a.cell_w)) / a.cell_w
@@ -218,7 +220,7 @@ pub fn App.tip(a: App) -> Option<str> {
         .Tool { n } => TOOLS[n]
         .Tab { n } => { return .Some(if a.docs[n].path.is_empty() { "no name" } else { a.docs[n].path.clone() }) }
         .Cross { .. } => { return .Some("Close this file   Space x, or a click with the middle button") }
-        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Who => "Talk to another agent", .File => "Show it the file you're in", .Send => if a.chat.state == .Busy { "Stop it   Escape" } else { "Send it   Enter. Shift-Enter makes a new line" }, .Knob { n } => if n < a.chat.knobs.len() && a.chat.knobs[n].kind == "mode" { "How much it may do by itself   Tab, or Shift-Tab for the next one" } else { "Change this for the conversation   Tab" }, .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
+        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Past => "Go on with an earlier conversation   /resume", .Edge => "Drag to make the panel wider or narrower", .Slash { .. } => "Enter runs it. Tab puts it in the box, so you can add to it", .Who => "Talk to another agent", .File => "Show it the file you're in", .Send => if a.chat.state == .Busy { "Stop it   Escape" } else { "Send it   Enter. Shift-Enter makes a new line" }, .Knob { n } => if n < a.chat.knobs.len() && a.chat.knobs[n].kind == "mode" { "How much it may do by itself   Tab, or Shift-Tab for the next one" } else { "Change this for the conversation   Tab" }, .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
         .PaneCross { .. } => { return .Some("Close this pane   Ctrl-W c") }
         .Chip { n } => { return .Some(match n { 0 => "How this file is indented. Click for options", 1 => "The language. Click for all commands", _ => "Click to go to a line" }) }
         _ => { return .None }

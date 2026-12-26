@@ -13,10 +13,12 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     if a.is_picking() { put(mut v, a, pad, y0, "Agent", t.text); pick(mut v, a, b, hot); return }
     // The name opens the list of agents, and after it comes whose account this is.
     put(mut v, a, pad, y0, "${a.conf.agent} ▾", if hot == .Some(.Who) { t.text } else { t.keyword })
-    let what = match c.state { .Fetching => "downloading", .LoggingIn => "logging in", .Starting => "connecting", .Locked => "logged out", .Off => "not connected", _ => c.account.clone() }
+    let what = match c.state { .Fetching => "downloading", .LoggingIn => "logging in", .Starting => if c.loading { "opening" } else { "connecting" }, .Locked => "logged out", .Off => "not connected", _ => c.account.clone() }
     let x = pad + (cells(a.conf.agent) + 3).to_f32() * a.cell_w
     let new = b.w - bled.app.CROSS_W - 6.0 * a.cell_w
-    if new > x { put(mut v, a, x, y0, clip(what, ((new - x) / a.cell_w).to_u64()), t.comment) }
+    let past = if c.recalls { new - 7.0 * a.cell_w } else { new }
+    if past > x { put(mut v, a, x, y0, clip(what, ((past - x) / a.cell_w).to_u64()), t.comment) }
+    if c.recalls { button(mut v, a, past, 4.0, 6.0 * a.cell_w, bled.app.TALK_H - 9.0, "Past", hot == .Some(.Past), false) }
     button(mut v, a, new, 4.0, 5.0 * a.cell_w, bled.app.TALK_H - 9.0, "New", hot == .Some(.New), false)
 
     // The conversation. Only the entries that show get painted.
@@ -48,7 +50,7 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
         put(mut v, a, pad, f.scrap_y, clip(s, a.chat_cols()), if hot == .Some(.Scraps) { t.text } else { t.string })
     }
     if c.input.is_empty() {
-        let s = if !c.asks.is_empty() { "Press the number, or Escape to stop" } else { match c.state { .Busy => "Escape stops it", .Off | .Locked | .Fetching | .LoggingIn | .Starting => "You can write already", _ => "What should it do?" } }
+        let s = if !c.asks.is_empty() { "Press the number, or Escape to stop" } else { match c.state { .Busy => "Escape stops it", .Off | .Locked | .Fetching | .LoggingIn | .Starting => "You can write already", _ => "What should it do? / has commands" } }
         put(mut v, a, pad + a.cell_w * 1.5, f.type_y, s, t.comment)
     }
     for n in f.first..f.first + f.room { put(mut v, a, pad, f.type_y + (n - f.first).to_f32() * a.line_h, c.input[f.rows[n].from..f.rows[n].to], t.text) }
@@ -78,6 +80,24 @@ fn knob_list(mut v: ui.View<u8>, a: bled.app.App, first: u64, count: u64, w: f32
         let x = (std.num.max(cells(o.name), 16) + 2).to_f32() * a.cell_w
         let room = (std.num.max(w - x, 0.0) / a.cell_w).to_u64()
         if room > 8 { put(mut v, a, x, y + 3.0, clip(o.about, room - 1), if here { t.raised(t.comment) } else { t.comment }) }
+    }
+}
+
+/// The commands that fit what's typed after a slash.
+fn slash_list(mut v: ui.View<u8>, a: bled.app.App, first: u64, count: u64, w: f32) {
+    let t = a.theme
+    let list = a.chat.offers()
+    let widest: u64 = 0
+    for n in first..std.num.min(first + count, list.len()) { widest = std.num.max(widest, cells(list[n].name)) }
+    let all = (w / a.cell_w).to_u64()
+    let names = std.num.min(widest + 1, all / 2)
+    for n in first..std.num.min(first + count, list.len()) {
+        let y = 4.0 + (n - first).to_f32() * a.item_h()
+        let here = n == a.chat.slash_at || (a.hover == .Talk { what: .Slash { n } })
+        if here { rect(mut v, 0.0, y, w, a.item_h(), t.select) }
+        put(mut v, a, a.cell_w, y + 3.0, clip("/${list[n].name}", names), if here { t.raised(t.keyword) } else { t.keyword })
+        let room = if all > names + 4 { all - names - 4 } else { 0 }
+        if room > 8 { put(mut v, a, (names + 3).to_f32() * a.cell_w, y + 3.0, clip(list[n].about, room), if here { t.raised(t.comment) } else { t.comment }) }
     }
 }
 

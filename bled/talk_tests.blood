@@ -108,7 +108,7 @@ test "the panel always has a button for the next step" {
         assert a.chat.state == .Starting && a.presses().1.is_empty()
         a.chat.step(.Fetching)
         assert a.presses().1[0].act == .Cancel
-        hear(mut a, .Ready { embeds: true, logins: [bled.acp.Login { id: "w", name: "Web", command: [] }] })
+        hear(mut a, .Ready { embeds: true, recalls: true, logins: [bled.acp.Login { id: "w", name: "Web", command: [] }] })
         hear(mut a, .Refused { id: 2, why: "no", login: true })
         assert a.presses().1[0].label == "Log in with Web"
         a.key('1')
@@ -122,5 +122,61 @@ test "the panel always has a button for the next step" {
         let .Some(k) = a.knob_box() else { assert false; return }
         a.press_chat(k.0.x + 10.0, k.0.y + 4.0 + a.item_h() * 1.5)
         assert a.chat.menu is .None && a.chat.knobs[0].value == "y" && wish(mut a).contains("\"value\":\"y\"")
+    }
+}
+
+test "the edge of the panel can be dragged, and the width is kept" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let a = App.new(.None, 1)
+        a.conf_path = .Some("${dir.path()}/config.toml")
+        a.w = 1100.0
+        a.h = 720.0
+        a.act(.Agent)
+        a.prepare()
+        let edge = a.w - a.chat_w()
+        assert a.spot(edge - 2.0, 300.0) == .Talk { what: .Edge }
+        assert a.press(edge, 300.0) && a.sizing
+        a.point(500.0, 300.0, true)
+        a.prepare()
+        assert a.chat_w() == 600.0 && a.panes[0].x + a.panes[0].w <= 500.0
+        // Neither side can be dragged away completely.
+        a.point(5.0, 300.0, true)
+        assert a.chat_w() == 940.0
+        a.point(1090.0, 300.0, true)
+        assert a.chat_w() == 240.0
+        a.point(700.0, 300.0, true)
+        assert a.release() && !a.sizing && !a.release()
+        assert bled.config.load("${dir.path()}/config.toml").agent_w == 400
+        // In a window that's too small for it, the text still gets some room.
+        a.w = 500.0
+        assert a.chat_w() == 340.0
+        a.w = 1100.0
+        a.act(.Narrower)
+        assert a.chat_w() < 400.0
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "earlier conversations are listed, without the one that's open" {
+    provide { std.sys.Host } {
+        let a = App.new(.None, 1)
+        a.w = 1100.0
+        a.h = 720.0
+        a.wall = 100_000
+        a.conf.agent = "x"
+        a.act(.Agent)
+        hear(mut a, .Ready { embeds: true, recalls: true, logins: [] })
+        hear(mut a, .Opened { session: "now", knobs: [] })
+        let list: Vec<bled.acp.Talk> = [bled.acp.Talk { session: "now", title: "This", at: 99_999 }, bled.acp.Talk { session: "old", title: "That", at: 92_000 }]
+        // Without being asked, nothing pops up.
+        hear(mut a, .Past { list: list.clone() })
+        assert !a.finder.on
+        for c in std.text.chars("/res\r") { let x: u32 = c; a.key(x) }
+        assert a.chat.asked
+        hear(mut a, .Past { list: move list })
+        assert a.finder.on && a.finder.names.len() == 1 && a.finder.notes[0] == "2 h ago"
+        a.key(bled.vim.ENTER)
+        assert !a.finder.on && a.chat.loading && a.chat.session == "old"
     }
 }

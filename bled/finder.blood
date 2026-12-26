@@ -2,7 +2,7 @@
 namespace bled.finder
 
 @derive(Copy, Eq)
-pub enum Kind { Files, Tabs, Grep, Commands, Places, Problems }
+pub enum Kind { Files, Tabs, Grep, Commands, Places, Problems, Talks }
 
 pub struct Finder {
     on: bool = false

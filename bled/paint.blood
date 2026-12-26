@@ -58,6 +58,12 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             place(mut v, 16, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
             place(mut v, 17, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => knob_list(mut v, a, first, n, b.w) })
         }
+        if a.sizing || a.hover == (.Talk { what: .Edge }) { place(mut v, 22, Spot { x: a.w - a.chat_w() - 2.0, y: a.top_h(), w: 3.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, red, { mut _v => () }) }
+        if a.slash_box() is .Some(k) {
+            let (b, first, n) = k
+            place(mut v, 23, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+            place(mut v, 24, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => slash_list(mut v, a, first, n, b.w) })
+        }
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
         if a.menu_h() > 0.0 { place(mut v, 6, Spot { x: 0.0, y: 0.0, w: a.w, h: a.menu_h() - 1.0 }, ground, { mut v =>
             menus(mut v, a)
@@ -237,7 +243,7 @@ priv fn card(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
 priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
     let t = a.theme
     let f = a.finder
-    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text", .Commands => "do", .Places => "place", .Problems => "wrong" }
+    let sign = match f.kind { .Files => "file", .Tabs => "tab", .Grep => "text", .Commands => "do", .Places => "place", .Problems => "wrong", .Talks => "talk" }
     put(mut v, a, bled.pane.PAD, 9.0, sign, t.gutter_now)
     let x = bled.pane.PAD + 6.0 * a.cell_w
     put(mut v, a, x, 9.0, f.text, t.text)
@@ -252,9 +258,9 @@ priv fn finder(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
         let here = f.first + i == f.at
         if here { rect(mut v, 0.0, y, w, a.line_h, t.select) }
         let r = f.rows[i]
-        let room = if r.lit_right { std.num.min(fit * 2 / 5, widest) } else { fit }
+        let room = if r.lit_right { std.num.min(fit * 2 / 5, widest) } else if r.right.is_empty() { fit } else { fit - std.num.min(cells(r.right) + 2, fit) }
         if !r.lit_right && !r.right.is_empty() { put(mut v, a, w - bled.pane.PAD - cells(r.right).to_f32() * a.cell_w, y, r.right, if here { t.raised(t.comment) } else { t.comment }) }
-        letters(mut v, a, bled.pane.PAD, y, r.left, r.lit.view_of(), !r.lit_right, room, true, if r.lit_right { t.raised(t.comment) } else { t.text })
+        letters(mut v, a, bled.pane.PAD, y, r.left, r.lit.view_of(), !r.lit_right, room, f.kind != .Talks, if r.lit_right { t.raised(t.comment) } else { t.text })
         if r.lit_right { letters(mut v, a, bled.pane.PAD + (room + 2).to_f32() * a.cell_w, y, r.right, r.lit.view_of(), true, if fit > room + 2 { fit - room - 2 } else { 0 }, false, t.text) }
     }
 }
