@@ -1,5 +1,5 @@
-/// What's different between Linux, macOS and Windows. Everything else in Bled is the same code on all of
-/// them, and if something isn't, it belongs here.
+/// Everything that's different between Linux, macOS and Windows. The rest of Bled is the same code on all
+/// three.
 namespace bled.home
 
 /// The real place of a file, with links followed. Inside Bled every path has forward slashes. Windows
@@ -15,7 +15,7 @@ pub fn slashes(path: str) -> str {
     p.replace("\\", "/")
 }
 
-/// A path the way somebody typed it. Only Windows takes `\` for a slash. On the others it can be part of a name.
+/// A path as it was typed. On Windows `\` counts as a slash. On the others it can be part of a name.
 pub fn typed(path: str) -> str { if std.os.target() is .Windows { slashes(path) } else { path.clone() } }
 
 priv fn var(name: str) -> Option<str> needs { std.sys.Env } {
@@ -46,8 +46,7 @@ pub fn data() -> Option<str> needs { std.sys.Env } {
     .Some(if std.os.target() is .MacOs { "$h/Library/Application Support/Bled/data" } else { "$h/.local/share/bled" })
 }
 
-/// Makes the folder for the journals. Your unsaved text can be a password file, so nobody else gets to
-/// look in there.
+/// Makes the folder for the journals, readable only by you, because the unsaved text could be a password file.
 pub fn make_private(folder: str) needs { std.sys.Fs, std.os.Libc } {
     if bled.disk.there(folder) { return }
     std.sys.Fs.make_dir_all(std.path.parent(folder) catch { _ => "." }) catch { _ => () }
@@ -83,7 +82,7 @@ pub fn is_running(folder: str, pid: u32) -> bool needs { std.sys.Fs } {
 pub fn is_locked(folder: str, pid: u32) -> bool needs { std.sys.Fs } {
     let path = lock_of(folder, pid)
     if !(std.sys.Fs.exists(path) catch { _ => false }) { return false }
-    // If we can't even open it, it's safer to believe that somebody has it.
+    // If we can't even open it, it's safer to assume that another Bled has it.
     let fd = std.sys.Fs.open(path, .Append) catch { _ => { return true } }
     let held = false
     std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { _ => { held = true } }

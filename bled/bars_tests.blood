@@ -71,7 +71,7 @@ test "every command in the menus has a name, a key and does no harm" {
             assert a.commands[i].name != "" && a.commands[i].keys != ""
             a.run(i)
             settle(mut a)
-            // Nobody saved this, so nothing may close.
+            // This has unsaved changes, so nothing may close.
             assert !a.quit
         }
     }
@@ -142,7 +142,7 @@ test "the start screen moves, rests, wakes up, and stops when it's told to" {
         assert a.tick(a.now)
         a.prepare()
         assert a.drip.time > t
-        // Half a minute without anybody there.
+        // Half a minute without any input.
         a.now += 31_000_000_000
         let _ = a.tick(a.now)
         a.prepare()

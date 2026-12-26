@@ -1,5 +1,5 @@
-/// The menus, the toolbar, the options and whatever else can be clicked. Everything in here also has a
-/// key, so nobody needs the mouse, and nobody needs to know the key.
+/// The menus, the toolbar, the options and everything else you can click. All of it also works from the
+/// keyboard, and the menus show the shortcut.
 namespace bled.app
 
 /// What the buttons at the right end of the toolbar do, from left to right.
@@ -8,10 +8,10 @@ pub const TOOLS: [bled.vim.Act; 7] = [.Tree, .Grep, .SplitRight, .Palette, .Bloo
 pub const HINTS: [bled.vim.Act; 5] = [.Files, .Grep, .Tree, .Tour, .Options]
 pub const TOOL_W: f32 = 32.0
 
-/// Something is open on top of the text and has the keys.
+/// A box is open on top of the text and has keyboard focus.
 pub fn App.is_covered(a: App) -> bool { a.finder.on || a.options.on || a.menu is .Some(_) || a.closing is .Some(_) }
 
-/// Types keys as if you had. They go through the same line as the real ones, so the clipboard and
+/// Types keys as if you had pressed them. They go through the same queue as real ones, so the clipboard and
 /// everything else works the same.
 pub fn App.play(mut a: App, s: str) {
     a.tree.has_keys = false
@@ -111,17 +111,18 @@ pub fn App.change_option(mut a: App, i: bled.options.Item, up: bool) needs { std
 /// Writes one setting into the file, and leaves everything else in there alone.
 fn App.keep(mut a: App, op: toml.EditOp) needs { std.sys.Fs } {
     let .Some(place) = a.conf_path.clone() else { return }
-    // Many people keep the real file in another folder with a link to it, and the link has to survive.
+    // Many people keep the real file in another folder and link to it, so we write through the link instead of
+    // replacing it.
     let path = bled.home.real(place) catch { _ => place.clone() }
     let old = bled.config.TEMPLATE
     if std.sys.Fs.exists(path) catch { _ => true } {
-        let bytes = std.sys.Fs.read(path) catch { e => { a.note = "That counts until you close Bled. Can't read $path: ${bled.disk.why(e)}"; return } }
+        let bytes = std.sys.Fs.read(path) catch { e => { a.note = "Changed only until you close Bled. Can't read $path: ${bled.disk.why(e)}"; return } }
         old = std.text.from_utf8_lossy(bytes.view_of())
     } else {
-        std.sys.Fs.make_dir_all(std.path.parent(path) catch { _ => "/" }) catch { e => { a.note = "That counts until you close Bled. ${bled.disk.why(e)}"; return } }
+        std.sys.Fs.make_dir_all(std.path.parent(path) catch { _ => "/" }) catch { e => { a.note = "Changed only until you close Bled. Can't make the folder: ${bled.disk.why(e)}"; return } }
     }
-    let new = toml.edit(old, [op.clone()]) catch { _ => { a.note = "That counts until you close Bled, because config.toml has a mistake in it"; return } }
-    std.sys.Fs.write_atomic(path, std.bytes.of_str(new).view_of()) catch { e => { a.note = "That counts until you close Bled. Can't write $path: ${bled.disk.why(e)}" } }
+    let new = toml.edit(old, [op.clone()]) catch { _ => { a.note = "Not saved, because config.toml has a mistake in it. It works until you close Bled"; return } }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(new).view_of()) catch { e => { a.note = "Changed only until you close Bled. Can't write $path: ${bled.disk.why(e)}" } }
 }
 
 // The mouse.
@@ -229,7 +230,7 @@ pub fn App.tip(a: App) -> Option<str> {
 /// Keys that work wherever you are, the ones every other editor has. `mods` are ui's bits, 1 for Ctrl and
 /// 2 for Shift. False if it isn't one of them.
 pub fn App.chord(mut a: App, mods: u32, code: i32) -> bool needs { std.sys.Fs } {
-    // The question about unsaved changes wants an answer first.
+    // The question about unsaved changes has to be answered first.
     if a.closing is .Some(_) { return code != 13 && code != 27 && (mods & 1) != 0 }
     if code == 0xF70D { let on = a.menu is .Some(_); if on { a.menu = .None } else { a.leave_boxes(); a.open_menu(0) }; return true }
     if code == 0xF704 { a.leave_boxes(); a.act(.Tour); return true }

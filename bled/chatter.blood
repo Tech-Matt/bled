@@ -34,7 +34,7 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     if c.list.is_empty() && (c.state == .Idle || c.state == .Busy) { put(mut v, a, pad, bled.app.TALK_H + 6.0, "It works in ${bled.brand.leaf(a.root)}", t.comment) }
     if c.up > 0 { let s = "${c.up} more below"; put(mut v, a, b.w - pad - cells(s).to_f32() * a.cell_w, foot - a.line_h, s, t.gutter_now) }
 
-    // The part at the bottom. The line over it runs with blood while the agent is at work.
+    // The part at the bottom. Blood runs along the line above it while the agent is working.
     rect(mut v, 0.0, foot, b.w, 1.0, if c.has_keys { t.gutter } else { t.edge })
     if c.is_busy() { if a.conf.blood { stroke(mut v, g, c.turn + c.secs + 11, pad, foot - 2.0, b.w - pad * 2.0, t.ink) } else { rect(mut v, 0.0, foot, b.w, 2.0, t.ink) } }
     for k in 0..f.lines.len() { put(mut v, a, pad, foot + 6.0 + k.to_f32() * a.line_h, f.says[f.lines[k].from..f.lines[k].to], if c.asks.is_empty() { t.text } else { t.number }) }
@@ -56,7 +56,7 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     for s in a.strip() { button(mut v, a, s.x, f.strip_y + 4.0, s.w, bled.app.STRIP_H - 10.0, s.label, hot == .Some(s.what) || (if s.what is .Knob { n } { c.menu == .Some(n) } else { false }), s.strong) }
 }
 
-/// Something to press. The strong one is what you most likely want.
+/// A button. The strong one is the most likely choice.
 priv fn button(mut v: ui.View<u8>, a: bled.app.App, x: f32, y: f32, w: f32, h: f32, label: str, hot: bool, strong: bool) {
     let t = a.theme
     round(mut v, x, y, w, h, if strong { if hot { t.wet } else { t.ink } } else if hot { bled.theme.mix(t.ink, t.select, 40) } else { t.select })

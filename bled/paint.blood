@@ -144,8 +144,8 @@ priv fn picture(mut v: ui.View<u8>, a: bled.app.App, key: u64, name: str, x: f32
     v.stack_ix(key, ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v => v.image(name, ui.Size { w, h: w }, image) }
 }
 
-/// The pictures on the buttons, 16 by 16. They're made of rectangles, because a font with icons isn't
-/// something everybody has.
+/// The pictures on the buttons, 16 by 16. They're made of rectangles, because we can't count on an icon font
+/// being installed.
 priv fn icon(mut v: ui.View<u8>, n: u64, x: f32, y: f32, hex: u32) {
     match n {
         0 => { outline(mut v, x, y + 1.0, 16.0, 14.0, 3.0, hex); rect(mut v, x + 2.5, y + 3.5, 3.5, 9.0, hex) }
@@ -189,7 +189,7 @@ priv fn options(mut v: ui.View<u8>, a: bled.app.App, w: f32) {
     let (left, right) = a.arrows(w)
     for i in 0..bled.options.count(a.options.page) {
         let item = bled.options.item(a.options.page, i)
-        // With the big switch off, the others on its page wait.
+        // With all effects switched off, their own settings are greyed out.
         let idle = a.options.page == 1 && i > 0 && !a.conf.blood
         let y = a.box_head() + i.to_f32() * a.item_h()
         let here = i == a.options.at
@@ -347,7 +347,7 @@ priv fn cross(mut v: ui.View<u8>, x: f32, y: f32, w: f32, h: f32, hot: bool, hex
     }
 }
 
-/// Save it, throw it away, or never mind.
+/// The three answers: save, don't save, cancel.
 priv fn closing(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     let t = a.theme
     let d = a.doc()
@@ -484,7 +484,8 @@ priv fn row(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, d: 
             .Prey => { rect(mut v, x, y, w, a.line_h, t.select); if a.conf.blood { stroke(mut v, g, i * 131 + mark.from, x, y + a.line_h - 3.0 * g.dot, w, t.ink) } }
             .Taken | .Aim => { if a.conf.blood { stamp(mut v, g, i * 131 + mark.from, x - 0.5, y + 1.0, w + 1.0, a.line_h - 2.0, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else { rect(mut v, x, y, w, a.line_h, t.aim) } }
             .Now => frame(mut v, a, x, y, w, t.aim_text)
-            // While you're typing in the line, half of what's in it is unfinished anyway. Then it's only a line.
+            // While you're still typing the line, most errors in it only mean that it isn't finished. So it
+            // gets a thin underline and no message.
             .Bad => { if is_quiet(a, p, d, i) { rect(mut v, x, y + a.line_h - 2.0, w, 2.0, t.bad_text) } else if a.conf.blood { stamp(mut v, g, i * 131 + mark.from, x - 1.0, y + 1.0, w + 2.0, a.line_h - 2.0, t.bad, TOP | BOTTOM | LEFT | RIGHT) } else { rect(mut v, x, y, w, a.line_h, t.bad) } }
             .Odd => rect(mut v, x, y + a.line_h - 2.0, w, 2.0, t.odd)
             .Wet => ()

@@ -4,7 +4,7 @@ namespace bled.app
 
 pub struct Tour {
     on: bool = false
-    /// Only asking whether you want it, which it does the first time Bled starts.
+    /// Asking whether you want the tour. That happens the first time Bled starts.
     offer: bool = false
     step: u64 = 0
     /// The practice file. Other files start counting at 0, so there has to be a way to have none.
@@ -40,7 +40,7 @@ pub const STEPS: [Step; 19] = [
     Step { title: "Writing", text: ["You're in normal mode, where keys are commands.", "i starts writing.", ""], goal: "Press i and write a word" }
     Step { title: "Fresh blood", text: ["What you just wrote is red until it dries.", "The bar below is brighter while you write.", "Escape goes back to normal mode."], goal: "Press Escape" }
     Step { title: "Undo", text: ["u takes back the last change, Ctrl-R brings it", "back again.", ""], goal: "Press u" }
-    Step { title: "Aim", text: ["d deletes, but first it wants to know how far.", "Stop for a moment, and it shows you where it", "can go."], goal: "Press d and wait" }
+    Step { title: "Aim", text: ["d deletes up to wherever the next key takes you.", "Wait a moment, and you'll see all the places", "it can reach."], goal: "Press d and wait" }
     Step { title: "Aim", text: ["Every letter is the key that goes there.", "c (change) and y (copy) work the same way.", ""], goal: "Press one of them, or Escape" }
     Step { title: "Hunt", text: ["The cursor is on heart, and that word is in here", "several times. A hunt edits them together.", ""], goal: "Press Space, then h" }
     Step { title: "Hunt", text: ["n takes a match and x skips it.", "a takes all that are left.", ""], goal: "Press a" }
@@ -60,12 +60,12 @@ pub const STEPS: [Step; 19] = [
 /// The steps that Back goes to. The others only make sense right after the one before.
 priv const STARTS: [u64; 11] = [0, 1, 3, 4, 6, 9, 11, 13, 14, 15, 17]
 
-/// Asks whether you'd like the tour. Only the first time, which a small file remembers.
+/// Offers the tour. Only once, and a small file remembers that.
 pub fn App.greet(mut a: App) needs { std.sys.Fs } {
     let .Some(dir) = a.state.clone() else { return }
     let mark = "$dir/greeted"
     if std.sys.Fs.exists(mark) catch { _ => true } { return }
-    // If this can't be written it asks again next time, which is no disaster.
+    // If this can't be written, Bled asks again next time.
     std.sys.Fs.make_dir_all(dir) catch { _ => { return } }
     std.sys.Fs.write_atomic(mark, std.bytes.of_str("").view_of()) catch { _ => { return } }
     a.tour = Tour { on: true, offer: true }
@@ -89,7 +89,7 @@ fn App.start_tour(mut a: App) {
     a.enter_step(0)
 }
 
-/// Puts the practice file away again. Everything else stays how you left it.
+/// Closes the practice file. Everything else stays as it is.
 fn App.end_tour(mut a: App) {
     let .Some(id) = a.tour.doc else { a.tour = Tour {}; return }
     a.tour = Tour {}
@@ -177,10 +177,10 @@ priv fn App.was_open(mut a: App, box: Option<bled.finder.Kind>, want: bled.finde
     a.tour.seen && box is .None
 }
 
-/// The keys the card takes for itself. False if this one is meant for the editor.
+/// The keys the card handles itself. False if the key is meant for the editor.
 fn App.tour_key(mut a: App, k: u32) -> bool {
     if a.tour.offer {
-        // Somebody who starts typing right away has other plans.
+        // If you start typing right away, you don't want the tour.
         if k == bled.vim.ENTER { a.start_tour(); return true }
         a.end_tour()
         return k == bled.vim.ESC
@@ -189,7 +189,7 @@ fn App.tour_key(mut a: App, k: u32) -> bool {
     false
 }
 
-/// Alt with a letter: next, back, or enough of it.
+/// Alt with a letter: next, back, or skip.
 pub fn App.alt(mut a: App, c: u32) -> bool {
     if !a.tour.on || a.tour.offer { return false }
     match c { 'n' => a.card(2), 'b' => a.card(1), 'x' => a.card(0), _ => { return false } }

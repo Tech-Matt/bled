@@ -1,7 +1,6 @@
-/// What a file looked like in the last commit, and which lines are different by now.
-///
-/// All of it runs in the background, on a copy of the text. Git gets asked once per file and commit, and
-/// after that it's only our own comparison, which takes no program at all.
+/// What a file looked like in the last commit, and which lines have changed since. All of it runs in the
+/// background, on a copy of the text. Git runs once per file and commit. After that we compare the texts
+/// ourselves.
 namespace bled.past
 
 @derive(Copy, Eq, Show)
@@ -14,7 +13,7 @@ pub struct Scar { from: u64, to: u64, kind: Kind, old: str, below: bool = false 
 
 pub enum Order {
     Look { id: u64, path: str, revision: u64, text: std.bytes.Bytes }
-    /// Has there been a commit in the meantime? `ids` are the files that are still open.
+    /// Checks for a new commit. `ids` are the files that are still open.
     Check { ids: Vec<u64> }
 }
 

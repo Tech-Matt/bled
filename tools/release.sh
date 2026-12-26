@@ -32,7 +32,7 @@ cd "$work"
 # Only this copy knows that it's a release and which one.
 sed -i.bak -e "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" -e 's/^pub const RELEASED: bool = .*/pub const RELEASED: bool = true/' bled/brand.blood
 grep -q "\"$version\"" bled/brand.blood && grep -q 'RELEASED: bool = true' bled/brand.blood
-# Everybody whose code is in there wants their licence to come along, and each system has other code in it.
+# The licences of all the code in a download have to come with it, and each system uses different code.
 licences() { [ ! -f LICENSE ] || cat LICENSE; cat vendor/LICENSE vendor/THIRD-PARTY-NOTICES.md vendor/UNICODE-LICENSE.txt "$@"; }
 
 # On a computer that has never built Bled, the packages it uses aren't there yet.
@@ -45,7 +45,7 @@ for kind in "$@"; do
             BLOOD_CC="$work/tools/linux-cc" blood build bled.main -o "$p/bled" --release
             cp assets/bled.svg assets/bled.desktop install.sh "$p/"
             licences assets/wgpu-native-licence.txt > "$p/licences.txt"
-            # The same files give the same archive, whoever packs them and whenever.
+            # The same files always give the same archive, on any computer and at any time.
             tar -C "$p" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - . | gzip -9n > "$out/bled-$kind.tar.gz" ;;
         windows-x64)
             BLOOD_CC="$work/tools/win-cc" blood build bled.main --target windows-x64 -o "$p/bled.exe" --release

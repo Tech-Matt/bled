@@ -1,5 +1,5 @@
-/// The settings in `~/.config/bled/config.toml`. `Space ,` changes the common ones for you. Without that
-/// file everything keeps its default, and a mistake in it only costs you the line it's in.
+/// The settings in `~/.config/bled/config.toml`. `Space ,` edits the common ones. Without the file everything
+/// has its default, and a line with a mistake is skipped.
 namespace bled.config
 
 @derive(Copy, Eq)
@@ -73,7 +73,7 @@ pub enum Updates { Auto, Ask, Off }
 /// Pressing `from` types `to` instead.
 pub struct Map { from: Vec<u32>, to: Vec<u32> }
 
-/// An agent somebody wrote into the settings.
+/// An agent of your own from the settings.
 pub struct Helper { name: str, command: str, args: Vec<str>, env: Vec<(str, str)> }
 
 pub struct Language { lang: str, program: str, args: Vec<str> }

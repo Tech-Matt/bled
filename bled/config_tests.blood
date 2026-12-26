@@ -53,7 +53,7 @@ test "settings are read, and a mistake is named without losing the rest" {
     assert t.trouble == "" && t.normal.len() + t.insert.len() + t.visual.len() == 0
 }
 
-/// Whoever takes the # away has to get something that works.
+/// Every example has to work once the # is removed.
 test "everything in the template is right, and is what Bled does anyway" {
     let out = ""
     for line in bled.config.TEMPLATE.split("\n") {

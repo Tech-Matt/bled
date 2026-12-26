@@ -12,8 +12,8 @@ pub fn App.tab_x(a: App, i: u64) -> f32 {
     x
 }
 
-/// Closes a file, however many are open. The last one leaves the start screen behind, because a click
-/// on a cross shouldn't take the whole window with it. With unsaved changes it asks first.
+/// Closes a file, however many are open. Closing the last one shows the start screen, because clicking the × on
+/// a tab shouldn't close the whole window. If there are unsaved changes, it asks first.
 pub fn App.close_tab(mut a: App, i: u64) {
     if i >= a.docs.len() { return }
     if a.docs[i].vim.buf.is_dirty() { a.put(a.at, i); a.closing = .Some(a.docs[i].id); return }
@@ -31,7 +31,7 @@ fn App.really_close(mut a: App, i: u64) {
     a.close_doc(i, true)
 }
 
-/// The answer to "save it?": yes, no, or never mind.
+/// The answer to "save it?": yes, no, or cancel.
 fn App.answer_closing(mut a: App, n: u64) needs { std.sys.Fs } {
     let .Some(id) = a.closing else { return }
     a.closing = .None
@@ -39,7 +39,7 @@ fn App.answer_closing(mut a: App, n: u64) needs { std.sys.Fs } {
         if a.docs[i].id != id { continue }
         match n {
             0 => {
-                if a.docs[i].path.is_empty() { a.play(":w "); a.note = "It needs a name first"; return }
+                if a.docs[i].path.is_empty() { a.play(":w "); a.note = "Type a file name to save it"; return }
                 // It closes when the disk says it's safe there, and stays open if that goes wrong.
                 if a.docs[i].write("", false) { a.docs[i].leaving = true; a.docs[i].by_tab = true }
                 a.take_note(i)

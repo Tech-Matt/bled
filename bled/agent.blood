@@ -1,5 +1,5 @@
-/// The third background task. It runs the agent, which is a program of its own, and passes lines back and
-/// forth. However slow the agent is, or however much it sends, typing doesn't notice.
+/// The background task that runs the agent. The agent is a separate program, and this passes lines back and
+/// forth, so a slow or very talkative agent can't hold up typing.
 namespace bled.agent
 
 /// How to start an agent.
@@ -25,13 +25,14 @@ pub enum Order {
     /// A new conversation with the agent that's running.
     Again
     Say { line: str }
-    /// It wants to read or write a file that isn't open. Those can be big, so they're done here.
+    /// The agent asks to read or write a file that isn't open. Those can be big, so it's done here in the
+    /// background.
     Fetch { id: str, path: str, line: u64, limit: u64 }
     Keep { id: str, path: str, text: str }
     Stop
 }
 
-/// What it's busy with before there's an agent to talk to.
+/// What this task is doing before there's an agent to talk to.
 @derive(Copy, Eq)
 pub enum Step { Fetching, LoggingIn, Starting }
 
@@ -59,7 +60,7 @@ pub fn slot(home: str, pack: str) -> str {
     let from: u64 = if pack.starts_with("@") { 1 } else { 0 }
     "$home/${pack[from..pack.len()].clone().replace("@", "-").replace("/", "-")}"
 }
-/// The program in it.
+/// The path of the program inside that folder.
 pub fn tool(home: str, pack: str, program: str) -> str { "${slot(home, pack)}/node_modules/.bin/$program${if std.os.target() is .Windows { ".cmd" } else { "" }}" }
 
 /// Looks for a program the way a shell does. `path` is what's in `$PATH`.
@@ -190,7 +191,7 @@ priv fn fetch_tool(run: u64, how: Launch, env: Vec<str>, orders: std.sync.Channe
     after
 }
 
-/// Everything with one agent, from its start to its end. Gives back the next one if somebody asked for it.
+/// Runs one agent from start to end. Returns the next one to start, if another was requested meanwhile.
 priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, vars: [(str, str)]) -> Option<(u64, Launch)> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
     let env: Vec<str> = []
     // If Bled was started from inside Claude Code, these would make the agent think it's part of that session.
@@ -273,22 +274,22 @@ priv fn serve(run: u64, how: Launch, orders: std.sync.Channel<Order>, news: std.
             let end = std.bytes.find_byte(got.view_of(), seen, got.len(), '\n')
             if end >= got.len() { seen = got.len(); break }
             let h = bled.acp.hear(std.text.from_utf8_lossy(got.view_range(from, end)))
-            // It's ready, so now it gets a conversation, without bothering anybody about it.
+            // It's ready, so now it gets a conversation.
             if h is .Ready { .. } { alive = say(mut child, bled.acp.open(how.folder, http)) }
             if !(h is .Nothing) { tell(news, run, .Heard { heard: move h }) }
             from = end + 1
             seen = from
         }
         if from > 0 { let rest = std.bytes.Bytes.new(); rest.push_bytes(got.view_range(from, got.len())); got = move rest; seen = got.len() }
-        if got.len() > 64 << 20 { why = "It sent more than anybody could read"; break }
+        if got.len() > 64 << 20 { why = "It sent more than 64 MB in one message"; break }
     }
     if !stop && !std.sync.Channel.is_closed(orders) {
         hush(mut child, mut grumble)
         if why.is_empty() { why = complaint(std.text.from_utf8_lossy(grumble.view_of())) }
         tell(news, run, .Gone { why: move why })
     }
-    // Nicely first. Most agents leave when nobody's there to talk to, and whoever doesn't gets thrown out,
-    // together with everything it started.
+    // Ask nicely first. Most agents quit when their input closes. The ones that don't get killed, together with
+    // everything they started.
     child.close_stdin()
     let _ = child.wait_within(150_000_000) catch { _ => .None }
     child.abort()
@@ -304,7 +305,7 @@ priv fn say(mut child: std.sys.IoChild, line: str) -> bool {
     ok
 }
 
-/// Keeps the end of what it complains about. That's the best explanation there is if it dies.
+/// Keeps the last part of the agent's error output. If the agent crashes, that's the best explanation we have.
 fn hush(mut child: std.sys.IoChild, mut out: std.bytes.Bytes) {
     let _ = child.read_stderr_within(mut out, 0) catch { _ => 0 }
     if out.len() > 8000 { let rest = std.bytes.Bytes.new(); rest.push_bytes(out.view_range(out.len() - 4000, out.len())); out = move rest }
@@ -321,8 +322,8 @@ pub fn last_line(s: str) -> str {
     }
 }
 
-/// The line that says what went wrong. npm ends with where its log is and Node with its version, and
-/// neither helps anybody.
+/// The line that says what went wrong. npm ends its output with the path of its log and Node with its version,
+/// and neither is any use to the user.
 pub fn complaint(s: str) -> str {
     for l in std.text.split(s, "\n") {
         let line = l.trim()

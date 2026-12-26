@@ -28,7 +28,7 @@ pub struct Doc {
     /// The file was empty the last time we looked, though it wasn't before.
     hollow: bool = false
     note: str = ""
-    /// Whoever closes it after the save clicked on its tab, so Bled itself stays open.
+    /// Set when you closed it by clicking its tab, so Bled itself stays open afterwards.
     by_tab: bool = false
     /// Where a pane had scrolled to when it last showed this, and the colours it had worked out.
     /// Without those, coming back to the end of a big file means colouring everything above it again.
@@ -37,7 +37,7 @@ pub struct Doc {
     spare: Vec<bled.syn.Highlighter>
     /// Changes the language servers don't have yet. It's only on once they know the file.
     news: bled.text.Log
-    /// The path for which it's clear that nobody can help.
+    /// The path we already know no server can help with.
     passed: str = ""
     /// What's wrong with it, in the order of the text.
     issues: Vec<bled.seer.Issue>
@@ -120,7 +120,7 @@ priv fn Doc.recover(mut d: Doc, journal: str, len: u64) -> bool needs { std.sys.
             }
         }
     }
-    // It doesn't fit the file any more, but it's still somebody's work, so it isn't ours to delete.
+    // It doesn't fit the file any more, but it could still be your work, so we don't delete it.
     let kept = "$journal.${d.stamp.modified}.kept"
     std.sys.Fs.rename(journal, kept) catch { _ => {
         d.note = "Unsaved changes from a crash are in $journal, so a crash now would lose your new ones"
@@ -141,7 +141,7 @@ pub fn Doc.settle(mut d: Doc) {
         for e in d.vim.buf.log.edits { d.news.edits.push(e) }
         d.news.text.push_bytes(d.vim.buf.log.text.view_of())
     }
-    // Mistakes stay with their code until the server has had another look.
+    // Errors stay with their code until the server has checked it again.
     for e in d.vim.buf.log.edits {
         for x in mut d.issues {
             x.from = bled.vim.shifted(x.from, e.at, e.at + e.gone, e.added, false)
@@ -149,7 +149,8 @@ pub fn Doc.settle(mut d: Doc) {
             if x.to < x.from { x.to = x.from }
         }
     }
-    // The same goes for the marks. A big replace would take ages this way, and there'll be new ones in a moment.
+    // The same goes for the marks. Moving them through a big replace would take ages, and new ones arrive in a
+    // moment.
     if d.vim.buf.log.edits.len() * d.scars.len() > 1_000_000 { d.scars.clear() }
     for e in d.vim.buf.log.edits {
         for x in mut d.scars {

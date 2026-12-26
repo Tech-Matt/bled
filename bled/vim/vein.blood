@@ -6,9 +6,9 @@ namespace bled.vim
 /// and `l` to its neighbours. It's a visual selection the whole time, so `d`, `c`, `y` and `>` just
 /// work.
 ///
-/// There's no syntax tree behind this. A block is a line and whatever is indented under it, up to
-/// and including the bracket or `else` that closes it, and inside a single line it's what's between
-/// two brackets. That's right for code that's formatted the way everybody formats it.
+/// There's no syntax tree behind this. A block is a line and whatever is indented under it, up to and including
+/// the bracket or `else` that closes it. Inside a single line it's what's between two brackets. That works as
+/// long as the code is indented in the usual way.
 @derive(Copy, Eq)
 struct Node {
     lines: bool
@@ -140,7 +140,7 @@ priv fn pairs(r: bled.text.Rope, line: u64) -> Vec<Pair> {
     let out: Vec<Pair> = []
     let start = r.line_start(line)
     let text = std.bytes.Bytes.new()
-    // Nobody moves through a minified file like this.
+    // Minified lines are skipped. Going through them by brackets would be slow and no use.
     r.read(start, std.num.min(r.line_end(line), start + 10_000), mut text)
     let b = text.view_of()
     let open: Vec<u64> = []
@@ -204,8 +204,8 @@ priv fn Vim.node(v: Vim, i: u64) -> Node {
     else { Node { lines: false, from: a, to: b } }
 }
 
-/// Selects a block, with the cursor at its start. That's the end you want to see when it's longer
-/// than the screen.
+/// Selects a block and puts the cursor at its start, because that's the end you want to see when the block is
+/// longer than the screen.
 priv fn Vim.hold(mut v: Vim, i: u64, n: Node) {
     let r = v.buf.rope
     let (a, b) = if n.lines { (first_text(r, r.line_start(n.from)), r.line_start(n.to)) } else { (n.from, n.to) }
@@ -253,8 +253,8 @@ fn Vim.vein_move(mut v: Vim, dir: u32, n: u64) -> bool {
             if !end.lines { lines = false }
             to.push(next)
         }
-        // With several cursors, some could be in brackets and others on lines. One selection can't be
-        // both, so then nobody moves.
+        // With several cursors, some could be in brackets and others on lines. One selection can't be both, so
+        // then none of them move.
         for i in 0..to.len() { if (to[i] ?? v.node(i)).lines != lines { return moved } }
         let any = false
         for i in 0..to.len() { if to[i] is .Some(x) { v.hold(i, x); any = true } }

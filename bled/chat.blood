@@ -1,10 +1,9 @@
-/// The conversation with an agent: what was said, what's being typed, and what it wants to be allowed.
-///
-/// All of this is only state, so the tests can hold a whole conversation without an agent or a window.
+/// The conversation with an agent: the messages, the text being typed, and the permissions the agent asks for.
+/// This is only state, so tests can run a whole conversation without an agent or a window.
 namespace bled.chat
 
-/// `Fetching`, `LoggingIn` and `Starting` are the way to an agent. `Locked` means it's there, but it wants
-/// to know who you are first.
+/// `Fetching`, `LoggingIn` and `Starting` are the steps before an agent is ready. `Locked` means it's running,
+/// but you have to log in first.
 @derive(Copy, Eq)
 pub enum State { Off, Fetching, LoggingIn, Starting, Locked, Idle, Busy }
 @derive(Copy, Eq)
@@ -38,7 +37,7 @@ pub struct Entry {
     laid: u64 = 0
 }
 
-/// Something the agent may only do if you say so.
+/// A permission the agent has asked for.
 pub struct Ask { id: str, tool: str, choices: Vec<bled.acp.Choice> }
 
 pub struct Chat {
@@ -93,7 +92,7 @@ pub struct Chat {
 pub fn Chat.new() -> Chat { Chat { knobs: [], logins: [], have: [], list: [], scraps: [], asks: [], orders: [] } }
 
 pub fn Chat.is_busy(c: Chat) -> bool { c.state == .Busy || c.is_coming() }
-/// It isn't there yet, but it's on its way.
+/// The agent isn't ready yet, but it's on its way.
 pub fn Chat.is_coming(c: Chat) -> bool { c.state == .Fetching || c.state == .LoggingIn || c.state == .Starting }
 
 priv fn Chat.go(mut c: Chat, state: State) { c.state = state; c.since = 0; c.secs = 0 }
@@ -140,7 +139,7 @@ pub fn Chat.again(mut c: Chat) {
 /// The background task got to the next step.
 pub fn Chat.step(mut c: Chat, s: bled.agent.Step) { c.go(match s { .Fetching => .Fetching, .LoggingIn => .LoggingIn, .Starting => .Starting }) }
 
-/// Gives up on whatever is on its way. What still comes in from there doesn't count any more.
+/// Gives up on the agent that's starting. Anything that still arrives from it is ignored.
 pub fn Chat.cancel(mut c: Chat) {
     if !c.is_coming() { return }
     c.orders.push(.Stop)
@@ -155,7 +154,7 @@ pub fn Chat.log_in(mut c: Chat, n: u64) {
     c.orders.push(.Say { line: bled.acp.log_in(c.logins[n].id) })
 }
 
-/// Sends what's in the box. False if there's nothing to send, or if the agent is still at it.
+/// Sends the message in the box. False if it's empty or the agent is still busy.
 pub fn Chat.send(mut c: Chat) -> bool {
     if c.input.trim().is_empty() || c.state == .Busy { return false }
     if c.state != .Idle { c.waiting = true; return true }
@@ -174,7 +173,7 @@ pub fn Chat.send(mut c: Chat) -> bool {
     true
 }
 
-/// Stops what it's doing. The protocol wants every open question answered with "cancelled" then.
+/// Stops the agent. The protocol requires every open question to be answered with "cancelled" then.
 pub fn Chat.stop(mut c: Chat) {
     if c.state != .Busy { return }
     c.orders.push(.Say { line: bled.acp.cancel(c.session) })
@@ -237,7 +236,7 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
         .Opened { session, knobs } => {
             c.session = move session
             c.knobs = move knobs
-            // Some start a conversation with anybody, and only say no to the first message.
+            // Some agents start a conversation without a login and only refuse the first message.
             if c.is_out && !c.logins.is_empty() { c.state = .Locked; return false }
             c.state = .Idle
             if c.waiting { let _ = c.send() }
@@ -245,7 +244,7 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
         .Finished { id, reason } => {
             if id != c.turn { return false }
             match reason {
-                "cancelled" => c.push(.Note, "Stopped"), "refusal" => c.push(.Note, "It doesn't want to do that")
+                "cancelled" => c.push(.Note, "Stopped"), "refusal" => c.push(.Note, "The agent refused to answer this")
                 "max_tokens" | "max_turn_requests" => c.push(.Note, "It stopped because this got too long. You can tell it to go on"), _ => ()
             }
             c.finish()
@@ -291,7 +290,7 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
             c.menu = .None
         }
         .Permission { id, tool, choices } => {
-            // If the turn is over already, nobody is left who could answer.
+            // If the turn is already over, there's nothing left to answer.
             if c.state != .Busy { c.orders.push(.Say { line: bled.acp.decide(id, .None) }); return false }
             // The question is about a tool call that's usually in the conversation already. It moves to the
             // end and opens up, because you're about to say yes to it.
@@ -314,7 +313,7 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
     false
 }
 
-/// It wants to know who you are. If it has no login that works with a click, you get told how to do it.
+/// The agent needs a login. If it has none that works with a click, the panel explains how to do it.
 priv fn Chat.lock(mut c: Chat) {
     c.state = .Locked
     if !c.logins.is_empty() { return }
@@ -459,7 +458,7 @@ pub fn Chat.prepare(mut c: Chat, cols: u64, room: u64) {
     c.room = room
     let total: u64 = 0
     for e in mut c.list { total += e.height(c.cols) + 1 }
-    // Whoever scrolled up to read something stays there, whatever comes in below.
+    // If you've scrolled up to read something, the view stays there while new text comes in below.
     if c.up > 0 && c.total > 0 && total > c.total { c.up += total - c.total }
     c.total = total
     c.up = std.num.min(c.up, if total > room { total - room } else { 0 })

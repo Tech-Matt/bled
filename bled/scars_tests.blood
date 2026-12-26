@@ -52,7 +52,7 @@ test "marks follow what you do, and a commit takes them away" {
         assert b.a.past_due() is .Some(_)
         wait(mut b)
         assert marks(b) == ".~.+.."
-        // They move along at once, before anybody has compared anything.
+        // They move along at once, before the next comparison.
         type_in(mut b, "ggO\u{1b}")
         assert marks(b) == "..~.+.."
         wait(mut b)
@@ -66,7 +66,7 @@ test "marks follow what you do, and a commit takes them away" {
         assert marks(b) == "......"
         type_in(mut b, "]c")
         assert b.a.note == "Everything is as it was in the last commit"
-        // Without the option there's nothing, and nobody gets asked.
+        // With the option off there are no marks, and git isn't called.
         type_in(mut b, "x")
         b.a.conf.git = false
         wait(mut b)

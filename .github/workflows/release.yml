@@ -1,6 +1,6 @@
 # Builds Bled for all three systems, installs each one the way people will, and puts the files into a draft.
-# Nobody but the owner sees a draft, and publishing it takes a click on GitHub. So nothing here ever releases
-# anything, and it only runs when somebody starts it by hand: on a private repo it costs money, and a minute on
+# Only the owner can see a draft, and publishing it takes a click on GitHub. So nothing here ever releases
+# anything. It also only runs when it's started by hand: on a private repo it costs money, and a minute on
 # a Mac costs ten times as much as one on Linux.
 name: release
 on:

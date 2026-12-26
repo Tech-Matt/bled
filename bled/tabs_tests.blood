@@ -57,7 +57,7 @@ test "unsaved changes come with a question" {
         let a = sit(p)
         let k = bled.keeper.Keepers.new(1)
         keys(mut a, "ione \u{1b}gtitwo \u{1b}gtithree \u{1b}")
-        // Never mind. Nothing else gets through while it asks.
+        // Cancel. Nothing else gets through while it asks.
         cross(mut a, 0)
         assert a.closing is .Some(_) && a.doc() == 0
         keys(mut a, "x")

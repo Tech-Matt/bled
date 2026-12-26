@@ -1,56 +1,55 @@
 # What Bled adds to Vim
 
-Everything here sits on top of the normal Vim keys and works with counts, `.`, `u`, registers and macros.
+These all work together with counts, `.`, `u`, registers and macros.
 
 ## Hunt: `Space h`
 
-Marks every match of the word under the cursor, or of the selection, as prey. You decide one by one, and
-everything you took gets a cursor.
+Finds every match of the word under the cursor, or of the selected text. Go through them, take the ones you want,
+and each of those gets its own cursor.
 
 | Key | |
 |---|---|
-| `n` | takes this one and goes to the next |
-| `x` | skips it |
-| `a` | takes all that are left |
-| `j` `k` | go on or back without deciding |
-| `u` | takes back the last decision |
-| Enter | ends the hunt |
-| Escape | ends it without cursors |
-| anything else | ends the hunt and runs on all cursors, like `ciw` |
+| `n` | take this match and go to the next |
+| `x` | skip it |
+| `a` | take all the remaining ones |
+| `j` `k` | next and previous match, without choosing |
+| `u` | undo the last choice |
+| Enter | finish |
+| Escape | cancel |
+| anything else | finish, and run that command on all cursors, for example `ciw` |
 
-From a word it only finds whole words, and from a selection it finds that text anywhere. If you took
-nothing, you get the one you were looking at. There's room for 2,000 matches, the nearest ones after the
-cursor first. Escape brings many cursors back to one.
+On a word, Hunt only matches whole words. With a selection it matches the text anywhere. If you finish without
+taking anything, you get a cursor on the current match. The limit is 2,000 matches, starting from the cursor. Press
+Escape to go back to a single cursor.
 
 ## Vein: `Space v`
 
-Selects the block of code the cursor is on. `k` goes out to the block around it, `j` in, and `h` and `l`
-to the ones before and after. After `k`, `j` goes back where you came from. It's a normal selection,
-so `d`, `c`, `y` and `>` do what they always do, and any other motion turns it into an ordinary one.
+Selects the block of code at the cursor. `k` selects the surrounding block and `j` goes back in. `h` and `l` select
+the previous and next block. `d`, `c`, `y` and `>` work as on any selection, and any other motion turns it into an
+ordinary visual selection.
 
-A block is a line and everything indented under it, up to the bracket or `else` that closes it.
-Comment lines in a row are one block. Inside a line, `j` goes into the brackets. There's no syntax
-tree behind it, so code with odd indentation gives odd blocks.
+A block is a line plus everything indented under it, up to the closing bracket or `else`. Consecutive comment lines
+count as one block. Within a single line, `j` selects what's inside the brackets. Vein goes by indentation and not by a
+syntax tree, so it gets confused by badly indented code.
 
-After a Vein command, `.` takes the block at the cursor, however long it is.
+`.` repeats a Vein command on the block at the cursor, even if that block is longer or shorter.
 
 ## Aim
 
-Stop for 0.2 s after an operator like `d` or `2c`, and the places it can reach show the key that goes
-there. After `di` or `ca`, it's the text objects. If you type on without stopping, you'll never see it.
+Pause for 0.2 seconds after an operator like `d` or `2c`, and Bled labels the places you can reach with the key for
+each one. After `di` or `ca` it labels the text objects. If you type without pausing, no labels appear.
 
-When two keys lead to the same place, the more common one is shown. In files over 1 MB, the hints that would
-need a search through the whole file (`%`, `n` and the brackets) are left out.
+If two keys lead to the same place, you see the more common one. In files over 1 MB there are no labels for `%`, `n`
+and brackets, because finding those can mean searching the whole file.
 
 ## Fresh blood
 
-What you just changed is bright red and dries in four steps: after 1.5, 3, 5 and 8 seconds. A red mark at
-the left edge shows the line, also when something was only deleted. Undo and changes brought back
-after a crash count too.
+Text you just changed is bright red and fades in four steps, after 1.5, 3, 5 and 8 seconds. A red mark at the left
+edge shows the changed line, even if you only deleted something. Undo and changes recovered after a crash show up too.
 
-`]w` and `[w` go to the next and previous change, also long after it's dry, and around the end of the
-file. They're motions, so `d]w` works.
+`]w` and `[w` jump to the next and previous change, including ones that have already faded, and wrap around at the end
+of the file. They're motions, so `d]w` works.
 
 ## Pulse
 
-The `♥` in the bar is the time from your last key to its frame.
+The `♥` in the status bar shows the time from your last key press to the frame it produced.

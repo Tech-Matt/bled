@@ -44,14 +44,14 @@ pub struct Press { label: str, act: Do, strong: bool }
 
 priv fn press(label: str, act: Do, strong: bool) -> Press { Press { label: label.clone(), act, strong } }
 
-/// The big buttons and what stands over them. There's always one for the next thing to do, so nobody has
-/// to guess what the panel is waiting for.
+/// The big buttons and the text above them. There's always a button for the next step, so you don't have to
+/// guess what the panel is waiting for.
 pub fn App.presses(a: App) -> (str, Vec<Press>) {
     let c = a.chat
     let out: Vec<Press> = []
     if !c.asks.is_empty() {
         for n in 0..c.asks[0].choices.len() { out.push(press(c.asks[0].choices[n].name, .Allow { n }, n == 0)) }
-        return ("Is that all right?", move out)
+        return ("Allow this?", move out)
     }
     match c.state {
         .Idle | .Busy => ("", move out)
@@ -59,18 +59,18 @@ pub fn App.presses(a: App) -> (str, Vec<Press>) {
         .LoggingIn => {
             if !c.link.is_empty() { out.push(press("Copy the link", .Link, false)) }
             out.push(press("Cancel", .Cancel, false))
-            ("There should be a page in your browser now where you can log in. This goes on by itself when you're done there.", move out)
+            ("Log in on the page that just opened in your browser. Bled continues by itself when you're done.", move out)
         }
         .Starting => {
             if c.secs < LONG { return ("", move out) }
             out.push(press("Cancel", .Cancel, false))
-            ("${c.name} hasn't said anything for ${c.secs} s. Have a look at your browser: it may have opened a page there for you to log in.", move out)
+            ("${c.name} hasn't answered for ${c.secs} s. Check your browser, it may have opened a login page there.", move out)
         }
         .Locked => {
             for n in 0..c.logins.len() { out.push(press(if c.logins[n].name.contains("og in") { c.logins[n].name.clone() } else { "Log in with ${c.logins[n].name}" }, .Login { n }, n == 0)) }
             out.push(press("Try again", .Connect, c.logins.is_empty()))
             out.push(press("Another agent", .Other, false))
-            ("${c.name} doesn't know who you are yet.", move out)
+            ("You need to log in to ${c.name} first.", move out)
         }
         .Off => {
             let name = a.conf.agent
@@ -181,7 +181,8 @@ pub fn App.have(a: App, name: str) -> u8 {
     2
 }
 
-/// Finds out who's here. It looks at the disk, so it only happens when the panel opens or something changed.
+/// Checks which agents are installed. This looks at the disk, so it only happens when the panel opens or
+/// something changed.
 fn App.look_for_agents(mut a: App) needs { std.sys.Fs } {
     let out: Vec<u8> = []
     for _h in a.conf.agents { out.push(2) }
@@ -191,7 +192,7 @@ fn App.look_for_agents(mut a: App) needs { std.sys.Fs } {
     a.chat.have = move out
 }
 
-/// You still have to say who you want to talk to.
+/// No agent has been chosen yet.
 pub fn App.is_picking(a: App) -> bool { a.chat.on && a.conf.agent.is_empty() && a.chat.state == .Off }
 
 fn App.prepare_chat(mut a: App) {
@@ -201,7 +202,7 @@ fn App.prepare_chat(mut a: App) {
     a.chat.prepare(cols, room)
 }
 
-/// Opens the panel, or goes there. With something selected, that comes along.
+/// Opens the panel, or moves the focus there. Selected text is attached to the message.
 fn App.open_chat(mut a: App) needs { std.sys.Fs } {
     let d = a.doc()
     let doc = a.docs[d]
@@ -222,7 +223,7 @@ fn App.open_chat(mut a: App) needs { std.sys.Fs } {
     if a.chat.state == .Off && a.chat.list.is_empty() && !a.conf.agent.is_empty() && a.have(a.conf.agent) == 2 { a.start_agent([]) }
 }
 
-/// The same key opens it and puts it away.
+/// The same key opens it and closes it.
 fn App.toggle_chat(mut a: App) needs { std.sys.Fs } { if a.chat.on && a.chat.has_keys { a.close_chat() } else { a.open_chat() } }
 pub fn App.close_chat(mut a: App) { a.chat.on = false; a.chat.has_keys = false }
 
@@ -231,7 +232,7 @@ priv fn App.add_file(mut a: App) {
     if !a.has_file() { return }
     let d = a.docs[a.doc()]
     let r = d.vim.buf.rope
-    if r.len() > 500_000 { a.note = "That's too big to send along. The agent can open it by itself"; return }
+    if r.len() > 500_000 { a.note = "The selection is too big to attach. The agent can open the file itself"; return }
     let text = ""
     r.to_text(0, r.len(), mut text)
     a.chat.scraps.push(bled.acp.Scrap { path: d.path.clone(), from: 1, to: r.line_of(r.len()) + 1, text: move text })
@@ -384,14 +385,14 @@ pub fn App.press_chat(mut a: App, x: f32, y: f32) needs { std.sys.Fs } {
 
 /// Where a path really is, but only if that's inside the project. `../` and links don't get out of it.
 ///
-/// This is about what Bled does for the agent. Most of them can also open files by themselves, and for
-/// that there's only their own question before they do it.
+/// This only covers what Bled does for the agent. Most agents can also open files by themselves, and the only
+/// thing in the way there is their own question before they do it.
 pub fn App.inside(a: App, path: str) -> Option<str> needs { std.sys.Fs } {
     let p = if std.os.target() is .Windows { bled.home.slashes(path) } else { path.clone() }
     if a.root.is_empty() || p.contains("/../") || p.ends_with("/..") { return .None }
     if !std.path.is_abs(p) { p = "${a.root}/$p" }
     if p.contains("/../") || p.starts_with("../") { return .None }
-    // A new file in a new folder isn't anywhere yet, so this looks for the part that is.
+    // A new file in a new folder doesn't exist yet, so this checks the part of the path that does.
     let (up, rest) = (p.clone(), "")
     loop {
         if std.sys.Fs.exists(up) catch { _ => { return .None } } { break }
@@ -452,7 +453,7 @@ priv fn App.rewrite(mut a: App, d: u64, text: str) needs { std.sys.Fs } {
     let _ = a.docs[d].write("", true)
 }
 
-/// An open file was saved, or it couldn't be. The agent has been waiting to hear about it.
+/// An open file was saved, or saving failed. Either way the agent is waiting for the result.
 fn App.told_agent(mut a: App, id: u64, why: Option<str>) {
     let i: u64 = 0
     while i < a.chat_saves.len() {

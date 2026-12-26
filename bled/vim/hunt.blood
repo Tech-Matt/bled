@@ -1,6 +1,6 @@
 namespace bled.vim
 
-/// Hunt: pick the places you want one by one, then change them all at once.
+/// Hunt: choose matches one by one, then change them all at once.
 ///
 /// `Space h` marks every match of the word under the cursor, or of the selection, as prey. `n` takes
 /// one, `x` lets it go, `a` takes the rest. The first key that means something else ends the hunt,
@@ -12,7 +12,7 @@ pub struct Hunt {
     now: u64
     /// It began with a selection, so the matches end up selected as well.
     whole: bool
-    /// There were more matches than we want to keep.
+    /// There were more matches than the limit.
     more: bool
     /// What was decided, for `u`. Each step is where it starts in `log`, because `a` decides many.
     log: Vec<u64>
@@ -25,7 +25,7 @@ pub struct Prey { from: u64, to: u64, fate: Fate }
 @derive(Copy, Eq)
 pub enum Fate { Free, Taken, Gone }
 
-/// Every key you type goes to every cursor, so there has to be an end to it.
+/// Every key you type runs on every cursor, so there has to be a limit.
 pub const MOST_PREY: u64 = 2000
 priv const LONGEST: u64 = 4096
 

@@ -59,7 +59,7 @@ remove() {
     look
     for v in "$data"/[0-9]*; do [ -d "$v" ] && rm -rf "$v"; done
     rm -f "$data/installed"
-    # Only if it's ours. Somebody else's program could be called bled too.
+    # Only if it's ours. Another program could be called bled too.
     if [ -L "$bin/bled" ]; then case "$(readlink "$bin/bled")" in "$data"/*|"$app"/*) rm -f "$bin/bled" ;; esac; fi
     if [ "$os" = Darwin ]; then rm -rf "$app"
     else rm -f "$menu/applications/bled.desktop" "$menu/icons/hicolor/scalable/apps/bled.svg"; fi

@@ -61,7 +61,8 @@ pub fn bytes(hex: u32) -> [u8; 3] {
 pub fn Theme.raised(t: Theme, hex: u32) -> u32 {
     match hex {
         0xff4d4d => 0xff918c, 0xff8095 => 0xffa3b3, 0xb56f74 => 0xe0a3a6, 0xc98a88 => 0xe8b5b2
-        // Somebody's own colour. We don't know what's behind it, so it only moves toward the text.
+        // This is a colour from your settings. We don't know the background it's meant for, so we only move it
+        // toward the text colour.
         _ => if hex == t.keyword || hex == t.kind || hex == t.comment || hex == t.punct { mix(t.text, hex, 45) } else { hex }
     }
 }

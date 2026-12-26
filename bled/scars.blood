@@ -1,15 +1,15 @@
 /// What the editor does with the differences from the last commit.
 namespace bled.app
 
-/// So long after the last change a new comparison starts. While you're typing, the old marks move along.
+/// How long after the last change a new comparison starts. Until then the old marks move along with the text.
 priv const PAUSE_NS: u64 = 200_000_000
 
-/// Sends off the files whose text has changed. This runs after the frame.
+/// Starts a comparison for the files whose text has changed. This runs after the frame.
 pub fn App.look_back(mut a: App) {
     if !a.conf.git { for d in mut a.docs { d.scars.clear(); d.past_path.clear(); d.past_waits = false }; return }
     for i in 0..a.docs.len() {
         if a.docs[i].path.is_empty() || a.docs[i].vim.buf.rope.len() > bled.past.BIG { a.docs[i].scars.clear(); a.docs[i].past_waits = false; continue }
-        // Only what somebody can see. The others get their turn when they're shown.
+        // Only files on screen. The others are compared when you open them.
         let seen = false
         for p in a.panes { if p.doc == i { seen = true; break } }
         if !seen { continue }
@@ -24,7 +24,8 @@ pub fn App.look_back(mut a: App) {
         a.docs[i].past_asked = revision
         a.docs[i].past_waits = true
     }
-    // Commits happen somewhere else, so somebody has to look now and then. It's a handful of file dates.
+    // Commits can happen in a terminal, so this checks for new ones now and then. It only reads the dates of a
+    // few files.
     if a.focused && a.now >= a.past_check {
         a.past_check = a.now + 1_000_000_000
         let ids: Vec<u64> = []
@@ -107,7 +108,7 @@ priv fn told(d: bled.doc.Doc, i: u64) -> str {
     match s.kind { .New => "$now new", .Gone => "$then gone", .Changed => if now == then { "$now changed" } else { "$then became $now" } }
 }
 
-/// Shows what was here in the last commit, or puts it back. That's one step to undo, like anything you do yourself.
+/// Shows the text from the last commit, or restores it. Restoring is one undo step.
 fn App.at_scar(mut a: App, undo: bool) {
     let d = a.doc()
     let .Some(i) = a.scar_here() else {
@@ -122,8 +123,8 @@ fn App.at_scar(mut a: App, undo: bool) {
         a.note = "${told(a.docs[d], i)}. Space u puts it back as it was"
         return
     }
-    // Since the last key the marks have only moved along, so they can be a little off, and then a line would go
-    // to the wrong place. The new ones are there in a fraction of a second.
+    // Since the last key the marks have only moved along with the text, so they can be slightly off, and a line
+    // could be restored in the wrong place. The new marks arrive within a fraction of a second.
     if a.docs[d].past_asked != a.docs[d].vim.buf.revision || a.docs[d].past_waits { a.note = "Still comparing. Try again in a moment"; return }
     let what = told(a.docs[d], i)
     let cut = a.docs[d].scars[i].undo(a.docs[d].vim.buf.rope)
@@ -138,8 +139,8 @@ fn App.at_scar(mut a: App, undo: bool) {
 
 /// `:update`: gets the newest version, if there is one.
 fn App.update(mut a: App) {
-    if a.updating { a.note = "Still at it"; return }
-    if !a.updated.is_empty() { a.note = "Bled ${a.updated} is in place. Restart Bled to use it"; return }
+    if a.updating { a.note = "The update is still running"; return }
+    if !a.updated.is_empty() { a.note = "Bled ${a.updated} is installed. Restart Bled to use it"; return }
     a.updating = true
     a.fresh.push(.Install)
     a.note = "Looking for a new version. You can go on working"
@@ -149,9 +150,9 @@ pub fn App.hear_update(mut a: App, move n: bled.update.News) {
     match move n {
         .Newer { version } => {
             if a.conf.updates == .Auto { if !a.updating && a.updated.is_empty() { a.updating = true; a.fresh.push(.Install) } }
-            else { a.note = "Bled $version is out. :update gets it" }
+            else { a.note = "Bled $version is out. :update installs it" }
         }
-        .Ready { version } => { a.updating = false; a.note = "Bled $version is in place. Restart Bled to use it"; a.updated = move version }
+        .Ready { version } => { a.updating = false; a.note = "Bled $version is installed. Restart Bled to use it"; a.updated = move version }
         .Word { text } => { a.updating = false; a.note = move text }
     }
 }

@@ -14,7 +14,7 @@ pub struct Aim {
 
 priv const KEYS: str = "web$0^}{%jk;,nWEBG"
 priv const OBJECTS: str = "w({[<\"'`p"
-/// Looking for brackets can mean reading the whole file, and nobody should wait for a hint.
+/// Finding brackets can mean reading the whole file, which is too slow for a hint.
 priv const QUICK: u64 = 1_000_000
 
 /// An operator is waiting for the rest of the command.

@@ -118,7 +118,7 @@ test "after a save only the newer changes come back" {
         put(d.journal, mark.view_of())
         assert recover(d) == .Some("aone")
 
-        // Somebody else changed the file since. Those changes don't fit any more.
+        // Another program changed the file since. Those changes don't fit any more.
         put(d.file, "other\n")
         assert recover(d) is .None
         std.test.TempDir.close_quiet(move dir)

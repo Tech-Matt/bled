@@ -19,8 +19,8 @@ pub struct Icons {
 
 pub fn Icons.new() -> Icons { Icons { made: (0, 0, 0) } }
 
-/// Half the width of a drop of blood, `y` points below its tip. The sides curve inward like a neck that's
-/// about to let go, and run into the round belly without a corner.
+/// Half the width of a drop of blood, `y` points below its tip. The sides curve inward near the top, like a
+/// drop that's about to fall, and run into the round belly without a corner.
 priv fn belly(y: f32) -> f32 {
     if y <= 0.0 || y >= 15.0 { return 0.0 }
     if y < 6.7 { let f = y / 6.7; return 3.76 * f * std.f32.sqrt(f) }

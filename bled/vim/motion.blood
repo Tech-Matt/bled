@@ -121,8 +121,8 @@ priv fn aft(r: bled.text.Rope, mut at: u64) -> Step {
 
 priv fn empty_line(r: bled.text.Rope, at: u64) -> bool { at_bol(r, at) && at_eol(r, at) }
 
-/// `w`. With `in_line` it stops at the end of the line, which is what `dw` on a last word wants.
-/// The bool is false when it started on the very last character and couldn't move.
+/// `w`. With `in_line` it stops at the end of the line, which is what `dw` on the last word needs. The bool is
+/// false when it started on the very last character and couldn't move.
 priv fn word(r: bled.text.Rope, from: u64, count: u64, big: bool, in_line: bool) -> (u64, bool) {
     let at = from
     for n in 0..count {

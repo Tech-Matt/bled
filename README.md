@@ -4,157 +4,151 @@
 
 # Bled
 
-**A Vim-style code editor that shows where your delete will land.**<br>
-Native, drawn by your graphics card, and written in [Blood](https://github.com/anomalyco/blood).
+**A fast code editor with Vim keys and too much blood.**<br>
+Native, drawn on the GPU, and written in [Blood](https://github.com/anomalyco/blood).
 
 [What's new](#what-vim-doesnt-have) · [Aim](#aim) · [Hunt](#hunt) · [Vein](#vein) · [Fresh blood](#fresh-blood) · [Install](#install) · [How fast?](#how-fast)
 
 </div>
 
 > [!WARNING]
-> Bled is very young, and so is the language it's written in. It saves carefully and brings your text back after a
-> crash, but keep your work in git.
+> Bled is new, and so is Blood, the language it's written in. Expect bugs. Unsaved changes to a file survive a crash,
+> but keep your work in git anyway.
 
 ## What Vim doesn't have
 
-Your fingers already know most of Bled: `ciw`, `.`, macros, registers and counts are all there. These are new, and
-they're built in, so there's nothing to set up.
+`ciw`, `.`, macros, registers and counts work the way you're used to. Bled adds these, with no plugins to install:
 
-| | In Bled | In plain Vim |
+| | Bled | Plain Vim |
 |---|---|---|
-| **[Aim](#aim)** | Stop after `d`, and every target shows its key | You count words, or try it and press `u` |
-| **[Hunt](#hunt)** | `Space h` picks matches one by one, then you edit them all together | `*`, `cgn`, and then `n` or `.` for each one |
-| **[Vein](#vein)** | `Space v`, then `h j k l` walk from block to block | `vi{`, for blocks with brackets around them |
-| **[Fresh blood](#fresh-blood)** | New text glows and dries. `]w` jumps to your last changes, and `d]w` works too | `g;` goes back through your changes, but you don't see them |
-| **Git marks** | What's new since the last commit, and `Space u` to put a piece back | A plugin |
-| **Many cursors** | Up to 2,000, and each one is a full Vim | One, or a block with Ctrl-V |
-| **Pulse** | The status bar shows how long your last key took | You have to trust it |
+| **[Aim](#aim)** | Pause after `d` to see where every motion would land | Count the words, or guess and press `u` |
+| **[Hunt](#hunt)** | `Space h`, pick the matches you want, edit them all at once | `*`, `cgn`, then `n` or `.` for each match |
+| **[Vein](#vein)** | `Space v`, then `h j k l` to select blocks of code | `vi{`, if the block has brackets |
+| **[Fresh blood](#fresh-blood)** | Recent changes are red. `]w` jumps between them, and `d]w` works | `g;` jumps between changes, but doesn't show them |
+| **Git marks** | See what changed since the last commit, restore it with `Space u` | Needs a plugin |
+| **Multiple cursors** | Up to 2,000, all with the full set of Vim commands | Block mode with Ctrl-V |
+| **Pulse** | The status bar shows how long your last key took | |
 
-They mix with what you know. After a Hunt, `ciw` or `A;` runs on every match, `.` repeats it, and one `u`
-takes it all back.
+They combine with normal Vim commands. After a Hunt, `ciw` or `A;` runs on every match, `.` repeats it, and a single `u`
+undoes it.
 
 ## Aim
 
-Press `d` and hesitate. Every place you could delete to lights up with the key that takes you there. After `ci` or
-`da`, it's the quotes, brackets and paragraphs. If you already know where you're going, just type on and you'll never
-see it.
+Press `d` and wait 0.2 seconds. Bled labels each place you could delete to with the key that gets you there. After `ci`
+or `da` it labels quotes, brackets and paragraphs instead. If you type without pausing, the labels never show up.
 
 <img src="docs/media/aim.gif" width="880" alt="After d, letters light up on all the places a motion can reach">
 
 ## Hunt
 
-`Space h` marks every match of a word as prey. `n` takes one, `x` lets it go, `a` takes the rest. Then all of them get
-a real Vim cursor, so `cw`, macros and `.` work on all of them at once.
+`Space h` finds every match of the word under the cursor. `n` takes a match, `x` skips it and `a` takes the rest. Each
+one you took gets its own Vim cursor, so `cw`, macros and `.` run on all of them.
 
 <img src="docs/media/hunt.gif" width="880" alt="Six matches of a word, one is skipped, and the other five are renamed together">
 
 ## Vein
 
-`Space v` moves through blocks of code instead of letters. `k` goes out to the block around you, `j` in, `h` and `l` to
-the neighbours. What you're on is a normal selection, so `d`, `y` and `>` do what they always do.
+`Space v` selects the block of code you're in. `k` grows the selection to the surrounding block, `j` goes back in, and
+`h` and `l` move to the previous and next block. It's a regular visual selection, so `d`, `y` and `>` work on it.
 
 <img src="docs/media/vein.gif" width="880" alt="The selection grows from a line to a loop to a whole function, and moves to the next block">
 
 ## Fresh blood
 
-What you just changed is wet and bright red, and dries within a few seconds. In a git project it dries into a mark for
-what's new, changed or gone since the last commit. `Space g` shows what was there before, and `Space u` puts it back.
+Text you just changed is bright red and fades to its normal colour over 8 seconds. In a git project, a mark in the
+margin stays until you commit. `Space g` shows the old version of a change and `Space u` restores it.
 
 <img src="docs/media/fresh.gif" width="880" alt="A changed number dries, and then the old line is shown and put back">
 
-## And the things you'd expect
+## Everything else
 
-- **The Vim you know.** Operators, text objects, registers, macros, marks, block selections. Bled and Neovim get the same
-  [random keys](docs/VIM.md) and are compared; they agree on 98 to 99 of 100 sequences.
-- **Projects.** A file tree, tabs, splits, a fuzzy file finder and a search through all files.
-- **Code help.** Mistakes while you type, suggestions, go to definition, find uses and rename, through the
-  [language servers](docs/CODE.md) you already have.
-- **Agents.** A panel for Claude, Codex, Gemini and [others](docs/AGENTS.md), with the account you already have and
-  your MCP servers. You see every change they ask about before you say yes.
-- **Menus and a mouse.** Nobody has to know Vim to find the exit.
-- **An off switch.** One click on the drop in the toolbar and all the blood is gone.
+- **Vim compatibility.** Operators, text objects, registers, macros, marks and block selections. I run random key
+  sequences through Bled and Neovim and compare the results. [98 to 99 out of 100 match](docs/VIM.md).
+- **Projects.** File tree, tabs, splits, fuzzy file finder and project-wide search.
+- **Code help.** Errors, completion, go to definition, references and rename, using the
+  [language servers](docs/CODE.md) you have installed.
+- **Agents.** A side panel for Claude, Codex, Gemini and [others](docs/AGENTS.md). It uses your existing account and
+  your MCP servers.
+- **Menus and mouse support**, so you can find the exit without knowing Vim.
+- **An off switch.** Click the drop in the toolbar to turn off all the blood effects.
 
 ## How fast?
 
 | | **Bled** | Neovim 0.13 in Alacritty | Zed 1.33 |
 |---|---|---|---|
-| From a key to its frame, typically | **0.8 ms** | 2.4 ms | 2.9 ms |
-| The slowest 1 key in 100 | **1.7 ms** | 3.1 ms | 3.7 ms |
-| From starting it to the first picture | **81 ms** | 92 ms | 241 ms |
+| Key press to frame, median | **0.8 ms** | 2.4 ms | 2.9 ms |
+| Key press to frame, 99th percentile | **1.7 ms** | 3.1 ms | 3.7 ms |
+| Launch to first frame | **81 ms** | 92 ms | 241 ms |
 | Memory with one file open | **43 MB** | 89 MB | 292 MB |
 
-Measured from the outside and in the same way for everybody: a program presses a key, and the clock stops when the
-editor hands its next frame to the desktop. Same file, same window size, empty profiles, no language servers, on a
-laptop with a Ryzen 7 6800H and its built-in graphics. `tools/versus/run.sh` does it again on your computer.
+Measured on a laptop with a Ryzen 7 6800H, using its integrated graphics. A script sends key presses and records when
+the editor hands its next frame to the compositor. All three opened the same file in the same window size, with empty
+profiles and no language servers. Run `tools/versus/run.sh` to repeat it on your machine.
 
-What this doesn't tell you: your screen adds its own time, which is the same for all of them and longer than any of
-these numbers. Part of Neovim's time belongs to the terminal, and another one may do better. And Zed can do a lot that
-Bled can't.
+A few caveats. Your monitor adds its own delay on top, usually more than any number in this table. Part of Neovim's
+time is Alacritty's, so another terminal will give different results. And Zed does a lot more than Bled.
 
-Also: scrolling keeps up with a 165 Hz screen, 100 MB of text load in 0.2 s, and while you do nothing, Bled draws
-nothing. The `♥` in the status bar shows the time of your last key, live.
+Bled also scrolls at 165 Hz, loads a 100 MB file in 0.2 seconds, and draws no frames while idle.
 
 ## Install
 
-There's no release yet, so for now you have to [build it](#build-it-yourself). With the first one, this will do on
-**Linux** and **macOS**:
+There's no release yet, so for now you have to [build it yourself](#build-it-yourself). Once there is one, this will
+install it on **Linux** and **macOS**:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Tech-Matt/blood-text-editor/main/install.sh | sh
 ```
 
-and this in a PowerShell on **Windows**:
+And on **Windows**, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/Tech-Matt/blood-text-editor/main/install.ps1 | iex
 ```
 
-It all goes into your home folder and needs no password. Once a day Bled looks for a newer version and tells you, and
-`:update` puts it in place while you go on working. It can also do that by itself, or never look. That's `updates` in
-the settings.
+It installs into your home folder and doesn't need admin rights. Bled checks for updates once a day, and `:update`
+installs them. Set `updates` to `"auto"` to skip that step, or to `"off"` to never check.
 
-| | How well it's tested |
+| | Status |
 |---|---|
-| Linux | Bled is made on it, under Wayland. The installer works on Arch and Ubuntu 22.04 |
-| Windows | installs, starts and draws on a real Windows in a test. Nobody has worked with it yet |
-| macOS | builds, installs, updates and draws on an Apple chip in a test. Nobody has worked with it yet. Intel Macs don't work |
+| Linux | Developed here, on Wayland. The installer is tested on Arch and Ubuntu 22.04 |
+| Windows | Installs, starts and draws in an automated test. Not used for real work yet |
+| macOS | Same as Windows, on Apple silicon. Intel Macs aren't supported |
+
+If you try it on Windows or macOS, please open an issue and tell me how it went.
 
 ### Build it yourself
 
-On x86-64 Linux, with `clang`, `curl`, `unzip` and the development packages of Wayland, xkbcommon, xcb, HarfBuzz,
-Fontconfig and FreeType:
+You need x86-64 Linux with `clang`, `curl`, `unzip` and the development packages for Wayland, xkbcommon, xcb, HarfBuzz,
+Fontconfig and FreeType.
 
 ```sh
-tools/setup.sh      # gets the pinned Blood compiler and wgpu-native, into your home folder
+tools/setup.sh      # installs the right versions of Blood and wgpu-native into your home folder
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/tools/wgpu-cc"
 blood build bled.main -o build/bled --release
 build/bled .
 ```
 
-For the other systems, see [PLATFORMS.md](docs/PLATFORMS.md).
+For Windows and macOS, see [PLATFORMS.md](docs/PLATFORMS.md).
 
 ## First steps
 
-`Space ?` starts a short tour, and you can leave it at any time. After that:
+Press `Space ?` for a three-minute tour. The keys you'll need most:
 
 | Key | |
 |---|---|
-| `Space f` | finds a file |
-| `Space /` | finds text in the whole project |
-| `Space e` | shows the folder |
-| `Space a` | opens the agent panel |
-| `Space p` | lists all commands |
-| `Space ,` | opens the options |
+| `Space f` | find a file |
+| `Space /` | search in all files |
+| `Space e` | file tree |
+| `Space a` | agent panel |
+| `Space p` | all commands |
+| `Space ,` | options |
 
-More in [MODES.md](docs/MODES.md) (what's new compared to Vim), [VIM.md](docs/VIM.md) (what's the same) and
-[PROJECT.md](docs/PROJECT.md) (files, panes and settings).
+The docs cover [the new modes](docs/MODES.md), [Vim compatibility](docs/VIM.md) and
+[projects and settings](docs/PROJECT.md).
 
 ## Licence
 
 Copyright © 2026 Mattia Rizzo (aka Tech-Matt).
 
-Bled is free software under the [GNU General Public License, version 3](LICENSE). You can use, change and share it, and
-whoever passes on a version of Bled has to share its source under the same licence.
-
-The parts in `vendor` come from Blood and stay under [their own licence](vendor/LICENSE). Every download comes with the
-licences of everything that's in it.
+Bled is licensed under the [GNU GPL, version 3](LICENSE). The code in `vendor` comes from Blood and keeps
+[its own licence](vendor/LICENSE). Release downloads include the licences of all the libraries in them.

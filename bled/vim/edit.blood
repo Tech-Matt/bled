@@ -131,8 +131,8 @@ fn Vim.span(v: Vim, at: u64, m: Moved, c: Cmd) -> Range {
     let end = if reach == .Through && !at_eol(r, b) { next(r, b) } else { b }
     let la = r.line_of(a)
     let pulled = false
-    // Vim calls this one `exclusive-linewise`. `d}` ends at the start of the empty line, and
-    // nobody wants the newline in front of that gone too.
+    // Vim calls this one `exclusive-linewise`. `d}` ends at the start of the empty line, and the newline in
+    // front of that should stay.
     if reach == .Before && end > a && at_bol(r, end) && r.line_of(end) != la {
         pulled = true
         let lb = r.line_of(end) - 1
@@ -214,7 +214,7 @@ fn Vim.operate(mut v: Vim, c: Cmd) -> bool {
 }
 
 /// Puts ranges in the order of the text and takes the overlap out, so nothing gets deleted twice.
-/// Two cursors in one line both want that line for `dd`, and then only the first one gets it.
+/// If two cursors are on one line, `dd` deletes the line once, for the first cursor.
 fn in_order(mut rs: Vec<Range>) {
     for i in 1..std.num.max(rs.len(), 1) {
         let k = i

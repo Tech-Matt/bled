@@ -1,7 +1,7 @@
 /// The clocks behind the blood effects. What they look like is in `gush.blood`.
 ///
-/// None of this may get between a key and its letter. The cursor itself is always where it belongs right
-/// away, and all of the rest only happens around it, stops by itself, and then costs nothing.
+/// None of this may delay a letter you type. The cursor always moves to its real place at once. The effects
+/// only play around it, and once they've stopped they cost nothing.
 namespace bled.app
 
 pub struct Gore {
@@ -49,7 +49,7 @@ pub fn Gore.is_flying(g: Gore, now: u64) -> bool {
 /// Seconds since `t`.
 pub fn ago(now: u64, t: u64) -> f32 { if now > t { ((now - t).to_f64() / 1e9).to_f32() } else { 0.0 } }
 
-/// How long the cursor has been at it, in seconds. It stops at some point and stays like that.
+/// How long the cursor has been moving, in seconds. At some point it stops.
 pub fn App.bled_for(a: App) -> f32 {
     if a.conf.drip_for == 0 { return 0.0 }
     std.num.min(ago(a.now, a.gore.still + PAUSE), a.conf.drip_for.to_f32())
@@ -95,7 +95,7 @@ fn App.gush(mut a: App) {
 
     if quiet { return }
     if a.gore.is_flying(now) { a.gore.due = .Some(now + QUICKLY); return }
-    // Nobody looks at the cursor while a box is open.
+    // The cursor doesn't move while a box covers it.
     if a.conf.cursor == .Plain || a.is_covered() || a.tree.has_keys || a.chat.has_keys || a.docs[d].vim.prompt() is .Some(_) { return }
     if now < a.gore.still + PAUSE { a.gore.due = .Some(a.gore.still + PAUSE) }
     else if now < a.gore.still + PAUSE + a.conf.drip_for * 1_000_000_000 { a.gore.due = .Some(now + SLOWLY) }

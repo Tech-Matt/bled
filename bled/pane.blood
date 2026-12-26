@@ -128,8 +128,8 @@ pub fn Pane.spot(p: Pane, d: bled.doc.Doc, x: f32, y: f32) -> (u64, u64) {
     (std.num.max((p.top + y.to_f64()) / p.line_h.to_f64(), 0.0).to_u64(), col)
 }
 
-/// While a search is being typed, the view goes to the first match, and Escape brings it back. True
-/// if it's in charge of the view right now.
+/// While you type a search, the view follows the first match, and Escape brings it back. True if the search
+/// controls the view right now.
 pub fn Pane.look_ahead(mut p: Pane, mut d: bled.doc.Doc) -> bool {
     let typing = false
     if d.vim.prompt() is .Some(q) { typing = q.sign != ':' }

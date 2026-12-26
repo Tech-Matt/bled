@@ -30,9 +30,9 @@ pub struct Keeper {
     journal: str
     base: bled.journal.Base
     pid: u32
-    /// The journal exists and has its beginning.
+    /// The journal exists and has its header.
     live: bool
-    /// We've complained already. Once is enough.
+    /// The warning has been shown already, and once is enough.
     told: bool
 }
 
@@ -90,8 +90,8 @@ pub fn Keeper.run(mut k: Keeper, move job: Job) -> Option<Done> needs { std.sys.
             if own && k.live {
                 let mark = std.bytes.Bytes.new()
                 bled.journal.put_save(mut mark, bytes.view_of())
-                // Without the mark the next start might ask about changes that are saved already.
-                // That's no reason to not save.
+                // Without the mark, the next start might ask about changes that are already saved. That's
+                // annoying, but not worth refusing to save for.
                 k.append(mark.view_of()) catch { _ => () }
             }
             let stamp = bled.disk.save(path, bytes.view_of()) catch { e => { return .Some(.Failed { path: move path, why: move e.why }) } }

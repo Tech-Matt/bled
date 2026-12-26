@@ -69,7 +69,7 @@ test "a long jump leaves a trail, but a short one and typing don't" {
         assert !a.gore.is_flying(a.now)
         keys(mut a, "ix")
         assert !a.gore.is_flying(a.now)
-        // Scrolling moves the text, and nobody jumped.
+        // Scrolling moves the text, but that isn't a jump.
         keys(mut a, "\u{1b}")
         a.wheel(300.0, 300.0, 200.0)
         a.prepare()

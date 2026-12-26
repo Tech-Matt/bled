@@ -1,8 +1,7 @@
-/// Runs a language server, which is a program that finds mistakes and knows what names mean. Each one has a
-/// background task of its own, so a server that thinks for ten seconds holds up nothing but itself.
-///
-/// The task has its own copy of every file you have open, and it only hears what changed. That way the
-/// editor never has to copy a whole text while you type.
+/// Runs a language server, a separate program that finds errors and knows what names mean. Each server has its
+/// own background task, so if one takes ten seconds to answer, it only holds up itself. The task keeps its own
+/// copy of every open file and is only told what changed. That way the editor never has to copy a whole text
+/// while you type.
 namespace bled.seer
 
 /// A language, and the program that knows it.
@@ -72,7 +71,7 @@ pub struct Issue { from: u64, to: u64, line: u64, col: u64, grave: bled.lsp.Grav
 
 pub struct Offer { name: str, text: str, match_on: str, order: str, detail: str, about: str, kind: u64, from: u64, to: u64 }
 
-/// One change of a rename. `old` is what has to be there, or the file isn't what we think it is.
+/// One change of a rename. `old` is the text we expect there. If it's something else, the file has changed.
 pub struct Swap { from: u64, to: u64, old: str, text: str }
 pub struct Rewrite { path: str, swaps: Vec<Swap> }
 
@@ -83,7 +82,7 @@ pub enum Sight {
     About { turn: u64, text: str }
     Places { turn: u64, list: Vec<bled.scout.Hit> }
     Offers { turn: u64, list: Vec<Offer>, more: bool }
-    /// `unsure` are places with the same name that nobody could say anything about.
+    /// `unsure` are places with the same name where we can't tell whether they mean the same thing.
     Changes { turn: u64, files: Vec<Rewrite>, unsure: Vec<bled.scout.Hit> }
     Sorry { turn: u64, why: str }
 }
@@ -95,7 +94,7 @@ pub struct Page {
     rope: bled.text.Rope
     revision: u64
     last: bool = false
-    /// Changes the server doesn't know about yet, written the way it wants them.
+    /// Changes the server doesn't know about yet, already in the protocol's format.
     pieces: str = ""
     count: u64 = 0
     since: u64 = 0
@@ -124,8 +123,8 @@ pub fn Page.follow(mut p: Page, revision: u64, edits: [bled.text.Edit], text: [u
 pub fn Page.text(p: Page) -> str { let s = ""; p.rope.to_text(0, p.rope.len(), mut s); if p.last { s.push("\n") }; s }
 
 priv const MANY: u64 = 500
-/// How long you have to stop typing before the server hears about it. One that wants the whole text every
-/// time gets it less often.
+/// How long to wait after the last key before the server is told about the changes. Servers that need the whole
+/// text every time are told less often.
 priv const SOON: u64 = 30_000_000
 priv const LATER: u64 = 150_000_000
 
@@ -154,7 +153,7 @@ priv fn say(mut child: std.sys.IoChild, line: str) -> bool {
     ok
 }
 
-/// Everything with one server, from its start to its end. Gives back the next one if somebody asked for it.
+/// Runs one server from start to end. Returns the next one to start, if another was requested meanwhile.
 priv fn serve(kit: Kit, root: str, orders: std.sync.Channel<Order>, sights: std.sync.Channel<Sight>, env: Vec<str>) -> Option<(Kit, str)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
     let words: Vec<str> = [kit.program.clone()]
     for a in kit.args { words.push(a.clone()) }
@@ -171,9 +170,9 @@ priv fn serve(kit: Kit, root: str, orders: std.sync.Channel<Order>, sights: std.
     let stop = false
     let last = std.sys.Clock.now()
     while alive && !stop {
-        // There's no way to wait for the editor and the server at once. While something's going on it looks at
-        // both all the time. After a few quiet seconds it sleeps until the editor says something, and only
-        // looks at the server twice a second. Without that, an idle Bled would wake the processor 60 times a second.
+        // We can't wait for the editor and the server at the same time. While something's going on, this checks
+        // both in a loop. After a few quiet seconds it sleeps until the editor sends something, and only checks
+        // the server twice a second. Without that, an idle Bled would wake the processor 60 times a second.
         let calm = std.sys.Clock.now() >= last + 5_000_000_000 && t.asked.is_empty()
         let nap: u64 = if calm { bled.agent.NAP } else { 0 }
         while alive && !stop && orders.recv_timeout(std.mem.replace(mut nap, 0)) is .Ok(o) {
@@ -208,14 +207,14 @@ priv fn serve(kit: Kit, root: str, orders: std.sync.Channel<Order>, sights: std.
     }
     child.close_stdin()
     let _ = child.wait_within(150_000_000) catch { _ => .None }
-    // Whoever is still there gets thrown out, together with everything it started.
+    // If the server is still running, it gets killed, together with everything it started.
     child.abort()
     move next
 }
 
 priv fn Talk.page(t: Talk, id: u64) -> Option<u64> { for i in 0..t.pages.len() { if t.pages[i].id == id { return .Some(i) } }; .None }
 
-/// Something the editor wants. Gives back what the server has to hear.
+/// Handles a request from the editor. Returns the messages for the server.
 priv fn Talk.take(mut t: Talk, move o: Order, lang: str, now: u64, sights: std.sync.Channel<Sight>) -> Vec<str> {
     let out: Vec<str> = []
     match move o {
@@ -281,7 +280,7 @@ priv fn Talk.due(mut t: Talk, now: u64) -> Vec<str> {
     out
 }
 
-/// Something the server said. Gives back what we answer.
+/// Handles a message from the server. Returns our reply.
 priv fn Talk.hear(mut t: Talk, m: str, lang: str, sights: std.sync.Channel<Sight>) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     match bled.lsp.hear(m) {

@@ -22,7 +22,7 @@ pub struct Finder {
     first: u64 = 0
     /// How many fit, which the app works out from the window.
     room: u64 = 10
-    /// The scout is still at it.
+    /// The search is still running.
     busy: bool = false
     /// Counts questions, so late answers to old ones can be told apart.
     turn: u64 = 0

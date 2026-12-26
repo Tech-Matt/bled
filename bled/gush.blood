@@ -1,8 +1,8 @@
 /// What the blood effects look like. Their clocks are in `gore.blood`.
 ///
-/// It's printed, not painted, the way blood looks on the website of the language: flat crimson with edges
-/// torn in whole pixels, black letters on top, and shades made of square grains. A grain is there if the
-/// light in its place is stronger than a fixed pattern of noise. Nothing is blurred and nothing is round.
+/// It should look printed and not painted, like the blood on the website of the language: flat crimson with
+/// edges torn in whole pixels, black letters on top, and shades made of square grains. A place gets a grain if
+/// its light is stronger than a fixed pattern of noise. Nothing is blurred or round.
 ///
 /// All of it lies behind the text, so it can't make code harder to read.
 namespace bled.paint
@@ -65,7 +65,7 @@ priv fn tear(mut v: ui.View<u8>, d: f32, seed: u64, from: f32, to: f32, at: f32,
     }
 }
 
-/// A line somebody drew with a brush that had too much on it.
+/// A line that looks like it was drawn with a brush that had too much ink on it.
 fn stroke(mut v: ui.View<u8>, g: Grid, seed: u64, x: f32, y: f32, w: f32, hex: u32) {
     let d = g.dot
     let (p, end, base) = (g.x(x), g.x(x + w), g.y(y))
@@ -110,7 +110,7 @@ priv fn beside(p: bled.pane.Pane, k: u64, m: bled.pane.Mark, from: u64, to: u64)
     (from, from)
 }
 
-/// The cursor, when there's blood in it. Its edges never stop moving while you think.
+/// The cursor with blood in it. Its edges keep moving while you aren't typing.
 priv fn wet_cursor(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.pane.Pane, x: f32, y: f32, w: f32, hex: u32) {
     let time = a.bled_for()
     let seed = if a.conf.cursor == .Plain { 1 } else { (time * 8.0).to_u64() * 13 + 1 }

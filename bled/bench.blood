@@ -25,8 +25,8 @@ priv fn report(name: str, mut ns: Vec<u64>, allocs: u64) needs { std.sys.Stdio }
 
 /// Times the real thing: a real window, the real GPU, and frames that really get shown.
 ///
-/// Typing is spaced out like a person does it. Back to back, each key would mostly measure the
-/// wait for the display to take the previous frame, which says nothing about our own speed.
+/// Keys are spaced out the way a person types. Sent back to back, each one would mostly measure the wait for
+/// the display to take the previous frame, which says nothing about our own speed.
 ///
 /// Offscreen, nothing gets shown and there's no refresh to keep up with, so only the typing half
 /// means anything. It's for when the screen is locked, or there isn't one.
@@ -53,14 +53,14 @@ pub fn run(mut win: bled.Win, mut a: bled.app.App, live: bool, first: str) needs
     let lists: u64 = 0
     let code = "let wide = view.paint match a.theme.string "
     for i in 0..340u64 {
-        // Outside of what's timed, as it is for real, where other threads do this.
+        // Outside of the timing, because in real use other threads do this.
         if help {
             a.tell()
             for o in move std.mem.take(mut a.sense.orders) { if o.0 == bled.app.CLERK { if clerk.take(move o.1, line, []) is .Some(s) { let _ = a.hear_sight(move s) } } }
             if a.sense.pop.on { lists += 1 }
         }
-        // The keys below skip the event queue, but ui only keeps the CPU awake for somebody who's typing.
-        // This one means nothing to us, and to ui it's a key.
+        // The keys below skip the event queue, but ui only keeps the CPU awake while it sees key events. This
+        // one means nothing to us, and to ui it's a key.
         let _ = win.sh.post_event(8, 0, 0, 0)
         drain(mut win, mut a, 20)
         let h0 = std.perf.heap_allocs()
@@ -115,7 +115,7 @@ pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str, later:
     keys(mut a, press)
     let s = bled.scout.Scout.new()
     serve(mut a, mut s)
-    // As if somebody stopped to think, so the hints are in the picture.
+    // Waits as if you had paused, so the hints are in the picture.
     let _ = a.tick(a.now + a.conf.aim_delay * 1_000_000)
     a.drip.time += later.to_f64() / 10.0
     // One frame to see what the keys did, and the rest as if time had gone by since.
@@ -130,11 +130,11 @@ pub fn shot(mut win: bled.Win, mut a: bled.app.App, out: str, press: str, later:
 /// How much time one picture of a film takes: 25 a second, which is a round number for a GIF.
 priv const STEP: u64 = 40_000_000
 
-/// Makes a film of somebody using Bled: numbered pictures in a folder, and a list of which key came when.
+/// Films a session in Bled: numbered pictures in a folder, and a list of which key was pressed when.
 ///
-/// It has its own clock, which goes on by the same bit after every picture. So the film is smooth however long
-/// saving a picture takes, and the same script always gives the same film. `¤` in the script is half a second
-/// without a key, and `¦` switches between typing at an easy pace and at a quick one.
+/// It has its own clock, which moves on by the same amount after every picture. That way the film is smooth
+/// however long saving a picture takes, and the same script always gives the same film. `¤` in the script is
+/// half a second without a key, and `¦` switches between normal and fast typing.
 pub fn film(mut win: bled.Win, mut a: bled.app.App, dir: str, script: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
     for _i in 0..20u64 { drain(mut win, mut a, 10); let _ = bled.frame(mut win, mut a, false) }
     a.now = std.sys.Clock.now()
@@ -162,7 +162,8 @@ pub fn film(mut win: bled.Win, mut a: bled.app.App, dir: str, script: str) needs
         if wait > 0 { wait -= 1 }
         while a.next_key() is .Some(k) { a.key(k) }
         let _ = a.tick(a.now)
-        // What other threads do for real happens right here, so the answers are always in the next picture.
+        // In real use other threads do this. Here it happens right away, so the answers are always in the next
+        // picture.
         serve(mut a, mut s)
         a.tell()
         for o in move std.mem.take(mut a.sense.orders) { if o.0 == bled.app.CLERK { if clerk.take(move o.1, line, []) is .Some(x) { let _ = a.hear_sight(move x) } } }
@@ -189,7 +190,7 @@ pub fn serve(mut a: bled.app.App, mut s: bled.scout.Scout) needs { std.sys.Fs, s
     std.sync.Channel.release(move news)
 }
 
-/// What the start screen costs: the time to work out and submit one frame.
+/// Measures the start screen: the time to compute and submit one frame.
 pub fn drip(mut win: bled.Win, mut a: bled.app.App) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     for _i in 0..30u64 { drain(mut win, mut a, 2); let _ = bled.frame(mut win, mut a, false) }
     let took: Vec<u64> = Vec.with_capacity(1000)

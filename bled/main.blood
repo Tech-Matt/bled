@@ -82,11 +82,10 @@ priv fn Win.dot(win: Win, w: f32, size: f32) -> f32 needs { ui.WindowHost } {
     std.num.max(std.f32.floor(per * size + 0.5), 1.0) / per
 }
 
-/// Draws and submits one frame. False means nobody saw it: when the window is hidden or the screen
-/// is locked, ui waits 100 ms for the display and then drops the frame.
-///
-/// ui also clears its "still pending" flag when that happens, so the time `present` returns is the
-/// only honest answer. There's no need to retry: ui sends a resize once the window is back.
+/// Draws and submits one frame. False means it was never shown: when the window is hidden or the screen is
+/// locked, ui waits 100 ms for the display and then drops the frame. ui also clears its "still pending" flag
+/// when that happens, so the time `present` returns is the only reliable sign. There's no need to retry,
+/// because ui sends a resize once the window is back.
 pub fn frame(mut win: Win, mut a: bled.app.App, active: bool) -> bool needs { ui.WindowHost } {
     a.prepare()
     a.dot = win.dot(a.w, 1.0)
@@ -131,7 +130,7 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
             // The terminal's keys for copy and paste, since Ctrl-C and Ctrl-V mean something else.
             if ev.kind == 7 && (ev.mods & 3) == 3 && (code == 'c' || code == 'v') {
                 if a.chat.has_keys && !a.is_covered() {
-                    if code == 'c' { if !win.sh.clipboard_write(a.chat.answer()) { a.note = "The clipboard didn't take that" } else { a.note = "Copied its last answer" } }
+                    if code == 'c' { if !win.sh.clipboard_write(a.chat.answer()) { a.note = "Couldn't copy to the clipboard" } else { a.note = "Copied the last answer" } }
                     else if !a.is_picking() { if win.sh.clipboard_read() is .Some(t) { a.chat.insert(t.replace("\r", "")) } }
                     return true
                 }
@@ -144,7 +143,7 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
                 else { presses(mut win, mut a, if a.docs[a.doc()].vim.mode == .Insert || a.docs[a.doc()].vim.mode == .Replace { "\u{12}+" } else { "\"+p" }) }
                 return true
             }
-            // On a Mac the shortcuts everybody knows are on Command, and Ctrl stays with Vim.
+            // On a Mac the usual shortcuts are on Command, and Ctrl is for Vim.
             if std.os.target() is .MacOs { if ev.kind == 7 && (ev.mods & 9) == 8 { if command(mut win, mut a, ev.mods, code) { return true } } }
             if a.chat.has_keys && !a.is_covered() && ev.kind == 7 && (ev.mods & 2) != 0 {
                 // Everywhere else Shift doesn't matter for these two.
@@ -199,7 +198,7 @@ priv fn press(mut win: Win, mut a: bled.app.App, k: u32) needs { ui.WindowHost, 
     a.key(k)
     if d < a.docs.len() && a.docs[d].vim.clip_out {
         a.docs[d].vim.clip_out = false
-        if !win.sh.clipboard_write(a.docs[d].vim.clip()) { a.note = "The clipboard didn't take that" }
+        if !win.sh.clipboard_write(a.docs[d].vim.clip()) { a.note = "Couldn't copy to the clipboard" }
     }
 }
 
@@ -249,13 +248,14 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         // A save answers through a channel, and that can't wake us up. So while one is on its way we
         // look often, and otherwise we sleep until there's something to do.
         let wait: u64 = if dirty { 0 } else if a.saving() > 0 || (a.finder.on && a.finder.busy) || a.looking { 4 } else if a.chat.state == .Busy || a.chat.state == .Starting { 16 } else if a.chat.is_busy() { 100 } else if held_since > 0 { HOLD_NS / 1_000_000 } else { 1000 }
-        // Test scripts type like a person in a hurry, through the same queue as the real keys.
+        // Test scripts type quickly, through the same queue as the real keys.
         if next < typed.len() && typed[next] == PAUSE {
             if rest == 0 { rest = a.now + 1_000_000_000 }
             if a.now >= rest { rest = 0; next += 1 }
         }
         if next < typed.len() && typed[next] != PAUSE {
-            // Exactly the events a keyboard makes, so a script can't work where a person wouldn't.
+            // These are exactly the events a keyboard sends, so a script can't pass where real typing would
+            // fail.
             let k = typed[next].to_i32()
             let chord = k < 27 && k != 13 && k != 9
             let _ = win.sh.post_event(if k <= 32 { 7 } else { 8 }, if chord { 1 } else { 0 }, if chord { k + 96 } else if k <= 32 { k } else { 0 }, if k > 32 { k } else { 0 })
@@ -285,7 +285,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         while finds.try_recv() is .Ok(n) { a.hear_update(move n); dirty = true }
         while scars.try_recv() is .Ok(s) { if a.hear_past(move s) { dirty = true } }
         while words.try_recv() is .Ok(w) { if a.hear_agent(move w) { dirty = true } }
-        if !a.clip.is_empty() { a.note = if win.sh.clipboard_write(std.mem.replace(mut a.clip, "")) { "Copied" } else { "The clipboard didn't take that" }; dirty = true }
+        if !a.clip.is_empty() { a.note = if win.sh.clipboard_write(std.mem.replace(mut a.clip, "")) { "Copied" } else { "Couldn't copy to the clipboard" }; dirty = true }
         while done.try_recv() is .Ok(d) { a.done(move d); dirty = true }
         if a.new_font { win.take_font(mut a); dirty = true }
         if dirty && !a.quit {
@@ -301,7 +301,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         if !a.has_unsent() { held_since = 0 } else if held_since == 0 { held_since = now }
         else if now - held_since >= HOLD_NS { a.flush(); held_since = 0 }
         send(mut a, jobs)
-        // With the window hidden, nobody sees whether a file is up to date.
+        // With the window hidden, there's no point in checking whether files are up to date.
         if a.focused { a.look_around() }
         for o in move std.mem.take(mut a.chat.orders) { let _ = wishes.send(move o) }
         for q in move std.mem.take(mut a.asks) { let _ = asks.send(move q) }
@@ -345,8 +345,8 @@ pub fn main() -> u8 {
         let film = first == "--film"
         let shot = first == "--shot" || film
         let drive = first == "--type"
-        // On Windows there's often nowhere to print to, because Bled has no console there. The installer only wants
-        // to know whether it starts, so that isn't a failure.
+        // On Windows there's often no console to print to. The installer only checks whether Bled starts, so
+        // that doesn't count as a failure.
         if first == "--version" { std.sys.Stdio.write_out("${bled.brand.NAME} ${bled.brand.VERSION}\n") catch { _ => () }; return 0 }
         if first == "--bench-text" { bled.bench.text(); return 0 }
         if first == "--bench-find" && args.len() > 1 { bled.bench.find(args[1]); return 0 }
@@ -374,7 +374,7 @@ pub fn main() -> u8 {
         a.paths = if bench || shot { move paths } else { more_paths(paths) }
         if state is .Some(s) { if !bench && !shot { a.recall_trust("$s/trusted") } }
         a.tools = move tools
-        // A benchmark with somebody's own settings couldn't be compared with anything.
+        // Your own settings would make the numbers of a benchmark impossible to compare.
         if !bench {
             a.conf_path = bled.config.place()
             if a.conf_path.clone() is .Some(p) { a.use_config(bled.config.load(p)) }

@@ -1,21 +1,19 @@
-/// New versions. Once a day Bled looks if there is one, and `:update` puts it in place.
-///
-/// The work itself is done by the script that came with this version, the same one that installed it. All we do
-/// here is ask for the newest version and pass on what the script says. A Bled that you built yourself, or that
-/// came from somebody's package, never asks anybody anything.
+/// New versions. Bled checks for one once a day, and `:update` installs it. The work is done by the install
+/// script that came with this version. We only ask for the latest version and pass on what the script prints.
+/// If you built Bled yourself or got it from a package manager, it never checks.
 namespace bled.update
 
 pub enum Order {
-    /// Is there something newer? It only looks if it's been a day.
+    /// Check for a newer version, but at most once a day.
     Look
     Install
 }
 
 pub enum News {
     Newer { version: str }
-    /// It's in place and gets used the next time Bled starts.
+    /// It's installed and gets used the next time Bled starts.
     Ready { version: str }
-    /// How it went otherwise.
+    /// Anything else it has to say, like an error.
     Word { text: str }
 }
 
@@ -75,11 +73,11 @@ pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, where
     loop {
         let o = orders.recv() catch { std.sync.ChannelClosed { .. } => { return } }
         let .Some(p) = where else {
-            let _ = news.send(.Word { text: "This Bled didn't come from the installer, so it can't update itself" })
+            let _ = news.send(.Word { text: "This Bled wasn't installed with the installer, so it can't update itself" })
             continue
         }
         match o {
-            // If there's no network it says nothing. Nobody asked, and there's always tomorrow.
+            // Without a network it stays quiet and tries again tomorrow.
             .Look => {
                 if !p.is_due() { continue }
                 if p.ask(orders) is .Some(v) { if is_newer(v, bled.brand.VERSION) { found = v.clone(); let _ = news.send(.Newer { version: v.clone() }) } }
@@ -89,7 +87,7 @@ pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, where
                 match p.run(words.view_of(), 600, orders) {
                     .Ok(said) => {
                         let v = ready_in(said) ?? found.clone()
-                        let _ = news.send(if is_newer(v, bled.brand.VERSION) { .Ready { version: move v } } else { .Word { text: "Bled ${bled.brand.VERSION} is the newest there is" } })
+                        let _ = news.send(if is_newer(v, bled.brand.VERSION) { .Ready { version: move v } } else { .Word { text: "Bled ${bled.brand.VERSION} is the latest version" } })
                     }
                     .Err(why) => { let _ = news.send(.Word { text: "The update didn't work: $why" }) }
                 }
@@ -107,8 +105,8 @@ fn ready_in(said: str) -> Option<str> {
     .None
 }
 
-/// Has it been a day? It writes down that it looked before it looks, so a computer without a network doesn't
-/// try again with every window.
+/// True once a day. The time is written down before the check and not after it, so a computer without a network
+/// doesn't try again with every window.
 fn Place.is_due(p: Place) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let now = std.sys.Clock.wall().ns.to_u64()
     let last = bled.disk.stamp_of(p.stamp).modified
@@ -118,7 +116,7 @@ fn Place.is_due(p: Place) -> bool needs { std.sys.Fs, std.sys.Clock } {
     true
 }
 
-/// Nothing about you goes along with this, apart from what any download tells: an address on the internet.
+/// This sends nothing about you, apart from the IP address that every download reveals.
 priv fn Place.ask(p: Place, orders: std.sync.Channel<Order>) -> Option<str> needs { std.sys.Process } {
     let url = "${bled.brand.RELEASES}/latest/download/latest.txt"
     let words: [str; 8] = ["curl", "-fsSL", "--proto", "=https", "--max-time", "20", "--", url]
@@ -141,8 +139,8 @@ fn Place.run(p: Place, words: [str], seconds: u64, orders: std.sync.Channel<Orde
     let grumble = std.bytes.Bytes.new()
     let done = false
     for _i in 0..seconds * 10 {
-        // Closing the window doesn't wait for this. The script only changes something in its last second, and
-        // what it has downloaded until then it cleans up itself.
+        // Closing the window doesn't wait for this. The script only replaces anything in its last second, and
+        // it cleans up its own downloads.
         if std.sync.Channel.is_closed(orders) { break }
         let n = child.read_stdout_within(mut out, 100_000_000) catch { e => { if e.kind == .TimedOut { bled.agent.hush(mut child, mut grumble); continue }; break } }
         if n == 0 { done = true; break }

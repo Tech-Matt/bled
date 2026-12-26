@@ -1,8 +1,8 @@
 /// What the names in Blood code mean. Blood's own language server finds mistakes and explains things, but
 /// it can't suggest anything, find where a name is used, or rename it. So Bled reads the code itself.
 ///
-/// This isn't a compiler. It follows declarations, fields and calls as far as they're plain to see, and
-/// where they aren't, it says that it doesn't know. A rename that guesses would be worse than none.
+/// This isn't a compiler. It follows declarations, fields and calls as far as they're easy to follow, and
+/// otherwise it says that it doesn't know. A rename that guesses would be worse than none.
 namespace bled.names
 
 @derive(Copy, Eq, Show)
@@ -427,7 +427,7 @@ pub fn Names.take_std(mut n: Names, json: str) {
         let path = if x.get("name") is .Some(v) { v.as_str() ?? "" } else { "" }
         let sig = if x.get("sig") is .Some(v) { v.as_str() ?? "" } else { "" }
         let kind: Kind = match if x.get("kind") is .Some(v) { v.as_str() ?? "" } else { "" } { "fn" => .Fn, "struct" => .Struct, "enum" => .Enum, "const" => .Const, "trait" | "service" => .Trait, "refined" => .Type, _ => { continue } }
-        // Its insides aren't for anybody else.
+        // What's inside is private.
         if !path.starts_with("std.") || path.starts_with("std.rt.") { continue }
         let one = read("", sig)
         let gives = if one.names.len() > 0 { one.names[0].gives.clone() } else { "" }
@@ -725,7 +725,7 @@ priv fn Names.parameter(n: Names, s: Source, open: u64, nth: Option<u64>, deep: 
     .Some(move ty)
 }
 
-/// The type that's expected where somebody wrote only `.Taken`. `dot` is its dot.
+/// The type that's expected in a place where the code only says `.Taken`. `dot` is its dot.
 priv fn Names.expected(n: Names, s: Source, dot: u64, deep: u64) -> Option<Ty> {
     if dot == 0 || deep > 20 { return .None }
     let p = dot - 1
@@ -870,7 +870,7 @@ priv fn Names.forward(n: Names, s: Source, from: u64, end: u64, deep: u64) -> Th
 
 /// What the code that ends with token `t` stands for, like `a.docs[d].vim`.
 fn Names.thing(n: Names, s: Source, t: u64, deep: u64) -> Thing {
-    // Code can go round in circles, with `let a = a.next`. Nobody nests things this deep on purpose.
+    // Code can go round in circles, with `let a = a.next`, so there's a limit. Real code never nests this deep.
     if deep > 24 || t >= s.toks.len() { return .Unknown }
     let k = s.toks[t]
     if k.sort == .Text { return .Value { ty: Ty { text: "str", ns: "" } } }
@@ -956,7 +956,7 @@ priv enum Front {
     Block
     /// A struct or a variant. Its path is empty if it's one of the standard library that isn't in our list.
     Is { path: str }
-    /// It does put something together, but nobody can say what.
+    /// It does build a value, but we can't tell which type.
     Unknown
 }
 
@@ -1185,7 +1185,7 @@ priv fn Names.offer_kids(n: Names, mut out: Vec<Idea>, mut seen: Set<str>, path:
             let word = leaf(x.path)
             if on_value && (x.kind != .Fn && x.kind != .Field || x.kind == .Fn && !takes(x.sig, path)) { continue }
             if !on_value && x.kind == .Field { continue }
-            // What's private to another namespace can't be used here anyway.
+            // What's private to another namespace can't be used here.
             if x.sig.starts_with("priv ") && x.ns != ns { continue }
             let kind = number(x.kind, on_value)
             if word.is_empty() || seen.contains(word) { continue }

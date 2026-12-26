@@ -3,9 +3,9 @@
 #
 #     tools/versus/run.sh [ROUNDS] [KEYS]      needs gamescope, libei, zed, nvim and alacritty
 #
-# Everybody gets the same file, the same window size, an empty profile and no language server. The keys come from
-# outside, and so do the times: WAYLAND_DEBUG makes any program say when it hands a frame to the desktop. It all
-# happens in a hidden window, one editor after the other, so nothing appears on your screen.
+# All three get the same file and window size, an empty profile and no language server. The keys come from outside,
+# and so do the times: with WAYLAND_DEBUG, any program logs when it hands a frame to the desktop. It all happens in
+# a hidden window, one editor after the other, so nothing appears on your screen.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 rounds=${1:-3}; count=${2:-200}; here=$PWD/tools/versus; out=${OUT:-$(mktemp -d)}; mkdir -p "$out"
@@ -15,7 +15,7 @@ cp vendor/ui/linux/wgpu_linux.c "$out/code.c"
 zed=${ZED:-$(readlink -f "$(command -v zed)" | sed 's#/bin/zed$#/libexec/zed-editor#')}
 # So a mistake in here can't reach the real desktop.
 unset NIRI_SOCKET SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY DISPLAY
-# Now and then gamescope doesn't give a new window the keyboard at all. That's nobody's result, so it tries again.
+# Now and then gamescope doesn't give a new window the keyboard at all. That says nothing about the editor, so it tries again.
 hidden() {
     for _ in 1 2 3; do
         timeout 45 gamescope --backend headless -W 1600 -H 1000 -w 1600 -h 1000 -r 165 --expose-wayland -- bash "$here/one.sh" "$@" > "$1.gs" 2>&1 || true

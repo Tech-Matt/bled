@@ -1,9 +1,7 @@
 namespace bled.vim
 
-/// The keys that move the view. Vim only knows which line is on top and how many fit. Whoever draws
-/// sets those before each key, and looks afterwards whether `top` changed.
-///
-/// None when `c` isn't one of these keys.
+/// The keys that move the view. Vim only knows which line is on top and how many fit. The app sets those
+/// before each key and checks afterwards whether `top` changed. None when `c` isn't one of these keys.
 fn Vim.scroll(mut v: Vim, c: Cmd) -> Option<bool> {
     let r = v.buf.rope
     let last = r.line_count() - 1

@@ -82,9 +82,9 @@ pub struct Vim {
     vein: bool = false
     vein_lines: bool = true
     vein_way: Vec<Node>
-    /// Something to tell the person, until the next key.
+    /// A message to show until the next key.
     message: str = ""
-    /// Something only the rest of the editor can do.
+    /// A request that only the rest of the editor can handle, like opening a file.
     ask: Ask = .None
     /// `"+` was yanked to, so the system clipboard has to be told.
     clip_out: bool = false
@@ -189,7 +189,7 @@ fn Vim.put_cursor(mut v: Vim, i: u64, at: u64) {
     if v.late.on { v.late.since[i] = v.late.edits.len() }
 }
 
-/// The column the cursor wants to be in when it moves up or down.
+/// The column the cursor tries to keep when it moves up or down.
 fn Vim.want(v: Vim, i: u64) -> u64 {
     let s = v.sels[i]
     if s.want != FROM_POS { return s.want }

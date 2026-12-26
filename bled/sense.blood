@@ -1,15 +1,15 @@
 /// Code help inside the editor: what goes to the language servers, and what happens with their answers.
 ///
-/// Everything here is about texts that keep changing. A question goes out and you type on, so each answer
-/// gets checked against what's there by the time it comes back.
+/// Everything here is about text that keeps changing. You go on typing while a question is being answered, so
+/// each answer is checked against the text as it is when it arrives.
 namespace bled.app
 
 /// That many servers can run at the same time, one for each language. After them comes the clerk.
 pub const SEATS: u64 = 3
 pub const CLERK: u64 = 3
-/// Bigger files don't get any help. They're data, and every server would choke on them.
+/// Bigger files don't get code help. They're usually data, and servers get very slow with them.
 priv const MOST_TEXT: u64 = 4_000_000
-/// After this long nobody's going to answer any more.
+/// After this long we stop waiting for an answer.
 const TOO_LONG: u64 = 15_000_000_000
 
 pub struct Seat {
@@ -52,7 +52,7 @@ pub struct Pop {
     first: u64 = 0
     /// You went through the list, so Enter means this one.
     moved: bool = false
-    /// The server has more than it sent, so it wants to be asked again with every letter.
+    /// The server left some suggestions out, so it has to be asked again after every letter.
     more: bool = false
     m: fuzzy.Matcher
 }
@@ -75,16 +75,16 @@ pub struct Sense {
     card: Card
     back: Vec<Stop>
     ahead: Vec<Stop>
-    /// Places a rename left alone because nobody could say what they mean.
+    /// Places a rename skipped because we couldn't tell what they mean.
     unsure: Vec<bled.scout.Hit>
     /// Answers can come at any moment until then.
     until: u64 = 0
     /// Folders whose code may run, and the file that remembers them.
     trusted: Vec<str>
     trust_file: str = ""
-    /// The folder and the program that wait for your word.
+    /// The folder and the server that wait for you to type `:trust`.
     waiting: str = ""
-    /// Things that have been said once already.
+    /// Messages that were already shown once.
     said: Vec<str>
 }
 
@@ -92,7 +92,7 @@ pub fn Sense.new() -> Sense {
     Sense { seats: [Seat {}, Seat {}, Seat {}], known: [], orders: [], others: [], pop: Pop { list: [], names: [], best: [], m: fuzzy.Matcher.new(.Smart) }, card: Card { lines: [] }, back: [], ahead: [], unsure: [], trusted: [], said: [] }
 }
 
-/// How long the window may sleep before somebody looks for answers, in milliseconds.
+/// How long the window may sleep before it checks for answers, in milliseconds.
 pub fn Sense.pace(s: Sense, now: u64) -> u64 {
     if s.known.is_empty() { return 1000 }
     if s.quest is .Some(_) || s.pop.turn != 0 { return 4 }
@@ -105,8 +105,7 @@ priv fn Sense.send(mut s: Sense, to: u64, move o: bled.seer.Order) { s.orders.pu
 
 // Which files they know.
 
-/// Tells everybody what has changed since the last time. This runs after the frame, so none of it can
-/// hold up a key.
+/// Sends the latest changes to all servers. This runs after the frame, so it can't hold up a key.
 pub fn App.tell(mut a: App) needs { std.sys.Fs } {
     if !a.conf.help { if !a.sense.known.is_empty() { a.shut_help() }; return }
     for i in 0..a.docs.len() {
@@ -141,7 +140,7 @@ priv fn App.pass_on(mut a: App, i: u64, n: u64) {
     a.sense.until = a.now + 10_000_000_000
 }
 
-/// Shows a file to everybody who might know something about it.
+/// Tells every server that might know this file about it.
 priv fn App.introduce(mut a: App, i: u64) needs { std.sys.Fs } {
     let path = a.docs[i].path.clone()
     let r = a.docs[i].vim.buf.rope
@@ -263,10 +262,10 @@ fn App.trust(mut a: App) needs { std.sys.Fs } {
         let all = ""
         for t in a.sense.trusted { all.push(t); all.push("\n") }
         std.sys.Fs.make_dir_all(std.path.parent(a.sense.trust_file) catch { _ => "/" }) catch { _ => () }
-        std.sys.Fs.write_atomic(a.sense.trust_file, std.bytes.of_str(all).view_of()) catch { e => { a.note = "Can't remember that: ${bled.disk.why(e)}" } }
+        std.sys.Fs.write_atomic(a.sense.trust_file, std.bytes.of_str(all).view_of()) catch { e => { a.note = "Can't save the list of trusted folders: ${bled.disk.why(e)}" } }
     }
     a.shut_help()
-    if a.note.is_empty() { a.note = "$root may run its own code from now on" }
+    if a.note.is_empty() { a.note = "Language servers can now run code from $root" }
 }
 
 /// Reads the folders you trusted before.
@@ -286,7 +285,7 @@ fn App.tell_saved(mut a: App, i: u64) {
 
 // Questions.
 
-/// The seat of the file with the keys, if somebody sits there and is awake.
+/// The seat of the current file, if its server is running and ready.
 priv fn App.awake(a: App) -> Option<u64> {
     let .Some(n) = a.known(a.docs[a.doc()].id) else { return .None }
     let .Some(s) = a.sense.known[n].seat else { return .None }
@@ -320,7 +319,7 @@ fn App.question(mut a: App, move what: bled.seer.Want) needs { std.sys.Fs } {
     a.sense.send(to, .Ask { turn: a.sense.turn, id, at, want: move what })
 }
 
-/// The clerk didn't know, so the server gets a try. False if there's nobody left to ask.
+/// The clerk didn't know, so ask the server. False if there's no server to ask.
 priv fn App.ask_again(mut a: App) -> bool {
     let .Some(q) = a.sense.quest.clone() else { return false }
     if q.again || a.docs[a.doc()].id != q.id { return false }
@@ -332,9 +331,9 @@ priv fn App.ask_again(mut a: App) -> bool {
     true
 }
 
-/// Why nobody could answer.
+/// The reason there's no answer.
 priv fn App.nobody(a: App, why: str) -> str {
-    if !why.is_empty() && why != "nobody here knows this language" { return "Can't tell: $why" }
+    if !why.is_empty() && why != "there's no server for this language" { return "Can't tell: $why" }
     let lang = a.lang()
     for s in a.sense.seats {
         if s.lang != lang { continue }
@@ -342,7 +341,7 @@ priv fn App.nobody(a: App, why: str) -> str {
         if s.skills is .None { return "${s.program} is still starting" }
     }
     if !a.sense.waiting.is_empty() { return "That needs a language server, and it may run this project's code. :trust allows it" }
-    if why.is_empty() { return "Nobody knows" }
+    if why.is_empty() { return "The language server doesn't know" }
     for k in bled.seer.KNOWN { if k.lang == lang { return "For that, Bled needs a program called ${k.program}" } }
     "Bled only knows the words in this kind of file"
 }
@@ -367,7 +366,7 @@ pub fn App.hear_sight(mut a: App, move s: bled.seer.Sight) -> bool needs { std.s
             if list.is_empty() && a.ask_again() { return false }
             a.sense.quest = .None
             let uses = q.what is .Uses
-            if list.is_empty() { a.note = if uses { "Nobody uses this" } else { "Bled can't find where this comes from" } }
+            if list.is_empty() { a.note = if uses { "No references found" } else { "No definition found" } }
             else if list.len() == 1 && !uses { let _ = a.travel(list[0].path, list[0].line, list[0].col) }
             else { a.show_places(.Places, list) }
             true
@@ -393,7 +392,7 @@ pub fn App.hear_sight(mut a: App, move s: bled.seer.Sight) -> bool needs { std.s
 
 priv fn App.is_open(a: App, turn: u64) -> bool { if a.sense.quest is .Some(q) { q.turn == turn && a.docs[a.doc()].id == q.id } else { false } }
 
-/// You've gone on in the meantime, so a box about the place you were at would only be in the way.
+/// The cursor has moved in the meantime, so a box about the old place would only be in the way.
 priv fn App.is_late(a: App) -> bool {
     let .Some(q) = a.sense.quest else { return true }
     let d = a.doc()
@@ -438,7 +437,7 @@ priv fn App.hear_issues(mut a: App, path: str, revision: Option<u64>, list: Vec<
     if all.len() > 1000 { all.truncate(1000) }
     for i in 0..a.docs.len() {
         if a.docs[i].path != path { continue }
-        // It's about a text that's gone. The answer for the new one is on its way.
+        // This is about an older version of the text. The answer for the new one is on its way.
         if revision != .Some(a.docs[i].vim.buf.revision) { return false }
         if all.is_empty() && a.docs[i].issues.is_empty() { return false }
         a.docs[i].issues = move all
@@ -500,7 +499,7 @@ fn App.show_issues(mut a: App) {
         for d in a.docs { for x in d.issues { if x.grave == want { let r = d.vim.buf.rope; let line = r.line_of(std.num.min(x.from, r.len())); out.push(issue_hit(d.path, line, std.num.min(x.from, r.len()) - r.line_start(line), x)) } } }
         for f in a.sense.others { for x in f.list { if x.grave == want { out.push(issue_hit(f.path, x.line, x.col, x)) } } }
     }
-    if out.is_empty() { a.note = if a.sense.known.is_empty() { "Nobody is looking for problems here" } else { "No problems found" }; return }
+    if out.is_empty() { a.note = if a.sense.known.is_empty() { "There's no language server running, so nothing is checked" } else { "No problems found" }; return }
     a.show_places(.Problems, out)
 }
 
@@ -562,7 +561,7 @@ fn App.land(mut a: App, path: str, line: u64, col: u64) -> bool needs { std.sys.
 /// Ctrl-O and Ctrl-I.
 fn App.go_back(mut a: App, back: bool) needs { std.sys.Fs } {
     let n = if back { a.sense.back.len() } else { a.sense.ahead.len() }
-    if n == 0 { a.note = if back { "This is where you started" } else { "There's nowhere further to go" }; return }
+    if n == 0 { a.note = if back { "This is where you started" } else { "This is the newest place" }; return }
     let s = if back { a.sense.back.remove(n - 1) catch { _ => { return } } } else { a.sense.ahead.remove(n - 1) catch { _ => { return } } }
     let from = a.here()
     if !a.land(s.path, s.line, s.col) { return }
@@ -668,14 +667,14 @@ priv fn App.show_card(mut a: App, text: str) {
     }
     if !text.is_empty() {
         if !lines.is_empty() { lines.push(("", 0)) }
-        // The first part is the code of it, and after an empty line comes what somebody wrote about it.
+        // The first part is code. After an empty line comes the documentation.
         let gap = text.find("\n\n") catch { _ => text.len() }
         wrap(mut lines, text[0..gap].clone(), 4)
         if gap < text.len() { lines.push(("", 0)); wrap(mut lines, text[gap..text.len()].trim().clone(), 0) }
     }
     if lines.len() > CARD_H { lines.truncate(CARD_H - 1); lines.push(("…", 3)) }
     a.sense.card = Card { on: !lines.is_empty(), at: head, lines: move lines }
-    if !a.sense.card.on && a.note.is_empty() { a.note = "Nothing is known about this" }
+    if !a.sense.card.on && a.note.is_empty() { a.note = "Nothing to show for this" }
 }
 
 /// Cuts a text into lines that fit, between words if there are any.

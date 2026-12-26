@@ -34,11 +34,11 @@ pub enum News {
     Looked { seen: Vec<Seen> }
 }
 
-/// Nobody scrolls through more than this.
+/// Results stop here. It's already more than you'd scroll through.
 pub const MOST_HITS: u64 = 2000
 priv const MOST_FILES: u64 = 300_000
 priv const PER_FILE: u64 = 200
-/// Bigger than this and it's data, not code.
+/// Files bigger than this are treated as data and skipped.
 priv const BIG: u64 = 20_000_000
 priv const SHOWN: u64 = 200
 
@@ -71,7 +71,7 @@ pub fn Scout.run(mut s: Scout, move job: Job, jobs: std.sync.Channel<Job>, news:
     }
 }
 
-/// The paths of all files, as seen from `root`. Someone's whole home folder can take a while, so it
+/// The paths of all files, as seen from `root`. A whole home folder can take a while, so it
 /// stops when Bled is closing.
 pub fn files_under(root: str, jobs: std.sync.Channel<Job>) -> Vec<str> needs { std.sys.Fs } {
     let o = walk.Options.new([root.clone()])
@@ -95,7 +95,7 @@ priv fn Scout.grep(s: Scout, text: str, turn: u64, jobs: std.sync.Channel<Job>, 
     // The first ones should be there at once, so it starts with a small helping.
     let step: u64 = 64
     while i < n && total < MOST_HITS {
-        // Another key was typed, so nobody is waiting for this any more.
+        // You've typed another letter, so this search isn't needed any more.
         if jobs.len() > 0 || std.sync.Channel.is_closed(jobs) { return }
         let to = std.num.min(i + step, n)
         let part = s.files.view_of()[i..to]

@@ -10,8 +10,8 @@ pub struct Change {
 /// A selection. `head` is where the cursor is, `anchor` the end that stays put. With nothing
 /// selected they're the same.
 ///
-/// `want` is the column the cursor would like to be in. Moving down through a short line and out
-/// again brings it back to where it started.
+/// `want` is the column the cursor tries to keep. Moving down through a short line and out again brings it back
+/// to where it started.
 @derive(Copy, Eq, Show)
 pub struct Sel {
     anchor: u64 = 0
@@ -41,10 +41,10 @@ pub struct Edit {
     moved_lines: bool
 }
 
-/// The changes since somebody last looked, in the order they happened. The new text of all of them
-/// is in `text`, one after the other.
+/// The changes since the log was last read, in order. The new text of all of them is in `text`, one after the
+/// other.
 pub struct Log {
-    /// Off until someone promises to read it and empty it.
+    /// Off by default. Once it's on, it has to be read and emptied, or it grows forever.
     on: bool
     edits: Vec<Edit>
     text: std.bytes.Bytes

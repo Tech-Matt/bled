@@ -1,6 +1,6 @@
 namespace bled.app
 
-/// The editor with the clerk right next to it, and nobody else.
+/// The editor with only the clerk, and no language servers.
 priv struct Room { a: App, c: bled.clerk.Clerk, p: str }
 
 priv const DOG: str = "namespace app.dog
@@ -29,7 +29,7 @@ priv fn sit(p: str) -> Room needs { std.sys.Fs } {
     Room { a: move a, c: bled.clerk.Clerk.new(), p: p.clone() }
 }
 
-/// Passes everything on, back and forth, until nobody has anything to say.
+/// Passes messages back and forth until there are none left.
 priv fn talk(mut r: Room) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } {
     let line: std.sync.Channel<bled.seer.Order> = std.sync.Channel.unbounded()
     r.a.tell()
@@ -248,7 +248,7 @@ test "a server that runs the project's code waits until you trust it" {
         let b = App.new(.None, 1)
         b.recall_trust("$p/state/trusted")
         assert b.trusts(p) && b.trusts("$p/sub") && !b.trusts("${p}2") && !b.trusts("/")
-        // Turning code help off sends everybody home.
+        // Turning code help off stops all servers.
         r.a.conf.help = false
         r.a.sense.orders.clear()
         r.a.tell()

@@ -1,7 +1,6 @@
 namespace bled.brand
 
-/// The only place that knows what the editor is called. If the name ever has to change, change it
-/// here, plus the package name.
+/// The only place that knows the editor's name. To rename it, change it here and in the package name.
 pub const NAME: str = "Bled"
 pub const VERSION: str = "0.0.1"
 /// Where new versions come from.

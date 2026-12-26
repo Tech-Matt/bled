@@ -1,11 +1,11 @@
 # Other editors written in Blood
 
-We look again after every milestone. Blood is only days old in public, so this changes daily.
-"No licence" means all rights reserved: read those projects, but don't copy from them.
+Updated after every milestone. Blood has only been public for a few days, so this changes quickly.
+"No licence" means all rights reserved, so we don't copy code from those projects.
 
 ## 2026-12-25, after M5
 
-Still nobody else with a GPU-drawn, Vim-style editor on Linux. hema moves fastest: today it got terminal
+Still no other GPU-drawn, Vim-style editor on Linux. hema moves fastest: today it got terminal
 tabs, a preview for Markdown with pictures, and one bar for title, menu and tabs. It's still for Windows only. Fleam works
 on its debugger. typo now has settings that change while you type.
 
@@ -71,7 +71,7 @@ being ready for a GUI. That makes typo the one to watch for a window on Linux.
 
 What this means for us:
 
-- Nobody else has a GPU-drawn, Vim-style editor on Linux.
+- We found no other GPU-drawn, Vim-style editor on Linux.
 - "Stupidly fast", the blood name and the red look are all taken, by hema, bloody and bleedhix. What
   sets Bled apart is the modes (Aim, Hunt, Vein, Fresh blood) and latency you can see.
 - hema is new today and already does most of what we planned for v1, on Windows. If it comes to

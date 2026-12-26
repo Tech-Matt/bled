@@ -1,5 +1,5 @@
-/// What Bled and a language server say to each other. That's a program that knows one language: it finds
-/// the mistakes, and it can tell what a name means. The protocol is the same one VS Code speaks.
+/// The messages between Bled and a language server, the program that finds errors in a language and knows what
+/// its names mean. It's the same protocol VS Code uses.
 ///
 /// Nothing in this file touches a process or the screen. It only turns bytes into values and back.
 namespace bled.lsp
@@ -40,7 +40,7 @@ pub struct Offer {
 pub struct Skills {
     /// Columns are bytes. If not, they're the units of UTF-16.
     bytes: bool = false
-    /// It wants only what changed, instead of the whole text every time.
+    /// It takes just the changes, instead of the whole text every time.
     pieces: bool = false
     offers: bool = false
     hover: bool = false
@@ -59,7 +59,7 @@ pub enum Heard {
     Issues { path: str, version: Option<u64>, list: Vec<Issue> }
     /// How far it is with something that takes a while. Empty when it's done.
     Busy { token: str, text: str }
-    /// It wants to know something. `id` goes back the way it came, and `answer` is what we say.
+    /// The server asks us something. `id` goes back unchanged, and `answer` is our reply.
     Asked { id: str, answer: str }
     Nothing
 }
@@ -97,7 +97,7 @@ pub fn hear(text: str) -> Heard {
     }
     if m.get("id") is .Some(id) {
         let raw = std.text.from_utf8_lossy(id.raw_bytes())
-        // Every setting it asks for gets a "nothing special", and it wants one answer for each.
+        // Every setting it asks for gets an empty answer, and it expects one for each.
         let answer = "null"
         if method == "workspace/configuration" {
             answer = "["
@@ -180,8 +180,8 @@ priv fn place(x: std.json.DocNode) -> Option<Place> {
     .None
 }
 
-/// Changes to several files, for a rename. None if it wants something we can't do, like moving a file.
-/// Doing only half of that would break the program.
+/// Changes to several files, for a rename. None if the server asks for something we can't do, like moving a
+/// file, because doing only half of a rename would break the program.
 pub fn changes(body: str) -> Option<Vec<File>> {
     let out: Vec<File> = []
     let doc = std.json.Doc.parse(body) catch { _ => { return .None } }
@@ -208,7 +208,7 @@ priv fn swaps(all: std.json.DocNode) -> Vec<Swap> {
     out
 }
 
-/// The most suggestions we keep. rust-analyzer can send thousands, and nobody looks past the first few.
+/// The most suggestions we keep. rust-analyzer can send thousands, and you never scroll that far.
 priv const MOST: u64 = 2000
 
 /// What could go here, and whether there's more once another letter is typed.
@@ -231,7 +231,7 @@ pub fn offers(body: str) -> (Vec<Offer>, bool) {
             if e.get("range") is .Some(at) { o.at = .Some(reach(at)) } else if e.get("replace") is .Some(at) { o.at = .Some(reach(at)) }
         }
         if o.text.is_empty() { o.text = o.name.clone() }
-        // We say we don't understand templates, but some servers send them anyway.
+        // We tell servers that we don't support templates, but some send them anyway.
         if number_at(x, "insertTextFormat") == 2 { o.text = without_holes(o.text) }
         if o.match_on.is_empty() { o.match_on = o.name.clone() }
         if o.order.is_empty() { o.order = o.name.clone() }

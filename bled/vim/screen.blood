@@ -2,9 +2,8 @@ namespace bled.vim
 
 /// Which cells of line `line` cursor `i` has selected, or None. `to` is FAR when it goes on past
 /// the end of the line.
-///
-/// Whoever draws asks this for each line on screen. `selected` knows the same thing, but for a whole
-/// file at once, and a frame can't wait for that.
+/// `selected` knows the same thing, but for a whole file at once, which is too slow to do for every frame. The
+/// painter calls this one for each line on screen.
 pub fn Vim.lit(v: Vim, i: u64, line: u64) -> Option<regex.Span> {
     if !v.is_visual() { return .None }
     let r = v.buf.rope

@@ -1,5 +1,5 @@
-/// Everything Bled can do that has a name. The menus, the list of all commands and the toolbar read
-/// from here, so they can't tell different stories about the same key.
+/// Every command in Bled that has a name. The menus, the command list and the toolbar all read from here, so
+/// they always show the same shortcut.
 namespace bled.command
 
 @derive(Copy, Eq)

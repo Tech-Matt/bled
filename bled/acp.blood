@@ -46,7 +46,7 @@ pub enum Heard {
     Tool { tool: Tool }
     Plan { steps: Vec<Step> }
     Mode { id: str }
-    /// It wants to be allowed something. `id` is the JSON of its number, which goes back as it came.
+    /// The agent asks for permission. `id` is the JSON of the request's number, and we send it back unchanged.
     Permission { id: str, tool: Tool, choices: Vec<Choice> }
     Read { id: str, path: str, line: u64, limit: u64 }
     Write { id: str, path: str, text: str }
@@ -55,7 +55,7 @@ pub enum Heard {
     Nothing
 }
 
-/// The most text of one tool call we keep. Nobody reads further, and it all has to be wrapped.
+/// The most text we keep of one tool call. All of it has to be wrapped, and it's more than anyone reads.
 priv const MOST: u64 = 20_000
 
 pub fn hear(line: str) -> Heard {
@@ -174,8 +174,8 @@ priv fn old_knob(mut out: Vec<Knob>, r: std.json.DocNode, key: str, kind: str, n
     if options.len() > 1 { out.push(Knob { id: "", kind: kind.clone(), name: name.clone(), value: text_at(all, now), options: move options }) }
 }
 
-/// A way to log in that works with a click. The ones that want a key typed in are left out: a key belongs
-/// in the environment or in the settings, and the panel is no place for it.
+/// The login methods that work with a click. Methods that need an API key are left out: a key belongs in the
+/// environment or in the settings, not in the panel.
 priv fn login(a: std.json.DocNode) -> Option<Login> {
     let command: Vec<str> = []
     if a.get("_meta") is .Some(m) {

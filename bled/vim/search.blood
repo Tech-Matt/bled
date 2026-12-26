@@ -15,9 +15,9 @@ fn Search.new() -> Search {
     Search { text: "", found: [], back: false, lit: false, scratch: std.bytes.Bytes.new() }
 }
 
-/// Compiles a pattern the way people type them: all lower case finds any case, one capital makes it
-/// exact, and `\<` and `\>` work like in Vim. Something that isn't a valid pattern, like `foo(`, is
-/// looked for as plain text, so nobody gets an error halfway through typing.
+/// Compiles a pattern the way it's typed: lower case ignores case, one capital makes it exact, and `\<` and
+/// `\>` work like in Vim. An invalid pattern, like `foo(`, is searched for as plain text, so you don't get
+/// errors halfway through typing.
 pub fn compile(text: str) -> Option<regex.Matcher> {
     if text.is_empty() { return .None }
     let any_case = true
@@ -77,8 +77,8 @@ priv fn bite(r: bled.text.Rope, from: u64, size: u64, mut into: std.bytes.Bytes)
 /// The first match that starts at `from` or later.
 pub fn find_ahead(r: bled.text.Rope, m: regex.Matcher, from: u64, until: u64, mut scratch: std.bytes.Bytes) -> Option<regex.Span> {
     if from > r.len() { return .None }
-    // The pattern engine wants one flat text, so it gets a few lines at a time. Small ones first:
-    // most searches end on the same screen. The start of a line keeps `^` and `\b` honest.
+    // The regex engine needs one flat text, so it gets a few lines at a time. It starts with a few, because
+    // most searches end on the same screen. Pieces begin at the start of a line so `^` and `\b` still work.
     let start = line_start(r, from)
     let size = FIRST_BITE
     let skip = from - start

@@ -12,7 +12,7 @@ pub struct Ends {
     blank: bool = true
 }
 
-/// Enough to notice that somebody else changed the file.
+/// Enough to notice that another program changed the file.
 @derive(Copy, Eq, Show)
 pub struct Stamp { len: u64 = 0, modified: u64 = 0, inode: u64 = 0 }
 
@@ -87,8 +87,8 @@ priv fn read(path: str) -> Raw needs { std.sys.Fs } fails { Trouble } {
     } }
     if kind.kind == .Dir { fail Trouble { why: "that's a folder, and Bled can't open those yet" } }
     if kind.kind != .File { fail Trouble { why: "that's not a normal file" } }
-    // The stamp comes first. If somebody writes the file while we read it, the stamp is too old, and
-    // the next save asks before it overwrites anything.
+    // The stamp comes first. If another program writes the file while we read it, our stamp is too old, and the
+    // next save asks before it overwrites anything.
     let stamp = stamp_of(real)
     let bytes = std.sys.Fs.read(real) catch { e => { fail Trouble { why: why(e) } } }
     let ends = Ends {}
@@ -103,8 +103,8 @@ pub fn from_disk(move bytes: Vec<u8>, mut ends: Ends) -> Vec<u8> {
     ends.last = n == 0 || bytes[n - 1] == '\n'
     if n > 0 && ends.last { bytes.truncate(n - 1) }
     ends.dos = false
-    // Only when every single line has a `\r`. A file that mixes both would come back changed in
-    // places nobody touched, so there the `\r`s stay in the text.
+    // Only when every single line has a `\r`. In a file that mixes both, saving would change lines you never
+    // touched, so there the `\r`s stay in the text.
     let lines = std.bytes.count_byte(bytes, '\n')
     let first = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
     let last_ok = !(ends.last && n > 0) || (bytes.len() > 0 && bytes[bytes.len() - 1] == '\r')

@@ -1,6 +1,5 @@
-/// The background task that answers when no language server can. For Blood it knows every name in the
-/// project, see `names`. For any other language it suggests words that are already in your files, which is
-/// better than nothing and needs nothing installed.
+/// The background task that answers when no language server can. For Blood it knows every name in the project,
+/// see `names`. For other languages it suggests words from your open files, which needs nothing installed.
 namespace bled.clerk
 
 pub struct Clerk {
@@ -15,9 +14,9 @@ pub struct Clerk {
     blood: str
 }
 
-/// Looking at every file of the project takes a moment, so it doesn't happen more often than this.
+/// Checking every file of the project takes a moment, so it happens at most this often.
 priv const OFTEN: u64 = 5_000_000_000
-/// A source file isn't bigger than this. What is, was made by a program.
+/// Source files bigger than this were almost certainly generated, so they're skipped.
 priv const BIG: u64 = 4_000_000
 
 pub fn Clerk.new() -> Clerk { Clerk { pages: [], names: bled.names.Names.new(), root: "", seen: [], looked: 0, loaded: false, blood: "" } }
@@ -59,7 +58,7 @@ pub fn Clerk.take(mut c: Clerk, move o: bled.seer.Order, orders: std.sync.Channe
             for i in 0..c.pages.len() {
                 if c.pages[i].id != id { continue }
                 c.pages[i].follow(revision, edits.view_of(), text.view_of(), false, true)
-                // The names wait until somebody asks.
+                // The names aren't indexed until the first question.
                 c.pages[i].count = 1
             }
         }
@@ -77,7 +76,7 @@ priv fn Clerk.shut(mut c: Clerk, id: u64) needs { std.sys.Fs } {
     for i in 0..c.pages.len() {
         if c.pages[i].id != id { continue }
         let p = c.pages.remove(i) catch { _ => { return } }
-        // What wasn't saved is gone, so the file on the disk counts again.
+        // The unsaved text is gone, so the file on disk counts again.
         if p.path.ends_with(".blood") && c.loaded { if text_of(p.path) is .Some(s) { c.names.put(p.path, s) } }
         return
     }
@@ -142,7 +141,7 @@ priv fn Clerk.answer(mut c: Clerk, turn: u64, i: u64, at: u64, want: bled.seer.W
     let from = bled.seer.word_start(c.pages[i].rope, at)
     if !path.ends_with(".blood") {
         if want is .Offers { return .Offers { turn, list: c.words(i, from, at), more: false } }
-        return .Sorry { turn, why: if want is .Rename { .. } | .Uses | .Define { "nobody here knows this language" } else { "" } }
+        return .Sorry { turn, why: if want is .Rename { .. } | .Uses | .Define { "there's no server for this language" } else { "" } }
     }
     let careful = !(want is .Offers)
     if careful || std.sys.Clock.now() > c.looked + OFTEN { c.look(orders) }
@@ -197,7 +196,8 @@ priv fn Clerk.answer(mut c: Clerk, turn: u64, i: u64, at: u64, want: bled.seer.W
 
 priv fn Clerk.hit(c: Clerk, f: u64, from: u64, to: u64) -> bled.scout.Hit { bled.seer.hit(c.names.files[f].path, bled.text.Rope.from_bytes(c.names.files[f].text), from, to) }
 
-/// `(times: u64) -> str` of `pub fn Dog.bark(times: u64) -> str`. The name is right next to it anyway.
+/// Turns `pub fn Dog.bark(times: u64) -> str` into `(times: u64) -> str`. The list already shows the name next
+/// to it.
 priv fn after_name(sig: str) -> str { let i = sig.find("(") catch { _ => { return sig.clone() } }; sig[i..sig.len()].clone() }
 
 pub fn is_name(s: str) -> bool {

@@ -67,7 +67,7 @@ priv fn op_key(op: Op) -> u32 {
 priv fn number(keys: [u32], mut i: u64) -> u64 {
     let n: u64 = 0
     while i < keys.len && keys[i] >= '0' && keys[i] <= '9' && (n > 0 || keys[i] != '0') {
-        // Nobody needs a million of anything, and this way a cat on the keyboard can't overflow it.
+        // No real count goes past a million, and the limit keeps a cat on the keyboard from overflowing it.
         n = std.num.min(n * 10 + (keys[i] - '0').to_u64(), 1_000_000)
         i += 1
     }
