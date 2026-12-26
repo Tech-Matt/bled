@@ -32,8 +32,8 @@ cd "$work"
 # Only this copy knows that it's a release and which one.
 sed -i.bak -e "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" -e 's/^pub const RELEASED: bool = .*/pub const RELEASED: bool = true/' bled/brand.blood
 grep -q "\"$version\"" bled/brand.blood && grep -q 'RELEASED: bool = true' bled/brand.blood
-cat vendor/LICENSE vendor/THIRD-PARTY-NOTICES.md > licences.txt
-cat assets/wgpu-native-licence.txt >> licences.txt
+# Everybody whose code is in there wants their licence to come along, and each system has other code in it.
+licences() { [ ! -f LICENSE ] || cat LICENSE; cat vendor/LICENSE vendor/THIRD-PARTY-NOTICES.md vendor/UNICODE-LICENSE.txt "$@"; }
 
 # On a computer that has never built Bled, the packages it uses aren't there yet.
 blood pkg fetch
@@ -43,19 +43,22 @@ for kind in "$@"; do
     case "$kind" in
         linux-x64)
             BLOOD_CC="$work/tools/linux-cc" blood build bled.main -o "$p/bled" --release
-            cp assets/bled.svg assets/bled.desktop install.sh licences.txt "$p/"
+            cp assets/bled.svg assets/bled.desktop install.sh "$p/"
+            licences assets/wgpu-native-licence.txt > "$p/licences.txt"
             # The same files give the same archive, whoever packs them and whenever.
             tar -C "$p" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - . | gzip -9n > "$out/bled-$kind.tar.gz" ;;
         windows-x64)
             BLOOD_CC="$work/tools/win-cc" blood build bled.main --target windows-x64 -o "$p/bled.exe" --release
-            cp install.ps1 licences.txt "$p/"
+            cp install.ps1 "$p/"
+            licences assets/mingw-w64-licence.txt > "$p/licences.txt"
             rm -f "$out/bled-$kind.zip"
             (cd "$p" && zip -9qrX "$out/bled-$kind.zip" .) ;;
         macos-arm64|macos-x64)
             app="$p/Bled.app/Contents"; mkdir -p "$app/MacOS" "$app/Resources"
             blood build bled.main --target "$kind" -o "$app/MacOS/bled" --release
             sed "s/@VERSION@/$version/g" assets/Info.plist > "$app/Info.plist"
-            cp install.sh licences.txt "$app/Resources/"
+            cp install.sh "$app/Resources/"
+            licences > "$app/Resources/licences.txt"
             cp assets/bled.icns "$app/Resources/bled.icns"
             # Without any signature at all, a new Mac refuses to start it. This one costs nothing and says nothing
             # about who made it.

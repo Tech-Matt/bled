@@ -8,7 +8,7 @@ windows, fonts and graphics come from Blood's `ui`.
 | Graphics | Vulkan, through wgpu | Direct3D 12 | Metal |
 | Settings | `~/.config/bled/config.toml` | `%APPDATA%\Bled\config.toml` | `~/.config/bled/config.toml` |
 | Unsaved changes | `~/.local/state/bled` | `%LOCALAPPDATA%\Bled\state` | `~/Library/Application Support/Bled` |
-| Checked so far | on a real screen, with everything | in Wine: typing, saving, a crash and getting the text back | our own code compiles. It has never run |
+| Checked so far | on a real screen, with everything | in Wine: typing, saving, a crash and getting the text back | it builds, installs and draws a picture on one of GitHub's Macs. Nobody has typed in it yet |
 
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` count on all three.
 
@@ -24,7 +24,7 @@ try whether it starts before the old version goes. Everything lands in your home
 | Bled | `~/.local/share/bled/app` | `%LOCALAPPDATA%\Programs\Bled` | `~/Applications/Bled.app` |
 | The command | `~/.local/bin/bled` | on your PATH | `~/.local/bin/bled` |
 | Taking it away | `sh install.sh --remove` | `install.ps1 -Remove` | `sh install.sh --remove` |
-| Needs | x86-64 from about 2013, glibc 2.28, a Vulkan driver | Windows 10 | macOS 15 |
+| Needs | x86-64 from about 2013, glibc 2.28, a Vulkan driver | Windows 10 | macOS 15 and an Apple chip. Blood 0.0.23 can't build it for Intel |
 
 Once a day Bled asks GitHub for the newest version, and tells you if there is one. `:update` puts it in place while
 you go on working, and the next start uses it. With `updates = "auto"` in the settings it does that by itself, and

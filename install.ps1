@@ -65,7 +65,7 @@ function Install-Bled([bool]$Remove) {
 
         # Better to find out now than after the old version is gone.
         $try = Start-Process -FilePath "$tmp\new\bled.exe" -ArgumentList '--version' -Wait -PassThru -WindowStyle Hidden
-        if ($try.ExitCode -ne 0) { throw "bled: it doesn't start on this computer, so nothing was changed" }
+        if ($try.ExitCode -ne 0) { throw "bled: it doesn't start on this computer (code $($try.ExitCode)), so nothing was changed" }
 
         New-Item -ItemType Directory -Force $dir, $data | Out-Null
         # Windows doesn't let you replace a program that's running, but you can give it another name.

@@ -22,6 +22,7 @@ for p in abi ui verify; do
 done
 cp "$src/LICENSE" "$root/vendor/LICENSE"
 cp "$src/THIRD-PARTY-NOTICES.md" "$root/vendor/THIRD-PARTY-NOTICES.md"
+cp "$src/UNICODE-LICENSE.txt" "$root/vendor/UNICODE-LICENSE.txt"
 
 # Batch paths in a manifest start at the workspace root, and ours is vendor/, not pkg/.
 find "$root/vendor" -name package.blood -exec sed -i 's|"pkg/|"vendor/|g' {} +

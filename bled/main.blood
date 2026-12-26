@@ -345,7 +345,9 @@ pub fn main() -> u8 {
         let film = first == "--film"
         let shot = first == "--shot" || film
         let drive = first == "--type"
-        if first == "--version" { std.sys.Stdio.write_out("${bled.brand.NAME} ${bled.brand.VERSION}\n") catch { _ => { return 1 } }; return 0 }
+        // On Windows there's often nowhere to print to, because Bled has no console there. The installer only wants
+        // to know whether it starts, so that isn't a failure.
+        if first == "--version" { std.sys.Stdio.write_out("${bled.brand.NAME} ${bled.brand.VERSION}\n") catch { _ => () }; return 0 }
         if first == "--bench-text" { bled.bench.text(); return 0 }
         if first == "--bench-find" && args.len() > 1 { bled.bench.find(args[1]); return 0 }
         if first == "--replay" && args.len() > 2 {
