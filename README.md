@@ -4,8 +4,8 @@
 
 # Bled
 
-**A fast code editor with Vim keys and too much blood.**<br>
-Native, drawn on the GPU, and written in [Blood](https://github.com/anomalyco/blood).
+**A stupidly fast text editor built in [Blood](https://github.com/anomalyco/blood).**<br>
+Native, drawn on the GPU, with Vim keys if you want them.
 
 [What's new](#what-vim-doesnt-have) · [Aim](#aim) · [Hunt](#hunt) · [Vein](#vein) · [Fresh blood](#fresh-blood) · [Install](#install) · [How fast?](#how-fast) · [Roadmap](ROADMAP.md) · [Web page](https://tech-matt.github.io/bled/)
 

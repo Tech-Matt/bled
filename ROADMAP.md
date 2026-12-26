@@ -1,7 +1,7 @@
 # Roadmap
 
-What's planned for Bled, in this order. There are no dates, because I'd only get them wrong. The list can change when
-people tell me what they miss.
+This is what has been planned for Bled until now. Keep in mind that the roadmap might change a lot
+during these early days.
 
 ## 0.1: First preview (done)
 
