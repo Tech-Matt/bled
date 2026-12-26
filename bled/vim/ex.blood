@@ -26,7 +26,9 @@ pub enum Act {
     NewFile, Save, SplitRight, SplitDown, Grep, Palette, Options, Tour
     Bigger, Smaller, NormalSize, Toolbar, Blood, Agent, Wider, Narrower
     Explain, Define, Uses, Rename, Problems, NextIssue, PrevIssue, Unsure, Back, Ahead, Trust, Restart
-    NextScar, PrevScar, ShowScar, UndoScar, Update, Vim, Preview
+    NextScar, PrevScar, ShowScar, UndoScar, Update, Vim, Preview, Even
+    /// More columns or lines for this pane, or fewer.
+    Grow { down: bool, by: i64 }
 }
 
 priv struct Lines { from: u64, to: u64, given: bool }

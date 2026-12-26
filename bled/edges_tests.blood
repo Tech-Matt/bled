@@ -1,0 +1,174 @@
+/// Dragging the edges between panes and beside the panels, and Vim's keys for the same.
+namespace bled.edges_tests
+
+priv fn sit() -> bled.app.App {
+    let a = bled.app.App.new(.None, 1)
+    a.w = 1200.0
+    a.h = 800.0
+    a.now = 1_000_000_000
+    a.docs[0].vim = bled.vim.Vim.new(bled.text.Buffer.from_bytes("# one\n\ntwo\n"))
+    a.docs[0].file = "a.md"
+    a.panes[0].syn = bled.syn.Highlighter.new("a.md")
+    a.prepare()
+    a
+}
+
+priv fn keys(mut a: bled.app.App, s: str) needs { std.sys.Fs } {
+    for c in std.text.chars(s) { let x: u32 = c; a.key(x) }
+    a.prepare()
+}
+
+/// Presses at one point, moves to another and lets go.
+priv fn drag(mut a: bled.app.App, x: f32, y: f32, to_x: f32, to_y: f32) needs { std.sys.Fs, std.test.Asserts } {
+    a.now += 5_000_000_000
+    assert a.press(x, y)
+    a.point(to_x, to_y, true)
+    assert a.release()
+    a.prepare()
+}
+
+/// The panes have to fill all of the room, without holes and without covering each other.
+priv fn is_whole(a: bled.app.App) -> bool {
+    let sum = 0.0
+    for i in 0..a.panes.len() {
+        let p = a.panes[i]
+        if p.x1 <= p.x0 || p.y1 <= p.y0 { return false }
+        sum += (p.x1 - p.x0) * (p.y1 - p.y0)
+        for k in 0..i { let q = a.panes[k]; if p.x0 < q.x1 && q.x0 < p.x1 && p.y0 < q.y1 && q.y0 < p.y1 { return false } }
+    }
+    std.f64.abs(sum - 1.0) < 1e-9
+}
+
+test "the edge between two panes follows the mouse, and stops before one is too small" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit()
+        keys(mut a, "\u{17}v")
+        let edge = a.panes[0].x + a.panes[0].w
+        assert a.spot(edge, 300.0) == .Edge { g: .Side { p: 0 } }
+        assert a.spot(edge - 30.0, 300.0) == .None && a.spot(edge + 30.0, 300.0) == .None
+        drag(mut a, edge, 300.0, 800.0, 300.0)
+        assert std.f32.abs(a.panes[1].x - 800.0) <= 1.0 && a.panes[0].w >= 798.0 && is_whole(a)
+        drag(mut a, 800.0, 300.0, -50.0, 300.0)
+        assert a.panes[0].w >= 88.0 && a.panes[0].w <= 91.0 && is_whole(a)
+        drag(mut a, a.panes[1].x, 300.0, 5000.0, 300.0)
+        assert a.panes[1].w >= 88.0 && a.panes[1].w <= 91.0 && is_whole(a)
+        // A click alone changes nothing, and a second one right after it goes to the middle.
+        let x = a.panes[1].x
+        a.now += 5_000_000_000
+        assert a.press(x, 300.0) && a.release() && a.panes[1].x == x
+        a.now += 100_000_000
+        assert !a.press(x, 300.0) && a.sizing is .None && a.panes[1].x == 600.0
+        // Closing one still gives everything to the other.
+        keys(mut a, "\u{17}c")
+        assert a.panes.len() == 1 && is_whole(a)
+    }
+}
+
+test "panes above each other have an edge too, and it doesn't get in the way of the cross" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit()
+        keys(mut a, "\u{17}s")
+        let edge = a.panes[0].y + a.panes[0].h
+        assert a.spot(300.0, edge) == .Edge { g: .Below { p: 0 } }
+        assert a.spot(a.panes[1].x + a.panes[1].w - 5.0, edge + 1.0) == .PaneCross { n: 1 }
+        drag(mut a, 300.0, edge, 300.0, 200.0)
+        assert std.f32.abs(a.panes[1].y - a.panes[1].head - 200.0) <= 1.0 && is_whole(a)
+        assert a.spot(300.0, 205.0) == .None
+    }
+}
+
+test "however the panes are dragged, closing them never leaves a hole" {
+    provide { std.sys.Host, std.os.Libc } {
+        let seed: u64 = 7
+        for _round in 0..400u64 {
+            let a = sit()
+            for _i in 0..14u64 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                let r = seed >> 8
+                a.focus(r % a.panes.len())
+                match (r >> 5) % 4 {
+                    0 => { let _ = a.split(false) }, 1 => { let _ = a.split(true) }
+                    _ => {
+                        let i = a.at
+                        let p = a.panes[i]
+                        let side = (r >> 7) % 2 == 0
+                        let (x, y) = if side { (p.x + p.w, p.y + p.h / 2.0) } else { (p.x + p.w / 2.0, p.y + p.h) }
+                        if a.spot(x, y) is .Edge { .. } { drag(mut a, x, y, x + ((r >> 9) % 400).to_f32() - 200.0, y + ((r >> 11) % 400).to_f32() - 200.0) }
+                    }
+                }
+                assert is_whole(a)
+            }
+            if (seed >> 9) % 2 == 0 { keys(mut a, "\u{17}="); assert is_whole(a) }
+            while a.panes.len() > 1 { seed = (seed * 1103515245 + 12345) % 2147483648; a.drop_pane((seed >> 8) % a.panes.len()); assert is_whole(a) }
+        }
+    }
+}
+
+test "Vim's keys change the size too" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit()
+        keys(mut a, "\u{17}>")
+        assert a.note.contains("no pane beside")
+        keys(mut a, "\u{17}v")
+        // The new pane is the last one, so it grows to the left.
+        let w = a.panes[1].w
+        keys(mut a, "10\u{17}>")
+        assert std.f32.abs(a.panes[1].w - w - a.cell_w * 10.0) <= 1.5
+        keys(mut a, "20\u{17}<")
+        assert std.f32.abs(a.panes[1].w - w + a.cell_w * 10.0) <= 1.5
+        keys(mut a, "\u{17}s")
+        let h = a.panes[2].h
+        keys(mut a, "5\u{17}+")
+        assert std.f32.abs(a.panes[2].h - h - a.line_h * 5.0) <= 1.5
+        keys(mut a, "3\u{17}-\u{17}k\u{17}h\u{17}v\u{17}=")
+        // Three columns of the same width, and the last one has two of the same height.
+        assert a.panes.len() == 4 && is_whole(a)
+        for p in a.panes { assert std.f64.abs(p.x1 - p.x0 - 1.0 / 3.0) < 0.001 }
+        assert !a.docs[0].vim.buf.is_dirty()
+    }
+}
+
+test "the folder tree can be dragged, and keeps its width for the next start" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let a = sit()
+        a.conf_path = .Some("${dir.path()}/config.toml")
+        a.tree.on = true
+        a.prepare()
+        let normal = a.tree_w()
+        assert a.spot(normal - 1.0, 300.0) == .Edge { g: .Tree }
+        drag(mut a, normal - 1.0, 300.0, 399.0, 300.0)
+        assert a.tree_w() == 400.0 && a.panes[0].x == 400.0
+        assert bled.config.load("${dir.path()}/config.toml").tree_w == 400
+        drag(mut a, 399.0, 300.0, 2.0, 300.0)
+        assert a.tree_w() == 100.0
+        a.now += 5_000_000_000
+        assert a.press(99.0, 300.0) && a.release() && !a.press(99.0, 300.0)
+        assert a.tree_w() == normal && bled.config.load("${dir.path()}/config.toml").tree_w == 0
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "Markdown has a button for the preview, and nothing else does" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = sit()
+        let .Some(b) = a.preview_button() else { assert false; return }
+        assert a.spot(b.x + 5.0, 10.0) == .Tool { n: bled.app.ICONS } && a.tip() is .None
+        let _ = a.point_at(b.x + 5.0, 10.0)
+        let tip = a.tip() ?? ""
+        assert tip.contains("Preview")
+        let _ = a.press(b.x + 5.0, 10.0)
+        a.prepare()
+        assert a.panes.len() == 2 && a.panes[1].read && a.has_preview()
+        // The page breaks its lines again for another width.
+        drag(mut a, a.panes[1].x, 300.0, 900.0, 300.0)
+        assert a.panes[1].page.made.w == a.panes[1].w
+        let _ = a.press(b.x + 5.0, 10.0)
+        assert a.panes.len() == 1 && !a.has_preview()
+        a.panes[0].syn = bled.syn.Highlighter.new("a.rs")
+        assert a.preview_button() is .None
+        a.panes[0].syn = bled.syn.Highlighter.new("a.md")
+        a.w = 500.0
+        assert a.preview_button() is .None
+    }
+}

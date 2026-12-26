@@ -22,25 +22,13 @@ pub fn App.chat_w(a: App) -> f32 {
 priv const SLIM: f32 = 240.0
 
 /// Gives the panel another width. The text next to it always keeps a little room.
-pub fn App.resize_chat(mut a: App, w: f32) { a.conf.agent_w = std.num.max(std.num.min(w, a.w - 160.0), SLIM).to_u64() }
-
-/// Is this the edge between the text and the panel, where you can drag it?
-pub fn App.on_chat_edge(a: App, x: f32, y: f32) -> bool { a.chat.on && y >= a.top_h() && y < a.h - BAR_H && x >= a.w - a.chat_w() - 4.0 && x < a.w - a.chat_w() + 4.0 }
-
-/// The mouse button was let go. True if that ends a drag of the edge, and then the new width is kept.
-pub fn App.release(mut a: App) -> bool needs { std.sys.Fs } {
-    if !a.sizing { return false }
-    a.sizing = false
-    a.keep_chat_width()
-    true
-}
-priv fn App.keep_chat_width(mut a: App) needs { std.sys.Fs } { a.keep(.Set { path: "agent_width", raw_value: "${a.conf.agent_w}", as_string: false }) }
+pub fn App.resize_chat(mut a: App, w: f32) { a.conf.agent_w = std.num.max(std.num.min(w, a.w - a.tree_w() - 160.0), SLIM).to_u64() }
 
 /// Wider or narrower from the keyboard.
 fn App.step_chat(mut a: App, wider: bool) needs { std.sys.Fs } {
     if !a.chat.on { a.note = "The agent panel isn't open. Space a opens it"; return }
     a.resize_chat(a.chat_w() + (if wider { 5.0 } else { -5.0 }) * a.cell_w)
-    a.keep_chat_width()
+    a.keep_width(.Chat)
 }
 
 /// The list of commands after a slash, right over the box you type in: where it is in the window, its first
@@ -427,7 +415,7 @@ pub fn App.press_chat(mut a: App, x: f32, y: f32) needs { std.sys.Fs } {
     let .Talk { what } = a.chat_spot(x, y) else { a.chat.menu = .None; return }
     match what { .Knob { .. } | .Value { .. } => (), _ => { a.chat.menu = .None } }
     match what {
-        .Close => a.close_chat(), .New => a.chat.again(), .Past => a.chat.recall(), .Edge => ()
+        .Close => a.close_chat(), .New => a.chat.again(), .Past => a.chat.recall()
         // One that takes more words goes into the box first, so you can type them.
         .Slash { n } => { let list = a.chat.offers(); if n < list.len() { let run = list[n].hint.is_empty(); a.chat.take_offer(n, run) } }
         .Who => a.other_agent()

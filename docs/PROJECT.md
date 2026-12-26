@@ -112,7 +112,13 @@ refreshes, and `q` or Escape goes back to the text.
 | `Ctrl-W s` | `:sp [NAME]` | splits one above the other |
 | `Ctrl-W h j k l` | | goes to the pane on that side, or to the tree |
 | `Ctrl-W w` | | goes to the next pane |
+| `Ctrl-W <` `>` `-` `+` | | makes this pane narrower, wider, lower or higher. `10 Ctrl-W >` does ten steps |
+| `Ctrl-W =` | | makes all panes the same size |
 | `Ctrl-W c` `Ctrl-W o` | `:clo` `:on` | closes this pane, or all the others |
+
+You can also drag the edge between two panes with the mouse, and the edge of the file tree or the agent panel. A double
+click puts an edge back in the middle, or gives a panel its normal width. Bled remembers the width of the tree and of the
+agent panel, as `tree_width` and `agent_width` in the settings.
 
 `:q` closes the current pane, or the file if there's only one pane. `:wa`, `:wqa` and `:qa` apply to all files.
 
@@ -185,7 +191,7 @@ keyword = "#ff4d4d"
 ## Markdown
 
 Markdown files have colours, and blocks of code in them get the colours of their own language. `Space m` or `:preview`
-shows the page beside the text (Ctrl-Shift-M without Vim's keys). It changes while you type and scrolls along with you.
+shows the page beside the text (Ctrl-Shift-M without Vim's keys), and so does the Preview button at the top. It changes while you type and scrolls along with you.
 In a narrow window it takes the place of the text.
 
 Click a link in the preview to go to a heading, open a file, or open a web page in your browser. To scroll with the

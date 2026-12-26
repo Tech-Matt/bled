@@ -1,0 +1,255 @@
+/// The edges you can drag: between two panes, next to the folder tree and next to the agent's panel.
+///
+/// Panes only know where they are, as fractions of the window. An edge is where some of them end and others start, so
+/// dragging it means moving that side of every pane along the line.
+namespace bled.app
+
+/// What's being dragged. `Side` is the right edge of pane `p`, and `Below` its lower one.
+@derive(Copy, Eq)
+pub enum Grip { Chat, Tree, Side { p: u64 }, Below { p: u64 } }
+
+/// The folder tree doesn't get narrower than this, so there's always something left to drag back.
+priv const THIN: f32 = 100.0
+
+/// An edge is only one point wide, so it counts from a little before to a little after. After it there's less room,
+/// because that's where the git marks are, and those can be clicked too.
+priv fn is_near(v: f32, edge: f32) -> bool { v >= edge - 5.0 && v < edge + 3.0 }
+
+/// The edge at this point of the window.
+pub fn App.grip_at(a: App, x: f32, y: f32) -> Option<Grip> {
+    if y < a.top_h() || y >= a.h - BAR_H { return .None }
+    if a.chat.on && is_near(x, a.w - a.chat_w()) { return .Some(.Chat) }
+    if a.tree.on && is_near(x, a.tree_w() - 1.0) { return .Some(.Tree) }
+    for n in 0..a.panes.len() {
+        let p = a.panes[n]
+        let (right, bottom) = (p.x + p.w, p.y + p.h)
+        if p.x1 < 1.0 && is_near(x, right) && y >= p.y - p.head && y < bottom { return .Some(.Side { p: n }) }
+        if p.y1 < 1.0 && is_near(y, bottom) && x >= p.x && x < right { return .Some(.Below { p: n }) }
+    }
+    .None
+}
+
+/// Fractions are rounded to this many steps. Sums of those come out exactly, and `drop_pane` needs that to see
+/// which panes fill a gap completely.
+priv const STEPS: f64 = 65536.0
+priv fn snap(v: f64) -> f64 { std.f64.floor(v * STEPS + 0.5) / STEPS }
+
+/// Where a pane starts and ends, across the edge and along it.
+priv fn across(p: bled.pane.Pane, down: bool) -> (f64, f64) { if down { (p.y0, p.y1) } else { (p.x0, p.x1) } }
+priv fn along(p: bled.pane.Pane, down: bool) -> (f64, f64) { if down { (p.x0, p.x1) } else { (p.y0, p.y1) } }
+
+/// The whole line that the edge of pane `p` is part of: where it is, and from where to where it goes.
+///
+/// Moving only a piece of it could leave panes that no longer come from splitting one in two, and then closing one
+/// of them would leave a hole.
+priv fn App.line_of(a: App, p: u64, down: bool) -> (f64, f64, f64) {
+    let (_, at) = across(a.panes[p], down)
+    let (lo, hi) = along(a.panes[p], down)
+    let more = true
+    while more {
+        more = false
+        for q in a.panes {
+            let (c, d) = across(q, down)
+            let (from, to) = along(q, down)
+            if (c == at || d == at) && from <= hi && to >= lo && (from < lo || to > hi) {
+                lo = std.num.min(lo, from)
+                hi = std.num.max(hi, to)
+                more = true
+            }
+        }
+    }
+    (at, lo, hi)
+}
+
+/// Moves the edge after pane `p`. It stops where a pane beside it would get too small to use. Without a place to go
+/// to, it goes to the middle.
+priv fn App.move_edge(mut a: App, p: u64, down: bool, goal: Option<f64>) {
+    let (at, lo, hi) = a.line_of(p, down)
+    let s = a.space()
+    let need = SMALLEST.to_f64() / std.num.max(if down { s[1] } else { s[0] }, 1.0)
+    let (first, last, low, high): (f64, f64, f64, f64) = (0.0, 1.0, 0.0, 1.0)
+    for q in a.panes {
+        let (c, d) = across(q, down)
+        let (from, to) = along(q, down)
+        if from < lo || to > hi { continue }
+        // One that's too small already doesn't have to grow, but it can't shrink any more.
+        if d == at { low = std.num.max(low, c); first = std.num.max(first, std.num.min(c + need, at)) }
+        if c == at { high = std.num.min(high, d); last = std.num.min(last, std.num.max(d - need, at)) }
+    }
+    let new = snap(std.num.clamp(goal ?? (low + high) / 2.0, first, last))
+    for q in mut a.panes {
+        let (c, d) = across(q, down)
+        let (from, to) = along(q, down)
+        if from < lo || to > hi { continue }
+        if d == at { if down { q.y1 = new } else { q.x1 = new } }
+        if c == at { if down { q.y0 = new } else { q.x0 = new } }
+    }
+    a.arrange()
+}
+
+/// The width and height that all panes share.
+pub fn App.space(a: App) -> [f64; 2] { [std.num.max(a.w - a.tree_w() - a.chat_w(), 0.0).to_f64(), std.num.max(a.h - a.top_h() - BAR_H, 0.0).to_f64()] }
+
+/// The edge goes to where the mouse is.
+fn App.drag(mut a: App, g: Grip, x: f32, y: f32) {
+    a.sized = true
+    let s = a.space()
+    match g {
+        .Chat => a.resize_chat(a.w - x)
+        .Tree => { a.conf.tree_w = std.num.max(std.num.min(x + 1.0, std.num.min(a.w / 2.0, a.w - a.chat_w() - 160.0)), THIN).to_u64(); a.arrange() }
+        .Side { p } => { if p < a.panes.len() && s[0] > 0.0 { a.move_edge(p, false, .Some((x - a.tree_w()).to_f64() / s[0])) } }
+        .Below { p } => { if p < a.panes.len() && s[1] > 0.0 { a.move_edge(p, true, .Some((y - a.top_h()).to_f64() / s[1])) } }
+    }
+}
+
+/// The button went down on an edge. True if it can be dragged now. A double click puts the edge back instead, and then
+/// it's not held, or the smallest move of the mouse would take it away again.
+fn App.grab(mut a: App, g: Grip, x: f32, y: f32) -> bool needs { std.sys.Fs } {
+    let same = std.f32.abs(x - a.clicked[0]) < 4.0 && std.f32.abs(y - a.clicked[1]) < 4.0
+    let twice = same && a.clicked_at > 0 && a.now < a.clicked_at + AGAIN
+    a.clicked = [x, y]
+    a.clicked_at = if twice { 0 } else { a.now }
+    a.clicks = 0
+    a.sized = false
+    if !twice { a.sizing = .Some(g); return true }
+    match g {
+        .Chat => { a.conf.agent_w = 0; a.arrange(); a.keep_width(g) }, .Tree => { a.conf.tree_w = 0; a.arrange(); a.keep_width(g) }
+        .Side { p } => a.move_edge(p, false, .None), .Below { p } => a.move_edge(p, true, .None)
+    }
+    false
+}
+
+/// The mouse button was let go. True if that ends a drag of an edge. The widths of the two panels are kept for the next
+/// start.
+pub fn App.release(mut a: App) -> bool needs { std.sys.Fs } {
+    let .Some(g) = a.sizing else { return false }
+    a.sizing = .None
+    if a.sized { a.keep_width(g) }
+    true
+}
+
+fn App.keep_width(mut a: App, g: Grip) needs { std.sys.Fs } {
+    match g {
+        .Chat => a.keep(.Set { path: "agent_width", raw_value: "${a.conf.agent_w}", as_string: false })
+        .Tree => a.keep(.Set { path: "tree_width", raw_value: "${a.conf.tree_w}", as_string: false })
+        _ => ()
+    }
+}
+
+/// The edge under the mouse, or the one that's being dragged.
+pub fn App.grip(a: App) -> Option<Grip> {
+    if a.sizing is .Some(g) { return .Some(g) }
+    if a.hover is .Edge { g } { .Some(g) } else { .None }
+}
+
+/// Where to draw it, in the window's points.
+pub fn App.grip_area(a: App) -> Option<Area> {
+    let .Some(g) = a.grip() else { return .None }
+    let s = a.space()
+    let (w, h, top) = (s[0], s[1], a.top_h())
+    match g {
+        .Chat => .Some(Area { x: a.w - a.chat_w() - 2.0, y: top, w: 3.0, h: h.to_f32() })
+        .Tree => if a.tree.on { .Some(Area { x: a.tree_w() - 2.0, y: top, w: 3.0, h: h.to_f32() }) } else { .None }
+        .Side { p } => {
+            if p >= a.panes.len() { return .None }
+            let (_, lo, hi) = a.line_of(p, false)
+            .Some(Area { x: a.panes[p].x + a.panes[p].w - 1.0, y: top + (lo * h).to_f32(), w: 3.0, h: ((hi - lo) * h).to_f32() })
+        }
+        .Below { p } => {
+            if p >= a.panes.len() { return .None }
+            let (_, lo, hi) = a.line_of(p, true)
+            .Some(Area { x: a.tree_w() + (lo * w).to_f32(), y: a.panes[p].y + a.panes[p].h - 1.0, w: ((hi - lo) * w).to_f32(), h: 3.0 })
+        }
+    }
+}
+
+/// Makes the pane with the keys bigger by some columns or lines, or smaller if `by` is negative. Like in Vim, it's the
+/// edge after the pane that moves, and only the last pane moves the one before it.
+fn App.grow(mut a: App, down: bool, by: i64) {
+    let p = a.at
+    let s = a.space()
+    let step = by.to_f64() * (if down { a.line_h } else { a.cell_w }).to_f64() / std.num.max(if down { s[1] } else { s[0] }, 1.0)
+    let (c, d) = across(a.panes[p], down)
+    let (from, to) = along(a.panes[p], down)
+    if d < 1.0 { a.move_edge(p, down, .Some(d + step)) }
+    else {
+        let before: Option<u64> = .None
+        for q in 0..a.panes.len() { let (_, e) = across(a.panes[q], down); let (f, t) = along(a.panes[q], down); if e == c && f < to && t > from { before = .Some(q) } }
+        let .Some(q) = before else { a.note = if down { "There's no pane above or below this one" } else { "There's no pane beside this one" }; return }
+        a.move_edge(q, down, .Some(c - step))
+    }
+    a.show_cursor()
+}
+
+/// These boxes could have been made by splitting one box again and again.
+fn comes_from_splits(all: Vec<[f64; 4]>) -> bool {
+    if all.len() < 2 { return true }
+    for k in 0..2u64 {
+        for b in all {
+            let cut = b[k]
+            let (one, two): (Vec<[f64; 4]>, Vec<[f64; 4]>) = ([], [])
+            let through = true
+            for c in all { if c[k + 2] <= cut { one.push(c) } else if c[k] >= cut { two.push(c) } else { through = false } }
+            if through && one.len() > 0 { return comes_from_splits(one) && comes_from_splits(two) }
+        }
+    }
+    false
+}
+
+/// Gives all panes in a row the same width, and all in a column the same height.
+fn App.even(mut a: App) {
+    let all: Vec<u64> = []
+    for i in 0..a.panes.len() { all.push(i) }
+    a.level(all, [0.0, 0.0], [1.0, 1.0])
+    a.arrange()
+    a.show_cursor()
+}
+
+/// Lays these panes out again in the box between two corners. It looks for lines that go all the way through them,
+/// shares the room between the parts, and does the same in every part.
+priv fn App.level(mut a: App, some: Vec<u64>, p0: [f64; 2], p1: [f64; 2]) {
+    if some.len() == 1 {
+        let i = some[0]
+        a.panes[i].x0 = p0[0]
+        a.panes[i].y0 = p0[1]
+        a.panes[i].x1 = p1[0]
+        a.panes[i].y1 = p1[1]
+        return
+    }
+    for down in [false, true] {
+        let (start, end): (f64, f64) = (1.0, 0.0)
+        for i in some { let (c, d) = across(a.panes[i], down); start = std.num.min(start, c); end = std.num.max(end, d) }
+        let cuts: Vec<f64> = [start]
+        while true {
+            let next = end
+            for i in some {
+                let (c, _) = across(a.panes[i], down)
+                if c <= cuts[cuts.len() - 1] || c >= next { continue }
+                let whole = true
+                for k in some { let (e, f) = across(a.panes[k], down); if e < c && f > c { whole = false } }
+                if whole { next = c }
+            }
+            cuts.push(next)
+            if next >= end { break }
+        }
+        let n = cuts.len() - 1
+        if n < 2 { continue }
+        let k = if down { 1u64 } else { 0 }
+        // All parts first, because a pane that got its new place could look like it belongs to the next part.
+        let parts: Vec<Vec<u64>> = []
+        for i in 0..n {
+            let part: Vec<u64> = []
+            for j in some { let (c, d) = across(a.panes[j], down); if c >= cuts[i] && d <= cuts[i + 1] { part.push(j) } }
+            parts.push(move part)
+        }
+        for i in 0..n {
+            let (q0, q1) = (p0, p1)
+            q0[k] = snap(p0[k] + (p1[k] - p0[k]) * i.to_f64() / n.to_f64())
+            q1[k] = if i + 1 == n { p1[k] } else { snap(p0[k] + (p1[k] - p0[k]) * (i + 1).to_f64() / n.to_f64()) }
+            a.level(parts[i], q0, q1)
+        }
+        return
+    }
+}
+
+priv fn App.show_cursor(mut a: App) { let (p, d) = (a.at, a.doc()); if !a.panes[p].read { a.panes[p].reveal(a.docs[d]) } }

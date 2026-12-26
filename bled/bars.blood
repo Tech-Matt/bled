@@ -3,7 +3,10 @@
 namespace bled.app
 
 /// What the buttons at the right end of the toolbar do, from left to right.
-pub const TOOLS: [bled.vim.Act; 7] = [.Tree, .Grep, .SplitRight, .Palette, .Blood, .Agent, .Options]
+pub const TOOLS: [bled.vim.Act; 8] = [.Tree, .Grep, .SplitRight, .Palette, .Blood, .Agent, .Options, .Preview]
+/// All of them but the last one are always there. The preview is a button with its name on it, left of the others,
+/// and only for files that have one.
+pub const ICONS: u64 = 7
 /// The lines on the start screen.
 pub const HINTS: [bled.vim.Act; 7] = [.OpenFolder, .Recent, .Files, .Grep, .Tree, .Tour, .Options]
 pub const TOOL_W: f32 = 32.0
@@ -157,7 +160,19 @@ pub fn App.hint_area(a: App, n: u64) -> Area {
     Area { x: s.x + (s.w - w) / 2.0, y: s.y + s.h * 0.56 + n.to_f32() * a.item_h(), w, h: a.item_h() }
 }
 
-pub fn App.tool_x(a: App, n: u64) -> f32 { a.w - bled.pane.PAD / 2.0 - (TOOLS.len - n).to_f32() * TOOL_W }
+pub fn App.tool_x(a: App, n: u64) -> f32 { a.w - bled.pane.PAD / 2.0 - (ICONS - n).to_f32() * TOOL_W }
+
+/// The button for the preview, if this file has one and there's room between the menus and the other buttons.
+pub fn App.preview_button(a: App) -> Option<Area> {
+    if a.menu_h() == 0.0 || a.panes[a.at].syn.name() != "Markdown" { return .None }
+    let w = a.cell_w * 7.0 + 38.0
+    let x = a.tool_x(0) - w - 6.0
+    if x < a.menu_x(bled.command.GROUPS.len) + a.cell_w { return .None }
+    .Some(Area { x, y: 3.0, w, h: MENU_H - 7.0 })
+}
+
+/// The file with the keys is on screen as a page.
+pub fn App.has_preview(a: App) -> bool { for p in a.panes { if p.read && p.doc == a.doc() { return true } }; false }
 
 priv fn is_in(b: Area, x: f32, y: f32) -> bool { x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h }
 
@@ -169,7 +184,8 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
     if a.closing is .Some(_) { for n in 0..3u64 { if is_in(a.closing_button(n), x, y) { return .Answer { n } } }; return .None }
     if y < a.menu_h() {
         for n in 0..bled.command.GROUPS.len { let mx = a.menu_x(n); if x >= mx && x < mx + a.menu_w(n) { return .Menu { n } } }
-        for n in 0..TOOLS.len { let tx = a.tool_x(n); if x >= tx && x < tx + TOOL_W { return .Tool { n } } }
+        if a.preview_button() is .Some(b) { if x >= b.x && x < b.x + b.w { return .Tool { n: ICONS } } }
+        for n in 0..ICONS { let tx = a.tool_x(n); if x >= tx && x < tx + TOOL_W { return .Tool { n } } }
         return .None
     }
     if a.menu is .Some(g) {
@@ -189,9 +205,9 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
         return if n < bled.options.count(a.options.page) { .Option { n, up: x < b.x + left - a.cell_w || x > b.x + left + a.cell_w * 2.0 } } else { .None }
     }
     if a.finder.on { return .None }
-    // The edge is only one point wide, so it counts from a little before to a little after.
-    if a.on_chat_edge(x, y) { return .Talk { what: .Edge } }
     if a.pop_box() is .Some(b) { if is_in(b, x, y) { return .Offer { n: std.num.min(a.sense.pop.first + ((y - b.y - 4.0) / a.line_h).to_u64(), a.sense.pop.best.len() - 1) } } }
+    for n in 0..a.panes.len() { let p = a.panes[n]; if p.head > 0.0 && is_in(Area { x: p.x + p.w - CROSS_W, y: p.y - p.head, w: CROSS_W, h: p.head }, x, y) { return .PaneCross { n } } }
+    if a.grip_at(x, y) is .Some(g) { return .Edge { g } }
     if y >= a.h - BAR_H {
         let col = (x - (a.w - bled.pane.PAD - bled.vim.cells(a.place).to_f32() * a.cell_w)) / a.cell_w
         if col < 0.0 { return .None }
@@ -204,7 +220,6 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
         return if x >= a.tab_x(n) + a.tab_w(n) - CROSS_W { .Cross { n } } else { .Tab { n } }
     }
     if a.chat.on && x >= a.w - a.chat_w() { return a.chat_spot(x, y) }
-    for n in 0..a.panes.len() { let p = a.panes[n]; if p.head > 0.0 && is_in(Area { x: p.x + p.w - CROSS_W, y: p.y - p.head, w: CROSS_W, h: p.head }, x, y) { return .PaneCross { n } } }
     if a.is_empty() { for n in 0..HINTS.len { if is_in(a.hint_area(n), x, y) { return .Hint { n } } } }
     .None
 }
@@ -229,7 +244,8 @@ pub fn App.tip(a: App) -> Option<str> {
         .Tool { n } => TOOLS[n]
         .Tab { n } => { return .Some(if a.docs[n].path.is_empty() { "no name" } else { a.docs[n].path.clone() }) }
         .Cross { .. } => { return .Some("Close this file   Space x, or a click with the middle button") }
-        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Past => "Go on with an earlier conversation   /resume", .Edge => "Drag to make the panel wider or narrower", .Slash { .. } => "Enter runs it. Tab puts it in the box, so you can add to it", .Who => "Talk to another agent", .File => "Show it the file you're in", .Send => if a.chat.state == .Busy { "Stop it   Escape" } else { "Send it   Enter. Shift-Enter makes a new line" }, .Knob { n } => if n < a.chat.knobs.len() && a.chat.knobs[n].kind == "mode" { "How much it may do by itself   Tab, or Shift-Tab for the next one" } else { "Change this for the conversation   Tab" }, .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
+        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Past => "Go on with an earlier conversation   /resume", .Slash { .. } => "Enter runs it. Tab puts it in the box, so you can add to it", .Who => "Talk to another agent", .File => "Show it the file you're in", .Send => if a.chat.state == .Busy { "Stop it   Escape" } else { "Send it   Enter. Shift-Enter makes a new line" }, .Knob { n } => if n < a.chat.knobs.len() && a.chat.knobs[n].kind == "mode" { "How much it may do by itself   Tab, or Shift-Tab for the next one" } else { "Change this for the conversation   Tab" }, .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
+        .Edge { g } => { return .Some(match g { .Side { .. } | .Below { .. } => "Drag to resize. A double click puts it in the middle", _ => "Drag to resize. A double click brings back the normal width" }) }
         .PaneCross { .. } => { return .Some("Close this pane   Ctrl-W c") }
         .Chip { n } => { return .Some(match n { 0 => "How this file is indented. Click for options", 1 => "The language. Click for all commands", _ => "Click to go to a line" }) }
         _ => { return .None }

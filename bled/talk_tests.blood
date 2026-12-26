@@ -135,8 +135,8 @@ test "the edge of the panel can be dragged, and the width is kept" {
         a.act(.Agent)
         a.prepare()
         let edge = a.w - a.chat_w()
-        assert a.spot(edge - 2.0, 300.0) == .Talk { what: .Edge }
-        assert a.press(edge, 300.0) && a.sizing
+        assert a.spot(edge - 2.0, 300.0) == .Edge { g: .Chat }
+        assert a.press(edge, 300.0) && a.sizing == .Some(.Chat)
         a.point(500.0, 300.0, true)
         a.prepare()
         assert a.chat_w() == 600.0 && a.panes[0].x + a.panes[0].w <= 500.0
@@ -146,7 +146,7 @@ test "the edge of the panel can be dragged, and the width is kept" {
         a.point(1090.0, 300.0, true)
         assert a.chat_w() == 240.0
         a.point(700.0, 300.0, true)
-        assert a.release() && !a.sizing && !a.release()
+        assert a.release() && a.sizing is .None && !a.release()
         assert bled.config.load("${dir.path()}/config.toml").agent_w == 400
         // In a window that's too small for it, the text still gets some room.
         a.w = 500.0

@@ -56,6 +56,8 @@ pub struct Config {
     agent: str = ""
     /// How wide its panel is, in points. 0 means that it goes with the window.
     agent_w: u64 = 0
+    /// The same for the folder tree.
+    tree_w: u64 = 0
     /// Vim's keys. Without them Bled works like most other editors.
     vim: bool = true
     /// Offer the tour at every start.
@@ -131,6 +133,7 @@ pub fn parse(text: str) -> Config {
             "spaces" => { if e.value is .Bool { v } { c.spaces = v } else { c.wrong("spaces", "true or false") } }
             "agent" => { if e.value is .Str { v } { c.agent = v.clone() } else { c.wrong("agent", "a name in quotes") } }
             "agent_width" => { if whole(e.value, 0, 10_000) is .Some(n) { c.agent_w = n } else { c.wrong("agent_width", "a whole number") } }
+            "tree_width" => { if whole(e.value, 0, 10_000) is .Some(n) { c.tree_w = n } else { c.wrong("tree_width", "a whole number") } }
             "agents" => { if e.value is .Table { entries: list } { for x in list { c.helper(x) } } else { c.wrong("agents", "a table") } }
             "mcp" => { if e.value is .Table { entries: list } { for x in list { c.server(x) } } else { c.wrong("mcp", "a table") } }
             "code_help" => { if e.value is .Bool { v } { c.help = v } else { c.wrong("code_help", "true or false") } }
@@ -390,6 +393,8 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # agent = \"claude\"
 # How wide its panel is. Dragging its edge with the mouse changes this. With 0 it depends on the window.
 # agent_width = 0
+# The same for the folder tree. With 0 it's 32 letters wide.
+# tree_width = 0
 
 [colors]
 # background = \"#140306\"

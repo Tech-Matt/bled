@@ -42,8 +42,9 @@ pub struct App {
     finder: bled.finder.Finder
     tree: bled.tree.Tree
     chat: bled.chat.Chat
-    /// The mouse is dragging the edge of the agent's panel.
-    sizing: bool = false
+    /// The edge the mouse is dragging, and whether it has moved yet.
+    sizing: Option<Grip> = .None
+    sized: bool = false
     /// The earlier conversations in the list, and the time of day in seconds since 1970, to say how old they are.
     talks: Vec<bled.acp.Talk>
     wall: u64 = 0
@@ -156,10 +157,10 @@ priv const QUIET: u64 = 150_000_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
-pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Answer { n: u64 }, Offer { n: u64 }, Talk { what: Part } }
+pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Edge { g: Grip }, Answer { n: u64 }, Offer { n: u64 }, Talk { what: Part } }
 /// The parts of the panel with the agent.
 @derive(Copy, Eq)
-pub enum Part { Close, New, Past, Edge, Slash { n: u64 }, Who, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 }, File, Send, Knob { n: u64 }, Value { n: u64 } }
+pub enum Part { Close, New, Past, Slash { n: u64 }, Who, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 }, File, Send, Knob { n: u64 }, Value { n: u64 } }
 
 pub const BAR_H: f32 = 26.0
 pub const TABS_H: f32 = 28.0
@@ -167,7 +168,7 @@ pub const MENU_H: f32 = 30.0
 /// The title over a pane, when there's more than one.
 pub const HEAD_H: f32 = 22.0
 /// A pane narrower or lower than this is too small to use.
-priv const SMALLEST: f32 = 90.0
+const SMALLEST: f32 = 90.0
 /// How long the letters of something like `jk` may be apart to count as one key.
 priv const QUICK: u64 = 300_000_000
 /// How long an unfinished mapping of your own waits for its next key.
@@ -299,8 +300,11 @@ pub fn App.split(mut a: App, down: bool) -> bool {
     true
 }
 
-/// Closes a pane and gives its place to the ones beside it. Every split made two halves, so on some
+/// Closes a pane and gives its place to the ones beside it. Every split made two parts, so on some
 /// side there are always panes that share exactly the whole edge.
+///
+/// After some dragging, panes can also line up by chance. Giving the place to those could leave panes that no longer
+/// come from splitting, like the sails of a windmill, and the one in the middle couldn't be closed without a hole.
 pub fn App.drop_pane(mut a: App, p: u64) {
     if a.panes.len() < 2 { return }
     let o = a.panes[p]
@@ -317,6 +321,15 @@ pub fn App.drop_pane(mut a: App, p: u64) {
             if touches && within { heirs.push(i); got += if side < 2 { q.y1 - q.y0 } else { q.x1 - q.x0 } }
         }
         if heirs.len() == 0 || got != (if side < 2 { y1 - y0 } else { x1 - x0 }) { continue }
+        let next: Vec<[f64; 4]> = []
+        for i in 0..a.panes.len() {
+            if i == p { continue }
+            let q = a.panes[i]
+            let b = [q.x0, q.y0, q.x1, q.y1]
+            if heirs.contains(i) { match side { 0 => { b[2] = x1 }, 1 => { b[0] = x0 }, 2 => { b[3] = y1 }, _ => { b[1] = y0 } } }
+            next.push(b)
+        }
+        if !comes_from_splits(next) { continue }
         for i in heirs {
             match side { 0 => { a.panes[i].x1 = x1 }, 1 => { a.panes[i].x0 = x0 }, 2 => { a.panes[i].y1 = y1 }, _ => { a.panes[i].y0 = y0 } }
         }
@@ -672,7 +685,7 @@ priv fn App.toggle_tree(mut a: App) needs { std.sys.Fs } {
     if !path.is_empty() { a.tree.reveal(path) }
 }
 
-pub fn App.tree_w(a: App) -> f32 { if a.tree.on { std.num.min((bled.tree.COLS.to_f32() + 1.0) * a.cell_w, a.w / 2.0) } else { 0.0 } }
+pub fn App.tree_w(a: App) -> f32 { if a.tree.on { std.f32.floor(std.num.min(if a.conf.tree_w > 0 { a.conf.tree_w.to_f32() } else { (bled.tree.COLS.to_f32() + 1.0) * a.cell_w }, a.w / 2.0)) } else { 0.0 } }
 
 /// Brings the view up to date with the document it shows.
 fn App.after(mut a: App) {
@@ -745,7 +758,7 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
         if row >= 0 && a.finder.first + row.to_u64() < a.finder.count() { a.finder.at = a.finder.first + row.to_u64(); a.take_pick(.Here) }
         return false
     }
-    if spot == (.Talk { what: .Edge }) { a.sizing = true; return true }
+    if spot is .Edge { g } { return a.grab(g, x, y) }
     if a.chat.on && y >= a.top_h() && x >= a.w - a.chat_w() { a.press_chat(x, y); return false }
     a.chat.has_keys = false
     if y >= a.top_h() && x < a.tree_w() {
@@ -779,7 +792,7 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
 }
 
 /// How fast the next click has to come to count as a double click.
-priv const AGAIN: u64 = 400_000_000
+const AGAIN: u64 = 400_000_000
 
 /// This point is in the text of the pane with the keys, and not on a button.
 pub fn App.is_text(a: App, x: f32, y: f32) -> bool {
@@ -789,7 +802,7 @@ pub fn App.is_text(a: App, x: f32, y: f32) -> bool {
 
 /// Puts the cursor where the mouse is, or selects up to there.
 pub fn App.point(mut a: App, x: f32, y: f32, drag: bool) {
-    if a.sizing { a.resize_chat(a.w - x); return }
+    if a.sizing is .Some(g) { a.drag(g, x, y); return }
     if a.panes[a.at].read { return }
     let (p, d) = (a.at, a.doc())
     let (line, col) = a.panes[p].spot(a.docs[d], x - a.panes[p].x, y - a.panes[p].y)
@@ -893,6 +906,7 @@ fn App.act(mut a: App, act: bled.vim.Act) needs { std.sys.Fs } {
         .Problems => a.show_issues(), .NextIssue => a.next_issue(false), .PrevIssue => a.next_issue(true)
         .Unsure => { if a.sense.unsure.is_empty() { a.note = "The last rename didn't skip anything" } else { a.show_places(.Places, a.sense.unsure.clone()) } }
         .NextScar => a.next_scar(false), .PrevScar => a.next_scar(true), .ShowScar => a.at_scar(false), .UndoScar => a.at_scar(true)
+        .Grow { down, by } => a.grow(down, by), .Even => a.even()
         .Update => a.update(), .Preview => a.preview(), .Vim => a.change_option(.Vim, true)
         .Back => a.go_back(true), .Ahead => a.go_back(false), .Trust => a.trust(), .Restart => a.restart_help()
         .Grep => a.open_finder(.Grep, ""), .Palette => a.open_finder(.Commands, "")
@@ -1130,7 +1144,8 @@ pub fn App.tab_at(a: App, x: f32) -> Option<u64> {
 pub fn App.arrange(mut a: App) {
     let top = a.top_h()
     let side = a.tree_w()
-    let (w, h) = (std.num.max(a.w - side - a.chat_w(), 0.0).to_f64(), std.num.max(a.h - top - BAR_H, 0.0).to_f64())
+    let s = a.space()
+    let (w, h) = (s[0], s[1])
     let side_r = a.chat.on
     let head = if a.panes.len() > 1 { HEAD_H } else { 0.0 }
     let (cell_w, line_h) = (a.cell_w, a.line_h)

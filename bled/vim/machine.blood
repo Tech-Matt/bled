@@ -324,7 +324,7 @@ fn Vim.run(mut v: Vim, c: Cmd) -> bool {
         if v.wounds.list.is_empty() { return v.sorry("Nothing has changed yet") }
     }
     if (c.key == '*' || c.key == '#') && (c.pre == 0 || c.pre == 'g') && !v.look_for_word(c.key == '#', c.pre == 'g') { return false }
-    if c.pre == ctrl('w') { return v.pane_key(c.key) }
+    if c.pre == ctrl('w') { return v.pane_key(c.key, c.count) }
     if c.pre == 'g' && (c.key == 't' || c.key == 'T') && c.op == .None {
         return v.act(if c.key == 'T' { .PrevTab } else if c.count > 0 { .ToTab { n: c.count - 1 } } else { .NextTab })
     }
@@ -408,10 +408,13 @@ fn Vim.special(mut v: Vim, k: u32) -> bool {
 }
 
 /// The keys after Ctrl-W. They work with and without Ctrl still held, like in Vim.
-fn Vim.pane_key(mut v: Vim, k: u32) -> bool {
+fn Vim.pane_key(mut v: Vim, k: u32, count: u64) -> bool {
+    let n = std.num.clamp(count, 1, 10_000).to_i64()
     match if k < 27 { k + 96 } else { k } {
         'h' | K_LEFT => v.act(.GoLeft), 'j' | K_DOWN => v.act(.GoDown), 'k' | K_UP => v.act(.GoUp), 'l' | K_RIGHT => v.act(.GoRight)
         'w' => v.act(.NextPane), 'c' | 'q' => v.act(.ClosePane), 'o' => v.act(.OnlyPane)
+        '>' => v.act(.Grow { down: false, by: n }), '<' => v.act(.Grow { down: false, by: 0 - n })
+        '+' => v.act(.Grow { down: true, by: n }), '-' => v.act(.Grow { down: true, by: 0 - n }), '=' => v.act(.Even)
         's' => { v.ask = .Split { down: true, path: "" }; true }
         'v' => { v.ask = .Split { down: false, path: "" }; true }
         _ => false

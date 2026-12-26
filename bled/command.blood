@@ -101,6 +101,7 @@ priv fn with_vim() -> Vec<Command> {
     act(mut out, g, "Split below", "Ctrl-W s", .SplitDown)
     act(mut out, g, "Close this pane", "Ctrl-W c", .ClosePane)
     act(mut out, g, "Only this pane", "Ctrl-W o", .OnlyPane)
+    act(mut out, g, "All panes the same size", "Ctrl-W =", .Even)
     act(mut out, g, "Preview of a Markdown file", "Space m", .Preview); line(mut out)
     act(mut out, g, "Bigger text", "Ctrl +", .Bigger); line(mut out)
     act(mut out, g, "Smaller text", "Ctrl -", .Smaller)

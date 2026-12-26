@@ -192,7 +192,7 @@ pub fn handle(mut win: Win, mut a: bled.app.App, ev: ui.engine.HostEvent) -> boo
 
 /// Over an edge that can be dragged, the mouse pointer says so.
 priv fn Win.shape(mut win: Win, a: bled.app.App) needs { ui.WindowHost } {
-    let _ = win.sh.set_cursor(if a.sizing || a.hover == (.Talk { what: .Edge }) { ui.PointerCursor.ResizeEW } else { ui.PointerCursor.Default })
+    let _ = win.sh.set_cursor(match a.grip() { .None => ui.PointerCursor.Default, .Some(.Below { .. }) => ui.PointerCursor.ResizeNS, _ => ui.PointerCursor.ResizeEW })
 }
 
 /// Command and a letter. False if it doesn't mean anything here.

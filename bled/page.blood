@@ -516,6 +516,8 @@ priv fn Page.words(mut p: Page, src: str, ls: [Ln], base: bled.markdown.Look) {
             _ => {
                 // A new line in the file is only a space here, unless two spaces or a backslash say otherwise.
                 let i = r.from
+                // After a <br> it's nothing at all, or the next line would start with that space.
+                if i < r.to && b[i] == '\n' && p.text.ends_with("\n") { row = std.num.min(row + 1, ls.len - 1); i += 1 }
                 while i < r.to {
                     let e = i
                     while e < r.to && b[e] != '\n' { e += 1 }

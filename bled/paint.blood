@@ -59,7 +59,7 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             place(mut v, 16, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
             place(mut v, 17, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => knob_list(mut v, a, first, n, b.w) })
         }
-        if a.sizing || a.hover == (.Talk { what: .Edge }) { place(mut v, 22, Spot { x: a.w - a.chat_w() - 2.0, y: a.top_h(), w: 3.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, red, { mut _v => () }) }
+        if a.grip_area() is .Some(b) { place(mut v, 22, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, red, { mut _v => () }) }
         if a.slash_box() is .Some(k) {
             let (b, first, n) = k
             place(mut v, 23, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
@@ -115,7 +115,17 @@ priv fn menus(mut v: ui.View<u8>, a: bled.app.App) {
         end = x + w
     }
     let first = a.tool_x(0)
-    for n in 0..bled.app.TOOLS.len {
+    if a.preview_button() is .Some(b) {
+        let on = a.has_preview()
+        round(mut v, b.x, b.y, b.w, b.h, if on || (a.hover == .Tool { n: bled.app.ICONS }) { t.select } else { t.line })
+        let ink = if on { t.cursor } else { t.gutter_now }
+        // A page with a few lines on it.
+        outline(mut v, b.x + 8.0, b.y + 4.0, 12.0, 15.0, 2.0, ink)
+        for k in 0..3u64 { rect(mut v, b.x + 11.0, b.y + 8.0 + k.to_f32() * 3.0, if k == 2 { 3.5 } else { 6.0 }, 1.0, ink) }
+        put(mut v, a, b.x + 28.0, y, "Preview", if on { t.text } else { t.function })
+        first = b.x
+    }
+    for n in 0..bled.app.ICONS {
         let x = a.tool_x(n)
         if (a.hover == .Tool { n }) { round(mut v, x + 2.0, 3.0, bled.app.TOOL_W - 4.0, bled.app.MENU_H - 7.0, t.select) }
         let on = (n == 0 && a.tree.on) || (n == 1 && a.finder.on && a.finder.kind == .Grep) || (n == 3 && a.finder.on && a.finder.kind == .Commands) || (n == 4 && a.conf.blood) || (n == 5 && a.chat.on) || (n == 6 && a.options.on)

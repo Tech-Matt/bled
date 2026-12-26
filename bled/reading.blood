@@ -74,7 +74,12 @@ fn App.prepare_reading(mut a: App, p: u64) {
     if had != want && !wait {
         let all = ""
         if n > bled.page.MOST { all.push("This file is too big for the preview.") } else { a.docs[d].vim.buf.rope.to_text(0, n, mut all) }
+        // In another width the lines break somewhere else, so the line at the top has to be found again.
+        let top = a.panes[p].top.to_f32()
+        let i = a.panes[p].page.line_at(top)
+        let hold: Option<(u64, f32)> = if had.doc == want.doc && had.w != want.w && i < a.panes[p].page.lines.len() && top > 0.0 { let s = a.panes[p].page.lines[i].source; .Some((s, top - a.panes[p].page.y_of(s))) } else { .None }
         a.panes[p].page.make(all, want)
+        if hold is .Some(h) { a.panes[p].top = std.num.max(a.panes[p].page.y_of(h.0) + h.1, 0.0).to_f64() }
     }
     a.panes[p].first = 0
     a.panes[p].last = 0

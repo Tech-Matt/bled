@@ -94,6 +94,11 @@ test "quotes, warnings, code and rules" {
     assert p.text.contains("    if") && !p.text.contains("```") && !p.text.contains("WARNING")
 }
 
+test "a line after a break starts at the edge" {
+    let p = page("**a**<br>\nb\n", 60)
+    assert lines(p) == ["a", "b"] && p.bits[p.lines[0].from].x == p.bits[p.lines[1].from].x && p.text.contains("\nb")
+}
+
 test "a table keeps its columns apart, and shrinks when there's no room" {
     let src = "| a | long words |\n|---|--:|\n| b `x|y` | c |\n"
     let p = page(src, 60)
