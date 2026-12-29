@@ -103,13 +103,14 @@ pub fn hear(line: str) -> Heard {
             list.sort_by({ x, y => y.at.cmp(x.at) })
             return .Past { list: move list }
         }
-        // Opening an old conversation answers like a new one, only without its name, because we know that.
+        // Opening an old conversation answers like a new one. Some agents repeat its name and others don't. We know the
+        // name already, so it's always left out, and that's how the panel tells the two answers apart.
         if n == OPEN || n == LOAD {
             let knobs: Vec<Knob> = []
             old_knob(mut knobs, r, "modes", "mode", "Mode", "currentModeId", "availableModes", "id")
             if r.get("configOptions") is .Some(all) { settings(mut knobs, all) }
             old_knob(mut knobs, r, "models", "model", "Model", "currentModelId", "availableModels", "modelId")
-            return .Opened { session: text_at(r, "sessionId"), knobs: move knobs }
+            return .Opened { session: if n == LOAD { "" } else { text_at(r, "sessionId") }, knobs: move knobs }
         }
         if n == LOGIN { return .Welcome }
         // After you changed a setting it sends all of them, because the others can depend on it.
