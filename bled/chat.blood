@@ -226,8 +226,18 @@ pub fn Chat.again(mut c: Chat) {
 pub fn Chat.step(mut c: Chat, s: bled.agent.Step) { c.go(match s { .Fetching => .Fetching, .LoggingIn => .LoggingIn, .Starting => .Starting }) }
 
 /// Gives up on the agent that's starting. Anything that still arrives from it is ignored.
+///
+/// If it was opening an earlier conversation, what's already here of that has to go. The next message goes to
+/// a new agent that knows nothing about it, and with the old words above it you'd think it does.
 pub fn Chat.cancel(mut c: Chat) {
     if !c.is_coming() { return }
+    if c.loading {
+        c.loading = false
+        c.session = ""
+        c.list.clear()
+        c.up = 0
+        c.push(.Note, "That conversation wasn't opened. It's still saved, and your next message starts a new one")
+    }
     c.orders.push(.Stop)
     c.run += 1
     c.waiting = false

@@ -248,6 +248,18 @@ test "a slash lists the agent's commands and Bled's own, and Enter runs one" {
     assert c.input.is_empty() && c.list.is_empty() && said(mut c) == "again\n"
 }
 
+test "giving up on an earlier conversation leaves nothing of it" {
+    let c = talk()
+    let _ = c.hear(.Ready { embeds: true, recalls: true, logins: [] })
+    opened(mut c)
+    c.load("old")
+    let _ = c.hear(.Text { who: .You, text: "hi" })
+    let _ = c.hear(.Text { who: .Agent, text: "hello" })
+    c.cancel()
+    assert c.state == .Off && !c.loading && c.session.is_empty()
+    assert c.list.len() == 1 && c.list[0].kind == .Note
+}
+
 test "an earlier conversation comes back with both sides of it" {
     let c = talk()
     let _ = c.hear(.Ready { embeds: true, recalls: true, logins: [] })
