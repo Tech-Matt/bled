@@ -168,7 +168,12 @@ test "Markdown has a button for the preview, and nothing else does" {
         a.panes[0].syn = bled.syn.Highlighter.new("a.rs")
         assert a.preview_button() is .None
         a.panes[0].syn = bled.syn.Highlighter.new("a.md")
-        a.w = 500.0
+        // With less room it's only the picture, and it still works.
+        let full = a.preview_button() ?? bled.app.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        a.w = a.menu_x(bled.command.GROUPS.len) + a.cell_w + (a.w - full.x - full.w) + 30.0
+        let .Some(small) = a.preview_button() else { assert false; return }
+        assert small.w < full.w && a.spot(small.x + 5.0, 10.0) == .Tool { n: bled.app.ICONS }
+        a.w -= 10.0
         assert a.preview_button() is .None
     }
 }

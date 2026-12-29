@@ -2,21 +2,25 @@
 namespace bled.paint
 
 /// Everything of a page that's in view.
-fn sheet(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane) {
+fn sheet(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane) { page(mut v, a, Grid { dot: a.dot, ox: p.x, oy: p.y }, p.page, 0.0, p.top.to_f32(), p.h, false) }
+
+/// A page `left` points from the edge and scrolled down by `top`, which is less than 0 if it begins further down. Nothing
+/// is painted below `high`. With `dim` its words are as quiet as a comment.
+fn page(mut v: ui.View<u8>, a: bled.app.App, g: Grid, p: bled.page.Page, left: f32, top: f32, high: f32, dim: bool) {
     let t = a.theme
-    let g = Grid { dot: a.dot, ox: p.x, oy: p.y }
-    let top = p.top.to_f32()
     let cell = a.cell_w
     let lh = a.line_h
-    for s in p.page.shapes {
+    for one in p.shapes {
+        let s = one
+        s.x += left
         let y = s.y - top
-        if y > p.h || y + s.h + 4.0 < 0.0 { continue }
+        if y > high || y + s.h + 4.0 < 0.0 { continue }
         let seed = s.y.to_u64() * 7 + 3
         match s.kind {
             // A long block only needs the part you can see.
-            .Code => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, p.h + 4.0) - from, t.line) }
-            .Quote => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, p.h + 4.0) - from, t.edge) }
-            .Alert => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, p.h + 4.0) - from, t.ink) }
+            .Code => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, high + 4.0) - from, t.line) }
+            .Quote => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, high + 4.0) - from, t.edge) }
+            .Alert => { let from = std.num.max(y, -4.0); rect(mut v, s.x, from, s.w, std.num.min(y + s.h, high + 4.0) - from, t.ink) }
             .Rule => rect(mut v, s.x, y, s.w, s.h, t.edge)
             .Torn => if a.conf.blood { stroke(mut v, g, seed, s.x, y, s.w, t.ink) } else { rect(mut v, s.x, y, s.w, 2.0, t.ink) }
             .Drop => round(mut v, s.x + cell, y + lh / 2.0 - 2.5, 5.0, 5.0, t.ink)
@@ -28,17 +32,19 @@ fn sheet(mut v: ui.View<u8>, a: bled.app.App, p: bled.pane.Pane) {
             }
         }
     }
-    for i in p.page.line_at(top)..p.page.lines.len() {
-        let l = p.page.lines[i]
+    for i in p.line_at(std.num.max(top, 0.0))..p.lines.len() {
+        let l = p.lines[i]
         let y = l.y - top
-        if y > p.h { break }
+        if y > high { break }
         for k in l.from..l.to {
-            let b = p.page.bits[k]
-            let s = p.page.text[b.from..b.to]
+            let b = p.bits[k]
+            b.x += left
+            let s = p.text[b.from..b.to]
             let hex = match b.look {
-                .Head | .Strong | .Both => t.wordmark, .Slanted => t.kind, .Code => t.string, .Link => t.string, .Quiet => t.function
+                .Head | .Strong | .Both => t.wordmark, .Slanted => t.kind, .Code => t.string, .Link => t.string, .Math => t.number, .Quiet => t.function
                 .Struck => t.comment, .Source => t.tone(b.tone), _ => t.text
             }
+            if dim { hex = match b.look { .Head | .Strong | .Both | .Code | .Link => t.function, .Source => t.tone(b.tone), _ => t.comment } }
             let w = cells(s).to_f32() * cell * l.size
             if b.look == .Code { round(mut v, b.x - 2.0, y + 2.0, w + 4.0, lh * l.size - 4.0, t.line) }
             if b.link > 0 { rect(mut v, b.x, y + lh * l.size - 3.0, w, 1.0, t.gutter) }

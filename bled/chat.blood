@@ -9,7 +9,7 @@ pub enum State { Off, Fetching, LoggingIn, Starting, Locked, Idle, Busy }
 @derive(Copy, Eq)
 pub enum Kind { You, Agent, Thought, Tool, Plan, Note }
 @derive(Copy, Eq)
-pub enum Look { Plain, Head, Code, Old, New, Quiet }
+pub enum Look { Plain, Code, Old, New, Quiet }
 
 /// One line on screen, as a piece of the text of its entry.
 @derive(Copy)
@@ -27,13 +27,14 @@ pub struct Entry {
     asking: bool = false
     verdict: str = ""
     rows: Vec<Row>
+    /// What the agent says and thinks is Markdown, so it's a page instead of rows. It takes up whole lines all the same,
+    /// because that's what the panel scrolls by.
+    page: bled.page.Page
     /// For which width the rows are, and up to where in the text and in the rows they won't change any
     /// more. An answer comes in hundreds of small pieces, and only its last line has to be done again.
     cols: u64 = 0
     done: u64 = 0
     done_rows: u64 = 0
-    /// That point is inside a block of code.
-    fenced: bool = false
     laid: u64 = 0
 }
 
@@ -89,6 +90,9 @@ pub struct Chat {
     total: u64 = 0
     room: u64 = 10
     cols: u64 = 40
+    /// The size of a letter, because a heading in a page is more than one line high.
+    cell: f32 = 8.0
+    line: f32 = 20.0
     /// While you pick an agent: which line of the list.
     pick: u64 = 0
     /// For every line of that list: 0 if the program isn't here, 1 if Bled has to download it, 2 if it's ready.
@@ -116,7 +120,8 @@ pub fn Chat.tick(mut c: Chat, now: u64) -> bool {
     true
 }
 
-priv fn Chat.push(mut c: Chat, kind: Kind, text: str) { c.list.push(Entry { kind, text: text.clone(), rows: [] }) }
+pub fn entry(kind: Kind, text: str) -> Entry { Entry { kind, text: text.clone(), rows: [], page: bled.page.Page.new() } }
+priv fn Chat.push(mut c: Chat, kind: Kind, text: str) { c.list.push(entry(kind, text)) }
 pub fn Chat.say(mut c: Chat, text: str) { c.push(.Note, text) }
 
 /// Starts an agent, or starts over with another one.
@@ -405,7 +410,7 @@ pub fn Chat.hear(mut c: Chat, move h: bled.acp.Heard) -> bool {
             let n = c.list.len() - 1
             c.list[n].asking = true
             c.list[n].open = true
-            let rows = c.list[n].height(c.cols)
+            let rows = c.list[n].height(c.cols, c.cell, c.line)
             c.asks.push(Ask { id: move id, tool: tool.id.clone(), choices: move choices })
             // The answers take room from the conversation. If it still doesn't fit, it starts where you can
             // see it, and the rest is further down.
@@ -447,7 +452,7 @@ priv fn Chat.tool(mut c: Chat, t: bled.acp.Tool) -> u64 {
     let n = c.list.len()
     let at = n
     for i in 0..n { if c.list[n - 1 - i].kind == .Tool && c.list[n - 1 - i].id == t.id { at = n - 1 - i; break } }
-    if at == n { c.list.push(Entry { kind: .Tool, text: "", id: t.id.clone(), status: .Waiting, rows: [] }) }
+    if at == n { let e = entry(.Tool, ""); e.id = t.id.clone(); e.status = .Waiting; c.list.push(move e) }
     if t.status is .Some(s) { c.list[at].status = s }
     let old = c.list[at].text.clone()
     let head = first_line(old)
@@ -499,7 +504,18 @@ priv fn Chat.right(c: Chat) -> u64 { let i = c.at; if i < c.input.len() { i += 1
 priv fn Entry.write(mut e: Entry, text: str) { e.text = text.clone(); e.cols = 0 }
 
 /// How many lines it takes up, without the empty one after it.
-pub fn Entry.height(mut e: Entry, cols: u64) -> u64 { e.lay(cols); std.num.min(e.rows.len(), e.limit()) }
+pub fn Entry.height(mut e: Entry, cols: u64, cell: f32, line: f32) -> u64 {
+    if e.is_page() {
+        let want = bled.page.Made { revision: e.text.len(), w: cols.to_f32() * cell, cell, line }
+        if e.page.made != want { e.page.make_said(e.text, want) }
+    } else { e.lay(cols) }
+    e.shown()
+}
+
+pub fn Entry.is_page(e: Entry) -> bool { e.kind == .Agent || e.kind == .Thought }
+
+/// How many lines all of it takes up, also the ones that don't show.
+priv fn Entry.all(e: Entry) -> u64 { if e.is_page() { std.f32.ceil(e.page.tall / std.num.max(e.page.made.line, 1.0) - 0.05).to_u64() } else { e.rows.len() } }
 
 /// Thoughts and the insides of tool calls would bury the answer, so they show a little and open on a click.
 priv fn Entry.limit(e: Entry) -> u64 {
@@ -507,12 +523,12 @@ priv fn Entry.limit(e: Entry) -> u64 {
     match e.kind { .Thought => 2, .Tool => 9, _ => 0xffff_ffff }
 }
 
-pub fn Entry.shown(e: Entry) -> u64 { std.num.min(e.rows.len(), e.limit()) }
-pub fn Entry.is_cut(e: Entry) -> bool { e.rows.len() > e.limit() }
+pub fn Entry.shown(e: Entry) -> u64 { std.num.min(e.all(), e.limit()) }
+pub fn Entry.is_cut(e: Entry) -> bool { e.all() > e.limit() }
 
 /// Breaks the text into lines that fit.
 priv fn Entry.lay(mut e: Entry, cols: u64) {
-    if e.cols != cols { e.cols = cols; e.rows.clear(); e.done = 0; e.done_rows = 0; e.fenced = false; e.laid = 0 }
+    if e.cols != cols { e.cols = cols; e.rows.clear(); e.done = 0; e.done_rows = 0; e.laid = 0 }
     if e.laid == e.text.len() && e.laid > 0 { return }
     e.rows.truncate(e.done_rows)
     let n = e.text.len()
@@ -524,15 +540,9 @@ priv fn Entry.lay(mut e: Entry, cols: u64) {
         let look: Look = .Plain
         let first = i == 0
         if e.kind == .Tool { if !first { look = if line.starts_with("- ") { .Old } else if line.starts_with("+ ") { .New } else if line.starts_with("$$ ") { .Code } else { .Quiet } } }
-        else if e.kind == .Agent {
-            if line.trim().starts_with("```") { look = .Quiet; e.fenced = !e.fenced }
-            else if e.fenced { look = .Code }
-            else if line.starts_with("#") { look = .Head }
-        }
         fold(mut e.rows, line, i, cols, look)
         i = end + 1
         if end < n { e.done = i; e.done_rows = e.rows.len() }
-        else if look == .Quiet && e.kind == .Agent { e.fenced = !e.fenced }
     }
     e.laid = n
 }
@@ -567,7 +577,7 @@ pub fn Chat.prepare(mut c: Chat, cols: u64, room: u64) {
     c.cols = std.num.max(cols, 8)
     c.room = room
     let total: u64 = 0
-    for e in mut c.list { total += e.height(c.cols) + 1 }
+    for e in mut c.list { total += e.height(c.cols, c.cell, c.line) + 1 }
     // If you've scrolled up to read something, the view stays there while new text comes in below.
     if c.up > 0 && c.total > 0 && total > c.total { c.up += total - c.total }
     c.total = total
@@ -582,14 +592,17 @@ pub fn Chat.scroll(mut c: Chat, lines: i64) {
 /// The number of the first line that shows.
 pub fn Chat.top(c: Chat) -> u64 { if c.total > c.room { c.total - c.room - c.up } else { 0 } }
 
-/// Which entry the `n`th line on screen belongs to.
-pub fn Chat.entry_at(c: Chat, n: u64) -> Option<u64> {
+/// Which entry the `n`th line on screen belongs to, and which of the entry's lines that is.
+pub fn Chat.entry_at(c: Chat, n: u64) -> Option<(u64, u64)> {
     let line = c.top() + n
     let y: u64 = 0
     for i in 0..c.list.len() {
-        let h = std.num.min(c.list[i].rows.len(), c.list[i].limit())
-        if line >= y && line < y + h { return .Some(i) }
+        let h = c.list[i].shown()
+        if line >= y && line < y + h { return .Some((i, line - y)) }
         y += h + 1
     }
     .None
 }
+
+/// There's a page to show, and those need the bold font as well.
+pub fn Chat.has_page(c: Chat) -> bool { if !c.on { return false }; for e in c.list { if e.is_page() { return true } }; false }

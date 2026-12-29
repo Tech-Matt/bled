@@ -53,7 +53,7 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             if a.tabs_h() > 0.0 { place(mut v, 1, Spot { x: 0.0, y: a.menu_h(), w: a.w, h: a.tabs_h() - 1.0 }, ground, { mut v => tabs(mut v, a) }) }
         }
         if a.tree.on { place(mut v, 3, Spot { x: 0.0, y: a.top_h(), w: a.tree_w() - 1.0, h: std.num.max(a.h - a.top_h() - bled.app.BAR_H, 0.0) }, ground, { mut v => tree(mut v, a) }) }
-        if a.chat.on { let b = a.chat_box(); place(mut v, 15, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => chatter(mut v, a, b) }) }
+        if a.chat.on { let b = a.chat_box(); place(mut v, 15, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => chatter(mut v, a, b) }); if a.talk_area() is .Some(b) { place(mut v, 24, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => conversation(mut v, a, b) }) } }
         if a.knob_box() is .Some(k) {
             let (b, first, n) = k
             place(mut v, 16, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
@@ -122,7 +122,7 @@ priv fn menus(mut v: ui.View<u8>, a: bled.app.App) {
         // A page with a few lines on it.
         outline(mut v, b.x + 8.0, b.y + 4.0, 12.0, 15.0, 2.0, ink)
         for k in 0..3u64 { rect(mut v, b.x + 11.0, b.y + 8.0 + k.to_f32() * 3.0, if k == 2 { 3.5 } else { 6.0 }, 1.0, ink) }
-        put(mut v, a, b.x + 28.0, y, "Preview", if on { t.text } else { t.function })
+        if b.w > bled.app.TOOL_W { put(mut v, a, b.x + 28.0, y, "Preview", if on { t.text } else { t.function }) }
         first = b.x
     }
     for n in 0..bled.app.ICONS {

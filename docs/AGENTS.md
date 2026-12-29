@@ -45,6 +45,10 @@ skills and so on. The arrows choose one, Enter runs it, and Tab puts it in the b
 Drag the left edge of the panel to resize it, or use `:wider` and `:narrower`. Bled keeps the width as `agent_width` in
 the settings, and with 0 it depends on the size of the window.
 
+Answers are Markdown, with the same headings, tables, coloured code and [formulas](PROJECT.md#markdown) as in the preview.
+A click on a link opens the file, at its line if there is one, or the page in your browser. The status bar shows where a link
+goes while the mouse is over it.
+
 Click a thought or a tool call to expand it. Click the agent's name to switch to another agent.
 
 ## What it can do

@@ -21,21 +21,8 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     if c.recalls { button(mut v, a, past, 4.0, 6.0 * a.cell_w, bled.app.TALK_H - 9.0, "Past", hot == .Some(.Past), false) }
     button(mut v, a, new, 4.0, 5.0 * a.cell_w, bled.app.TALK_H - 9.0, "New", hot == .Some(.New), false)
 
-    // The conversation. Only the entries that show get painted.
     let f = a.foot()
     let foot = f.top
-    let top = c.top()
-    let y: u64 = 0
-    for i in 0..c.list.len() {
-        let e = c.list[i]
-        let all = e.rows.len()
-        let h = e.shown()
-        if y + h > top && y < top + c.room { entry(mut v, a, g, i, y.to_i64() - top.to_i64(), h, all > h) }
-        y += h + 1
-    }
-    if c.list.is_empty() && (c.state == .Idle || c.state == .Busy) { put(mut v, a, pad, bled.app.TALK_H + 6.0, "It works in ${bled.brand.leaf(a.root)}", t.comment) }
-    if c.up > 0 { let s = "${c.up} more below"; put(mut v, a, b.w - pad - cells(s).to_f32() * a.cell_w, foot - a.line_h, s, t.gutter_now) }
-
     // The part at the bottom. Blood runs along the line above it while the agent is working.
     rect(mut v, 0.0, foot, b.w, 1.0, if c.has_keys { t.gutter } else { t.edge })
     if c.is_busy() { if a.conf.blood { stroke(mut v, g, c.turn + c.secs + 11, pad, foot - 2.0, b.w - pad * 2.0, t.ink) } else { rect(mut v, 0.0, foot, b.w, 2.0, t.ink) } }
@@ -56,6 +43,25 @@ fn chatter(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
     for n in f.first..f.first + f.room { put(mut v, a, pad, f.type_y + (n - f.first).to_f32() * a.line_h, c.input[f.rows[n].from..f.rows[n].to], t.text) }
     if c.has_keys && a.focused { rect(mut v, pad + f.col.to_f32() * a.cell_w, f.type_y + (f.at - f.first).to_f32() * a.line_h, 2.0, a.line_h, t.cursor) }
     for s in a.strip() { button(mut v, a, s.x, f.strip_y + 4.0, s.w, bled.app.STRIP_H - 10.0, s.label, hot == .Some(s.what) || (if s.what is .Knob { n } { c.menu == .Some(n) } else { false }), s.strong) }
+}
+
+/// The conversation. It's a node of its own, because half a heading or half a formula can stick out at the top and the bottom
+/// and has to be cut off there. Only the entries that show get painted.
+fn conversation(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
+    let t = a.theme
+    let c = a.chat
+    let g = Grid { dot: a.dot, ox: b.x, oy: b.y }
+    let pad = bled.pane.PAD
+    let top = c.top()
+    let y: u64 = 0
+    for i in 0..c.list.len() {
+        let e = c.list[i]
+        let h = e.shown()
+        if y + h > top && y < top + c.room { entry(mut v, a, g, b, i, y.to_i64() - top.to_i64(), h, e.is_cut()) }
+        y += h + 1
+    }
+    if c.list.is_empty() && (c.state == .Idle || c.state == .Busy) { put(mut v, a, pad, bled.app.TALK_TOP, "It works in ${bled.brand.leaf(a.root)}", t.comment) }
+    if c.up > 0 { let s = "${c.up} more below"; put(mut v, a, b.w - pad - cells(s).to_f32() * a.cell_w, b.h - a.line_h, s, t.gutter_now) }
 }
 
 /// A button. The strong one is the most likely choice.
@@ -110,23 +116,30 @@ pub fn clip(s: str, room: u64) -> str {
 }
 
 /// One thing that was said or done. `at` is the line it starts on, which can be above the window.
-priv fn entry(mut v: ui.View<u8>, a: bled.app.App, g: Grid, i: u64, at: i64, h: u64, more: bool) {
+priv fn entry(mut v: ui.View<u8>, a: bled.app.App, g: Grid, b: bled.app.Area, i: u64, at: i64, h: u64, more: bool) {
     let t = a.theme
     let c = a.chat
     let e = c.list[i]
     let pad = bled.pane.PAD
-    let base = bled.app.TALK_H + 6.0
+    let base = bled.app.TALK_TOP
+    if e.is_page() {
+        let y = base + at.to_f32() * a.line_h
+        // A thought that isn't open ends after its first lines, wherever that is on its page.
+        page(mut v, a, g, e.page, pad, 0.0 - y, std.num.min(b.h, y + h.to_f32() * a.line_h - (if more { a.line_h * 0.5 } else { 0.0 })), e.kind == .Thought)
+        if more { put(mut v, a, a.chat_w() - pad - a.cell_w, y + (h - 1).to_f32() * a.line_h, "▾", t.gutter_now) }
+        return
+    }
     for k in 0..h {
         let n = at + k.to_i64()
         if n < 0 || n >= c.room.to_i64() { continue }
         let y = base + n.to_f32() * a.line_h
         let r = e.rows[k]
         let hex = match e.kind {
-            .You => t.text, .Thought => t.comment, .Note => t.number, .Plan => t.string
+            .You => t.text, .Note => t.number, .Plan => t.string
             .Tool => if k == 0 { if e.status == .Failed { t.removed } else { t.function } } else { t.comment }
-            .Agent => t.text
+            _ => t.text
         }
-        match r.look { .Head => { hex = t.keyword }, .Code => { hex = t.string }, .Old => { hex = t.removed }, .New => { hex = t.added }, .Quiet => { hex = t.comment }, .Plain => () }
+        match r.look { .Code => { hex = t.string }, .Old => { hex = t.removed }, .New => { hex = t.added }, .Quiet => { hex = t.comment }, .Plain => () }
         // What you said stands on a darker ground, so you find it again in a long conversation.
         if e.kind == .You { rect(mut v, 0.0, y, a.chat_w(), a.line_h, t.line); rect(mut v, 0.0, y, 3.0, a.line_h, t.ink) }
         if e.kind == .Tool && (k == 0 || e.asking) { rect(mut v, 0.0, y, 3.0, a.line_h, match e.status { .Done => t.added, .Failed => t.removed, _ => t.number }) }

@@ -1,0 +1,625 @@
+/// Turns LaTeX formulas into letters that fit in cells, like `\alpha^2` into `α²`.
+///
+/// There's no math font here. Unicode has nearly every sign that shows up in a README or in an agent's answer, and what
+/// it doesn't have, like a fraction with a bar, gets drawn over several rows. In the middle of a sentence there's only one
+/// row, so a fraction is `a/b` there.
+namespace bled.latex
+
+/// A formula as rows that all have the same width. `base` is the row that lines up with whatever stands next to it, like
+/// the one with the bar of a fraction.
+pub struct Block { rows: Vec<str>, base: u64 = 0, wide: u64 = 0 }
+
+/// What one command or letter turned into. `around` is how many spaces it wants on both sides, and `word` is for names
+/// like `sin`, that would otherwise stick to the letter after them.
+priv struct Atom { block: Block, around: u64 = 0, big: bool = false, word: bool = false }
+
+priv struct Reader { s: str, at: u64 = 0, flat: bool = false, depth: u64 = 0 }
+
+/// What ends a part of a formula.
+@derive(Copy, Eq)
+priv enum Stop { Nothing, End, Brace, Cell, Line, Env, Right }
+
+/// Nobody nests this deep, but a file with ten thousand braces in a row would crash us.
+priv const DEEP: u64 = 24
+
+/// The formula on one row. Only the lines of something like `aligned` still get a row each.
+pub fn one_line(s: str) -> str {
+    let r = Reader { s: s.clone(), flat: true }
+    let b = r.whole()
+    if b.rows.is_empty() { return "" }
+    b.rows[0].trim().clone()
+}
+
+/// The formula over as many rows as it needs.
+pub fn stack(s: str) -> Block {
+    let r = Reader { s: s.clone() }
+    r.whole()
+}
+
+/// Whether text between `\(` and `\)` is a formula. Some people only write the backslash so that Markdown leaves their
+/// brackets alone, and a sentence would lose them. `strict` is for square ones: `\[1\]` and `\[x\]` are nearly always just
+/// that, while `\((0, 1)\)` is an interval.
+pub fn is_math(b: [u8], from: u64, to: u64, strict: bool) -> bool {
+    let (some, word) = (false, false)
+    for k in from..to {
+        match b[k] { '\\' | '^' | '_' | '=' | '<' | '>' | '+' => { return true }, _ => () }
+        if b[k] > ' ' { some = true }
+        if k > from && is_letter(b[k]) && is_letter(b[k - 1]) { word = true }
+    }
+    some && !word && !strict
+}
+
+// Blocks.
+
+priv fn nothing() -> Block { Block { rows: [] } }
+priv fn row(s: str) -> Block { if s.is_empty() { return nothing() }; Block { rows: [s.clone()], wide: bled.vim.cells(s) } }
+priv fn spaces(n: u64) -> str { let s = ""; for _k in 0..n { s.push(" ") }; s }
+priv fn times(c: str, n: u64) -> str { let s = ""; for _k in 0..n { s.push(c) }; s }
+
+/// The `k`th row of a block that hangs `up` rows below the top, or spaces where it has none.
+priv fn Block.at(b: Block, k: u64, up: u64) -> str { if k + b.base >= up && k + b.base - up < b.rows.len() { b.rows[k + b.base - up].clone() } else { spaces(b.wide) } }
+
+/// Puts two blocks next to each other, with their base rows in line.
+priv fn beside(a: Block, b: Block) -> Block {
+    if a.rows.is_empty() { return b.clone() }
+    if b.rows.is_empty() { return a.clone() }
+    let up = std.num.max(a.base, b.base)
+    let down = std.num.max(a.rows.len() - a.base, b.rows.len() - b.base)
+    let rows: Vec<str> = []
+    for k in 0..up + down {
+        let s = ""
+        s.push(a.at(k, up))
+        s.push(b.at(k, up))
+        rows.push(move s)
+    }
+    Block { rows: move rows, base: up, wide: a.wide + b.wide }
+}
+
+/// Puts blocks under each other, each in the middle. `at` is the one whose base counts.
+priv fn under(list: [Block], at: u64) -> Block {
+    let wide: u64 = 0
+    for b in list { wide = std.num.max(wide, b.wide) }
+    let rows: Vec<str> = []
+    let base: u64 = 0
+    for k in 0..list.len {
+        if k == at { base = rows.len() + list[k].base }
+        for r in list[k].rows { rows.push(padded(r, list[k].wide, wide, 1)) }
+    }
+    // The one that counts can be empty, as in `\overset{x}{}`.
+    if !rows.is_empty() { base = std.num.min(base, rows.len() - 1) }
+    Block { rows: move rows, base, wide }
+}
+
+/// Fills a row up to `wide` cells. `side` is 0 for words on the left, 1 for the middle and 2 for the right.
+priv fn padded(s: str, has: u64, wide: u64, side: u64) -> str {
+    let free = if wide > has { wide - has } else { 0 }
+    let left = match side { 0 => 0u64, 1 => free / 2, _ => free }
+    "${spaces(left)}$s${spaces(free - left)}"
+}
+
+/// A bracket as high as what's in it. Unicode has pieces for this.
+priv fn tall(c: str, like: Block) -> Block {
+    let h = like.rows.len()
+    if h < 2 || c.is_empty() { return row(c) }
+    // The top, the part that repeats, the bottom, and the tip in the middle.
+    let (top, mid, end, tip): (str, str, str, str) = match c {
+        "(" => ("⎛", "⎜", "⎝", "⎜"), ")" => ("⎞", "⎟", "⎠", "⎟"), "[" => ("⎡", "⎢", "⎣", "⎢"), "]" => ("⎤", "⎥", "⎦", "⎥")
+        "{" => ("⎧", "⎪", "⎩", "⎨"), "}" => ("⎫", "⎪", "⎭", "⎬"), "⌊" => ("⎢", "⎢", "⎣", "⎢"), "⌋" => ("⎥", "⎥", "⎦", "⎥")
+        "⌈" => ("⎡", "⎢", "⎢", "⎢"), "⌉" => ("⎤", "⎥", "⎥", "⎥"), "|" => ("│", "│", "│", "│"), "‖" => ("║", "║", "║", "║")
+        _ => { return row(c) }
+    }
+    let rows: Vec<str> = []
+    // Two rows have no middle for the tip of a brace, so it gets a third one.
+    let n = if h == 2 && (c == "{" || c == "}") { 3 } else { h }
+    for k in 0..n { rows.push((if k == 0 { top } else if k + 1 == n { end } else if k == n / 2 { tip } else { mid }).clone()) }
+    Block { rows: move rows, base: if n > h { 1 } else { like.base }, wide: 1 }
+}
+
+priv fn fenced(open: str, b: Block, close: str) -> Block {
+    let inside = b.clone()
+    if b.rows.len() == 2 && (open == "{" || close == "}") { inside = Block { rows: [b.rows[0].clone(), spaces(b.wide), b.rows[1].clone()], base: 1, wide: b.wide } }
+    beside(beside(tall(open, inside), inside), tall(close, inside))
+}
+
+/// What a block says on its only row. Higher ones never get here, because small print is always read as one row.
+priv fn said(b: Block) -> str { if b.rows.is_empty() { "" } else { b.rows[b.base].clone() } }
+
+// Reading.
+
+priv fn is_letter(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' }
+priv fn Reader.now(r: Reader) -> u8 { if r.at < r.s.len() { r.s.byte(r.at) } else { 0 } }
+priv fn Reader.skip(mut r: Reader) -> bool { let from = r.at; while r.at < r.s.len() && r.s.byte(r.at) <= ' ' { r.at += 1 }; r.at > from }
+
+/// The next letter, whole, even if it has more than one byte.
+priv fn Reader.letter(mut r: Reader) -> str {
+    let from = r.at
+    if r.at < r.s.len() { r.at += 1 }
+    while r.at < r.s.len() && (r.s.byte(r.at) & 0xc0) == 0x80 { r.at += 1 }
+    r.s[from..r.at].clone()
+}
+
+/// The name after a backslash, which is either letters or a single sign.
+priv fn Reader.name(mut r: Reader) -> str {
+    r.at += 1
+    let from = r.at
+    while r.at < r.s.len() && is_letter(r.s.byte(r.at)) { r.at += 1 }
+    if r.at == from { return r.letter() }
+    let name = r.s[from..r.at].clone()
+    if r.now() == '*' { r.at += 1 }
+    name
+}
+
+priv fn Reader.is_at(r: Reader, name: str) -> bool {
+    let end = r.at + 1 + name.len()
+    r.now() == '\\' && end <= r.s.len() && std.bytes.of_str(r.s).view_of()[r.at + 1..end] == std.bytes.of_str(name).view_of() && (end == r.s.len() || !is_letter(r.s.byte(end)))
+}
+
+priv fn Reader.stop(r: Reader) -> Stop {
+    if r.at >= r.s.len() { return .End }
+    match r.now() {
+        '}' => .Brace, '&' => .Cell
+        '\\' => if r.at + 1 < r.s.len() && r.s.byte(r.at + 1) == '\\' { .Line } else if r.is_at("end") { .Env } else if r.is_at("right") { .Right } else { .Nothing }
+        _ => .Nothing
+    }
+}
+
+/// Leaves out a stop that nobody was waiting for, like a brace too many.
+priv fn Reader.pass(mut r: Reader) {
+    match r.stop() {
+        .Line => { r.at += 2 }
+        .Env => { let _ = r.name(); let _ = r.raw() }
+        .Right => { let _ = r.name(); let _ = r.bracket() }
+        .End => ()
+        _ => { r.at += 1 }
+    }
+}
+
+/// Everything up to `want`, and past it if it's a brace.
+priv fn Reader.until(mut r: Reader, want: Stop) -> Block {
+    let out = nothing()
+    loop {
+        out = beside(out, r.sequence())
+        let s = r.stop()
+        if s == want || s == .End { break }
+        r.pass()
+    }
+    if want == .Brace && r.now() == '}' { r.at += 1 }
+    out
+}
+
+priv fn Reader.whole(mut r: Reader) -> Block {
+    let lines = r.grid(.End)
+    r.aligned(lines)
+}
+
+/// Rows and cells, as in a matrix.
+priv fn Reader.grid(mut r: Reader, want: Stop) -> Vec<Vec<Block>> {
+    let lines: Vec<Vec<Block>> = []
+    let cells: Vec<Block> = []
+    let cell = nothing()
+    loop {
+        cell = beside(cell, r.sequence())
+        let s = r.stop()
+        if s == .Cell || s == .Line || s == want || s == .End { cells.push(std.mem.replace(mut cell, nothing())) }
+        if s == .Line || s == want || s == .End {
+            // Many people end the last line as well, and that doesn't make another one.
+            let any = false
+            for c in cells { if !c.rows.is_empty() { any = true } }
+            let done = std.mem.replace(mut cells, [])
+            if any { lines.push(move done) }
+        }
+        if s == want || s == .End { break }
+        r.pass()
+        // `\\[4pt]` asks for more room below.
+        if s == .Line && r.now() == '[' { let _ = r.option() }
+    }
+    move lines
+}
+
+/// Letters and commands next to each other, up to something that ends them.
+priv fn Reader.sequence(mut r: Reader) -> Block {
+    let out = nothing()
+    let gap: u64 = 0
+    loop {
+        if r.skip() { gap = std.num.max(gap, 1) }
+        if r.stop() != .Nothing { break }
+        let a = r.atom()
+        if a.block.rows.is_empty() && !(r.now() == '^' || r.now() == '_') { gap = std.num.max(gap, a.around); continue }
+        let b = r.scripts(a.block, a.big)
+        // Between a bracket and a name there's no space, as in `(sin x)`.
+        let last: u8 = if out.rows.is_empty() { 0 } else { let s = out.rows[out.base]; s.byte(s.len() - 1) }
+        let tight = last == '(' || last == '[' || last == '{' || last == '|'
+        // The minus of `-\sin x` belongs to what comes after it.
+        if a.word && !out.rows.is_empty() { if out.rows[out.base].ends_with("−") { tight = true } }
+        if (a.word || a.around > 0) && !tight { gap = std.num.max(gap, 1) }
+        if !out.rows.is_empty() && gap > 0 { out = beside(out, row(spaces(gap))) }
+        out = beside(out, b)
+        gap = a.around
+        if a.word && (is_letter(r.now()) || (r.now() == '\\' && r.stop() == .Nothing) || (r.now() >= '0' && r.now() <= '9')) { gap = 1 }
+    }
+    out
+}
+
+/// The next thing that a `^` or a `\frac` would take.
+priv fn Reader.argument(mut r: Reader) -> Block {
+    let _ = r.skip()
+    if r.stop() != .Nothing { return nothing() }
+    r.atom().block
+}
+
+/// The same on one row, for small print.
+priv fn Reader.small(mut r: Reader) -> str {
+    let was = std.mem.replace(mut r.flat, true)
+    let b = r.argument()
+    r.flat = was
+    said(b)
+}
+
+/// The text in the next braces as it stands there.
+priv fn Reader.raw(mut r: Reader) -> str {
+    let _ = r.skip()
+    if r.now() != '{' { return if r.stop() == .Nothing { r.letter() } else { "" } }
+    r.at += 1
+    let (from, deep): (u64, u64) = (r.at, 0)
+    while r.at < r.s.len() {
+        let c = r.now()
+        if c == '\\' { r.at = std.num.min(r.at + 1, r.s.len()); let _ = r.letter(); continue }
+        if c == '{' { deep += 1 }
+        if c == '}' { if deep == 0 { break }; deep -= 1 }
+        r.at += 1
+    }
+    let s = r.s[from..r.at].clone()
+    if r.at < r.s.len() { r.at += 1 }
+    s
+}
+
+/// What's in square brackets, like the 3 of `\sqrt[3]{x}`.
+priv fn Reader.option(mut r: Reader) -> str {
+    if r.now() != '[' { return "" }
+    let end = r.at + 1
+    while end < r.s.len() && r.s.byte(end) != ']' { end += 1 }
+    if end >= r.s.len() { return "" }
+    let s = r.s[r.at + 1..end].clone()
+    r.at = end + 1
+    s
+}
+
+/// The bracket after `\left`. A dot there means none.
+priv fn Reader.bracket(mut r: Reader) -> str {
+    let _ = r.skip()
+    if r.now() != '\\' { let c = r.letter(); return match c { "." => "", "<" => "⟨", ">" => "⟩", _ => c } }
+    let name = r.name()
+    match name { "{" | "}" => name, "|" => "‖", _ => if find(SIGNS, name) is .Some(s) { s } else { "" } }
+}
+
+priv fn Reader.atom(mut r: Reader) -> Atom {
+    let c = r.now()
+    if c == '{' {
+        r.at += 1
+        // Too deep: the brace is left out, and what's in it goes on as if it weren't there.
+        if r.depth >= DEEP { return Atom { block: nothing() } }
+        r.depth += 1
+        let b = r.until(.Brace)
+        r.depth -= 1
+        return Atom { block: move b }
+    }
+    if c == '~' { r.at += 1; return Atom { block: nothing(), around: 1 } }
+    // Small print with nothing before it. It gets read right after this.
+    if c == '^' || c == '_' { return Atom { block: nothing() } }
+    if c == '\\' {
+        if r.at + 1 >= r.s.len() { r.at += 1; return Atom { block: nothing() } }
+        if r.depth >= DEEP { return Atom { block: row(r.name()) } }
+        r.depth += 1
+        let a = r.command()
+        r.depth -= 1
+        return move a
+    }
+    let s = r.letter()
+    Atom { block: row(match s { "-" => "−", "'" => "′", _ => s }) }
+}
+
+priv fn Reader.command(mut r: Reader) -> Atom {
+    let name = r.name()
+    match name {
+        "," | ":" | ";" | " " | "\n" | "\t" | "enspace" | "thinspace" => { return Atom { block: nothing(), around: 1 } }
+        "quad" => { return Atom { block: nothing(), around: 2 } }
+        "qquad" => { return Atom { block: nothing(), around: 4 } }
+        "!" | "displaystyle" | "textstyle" | "scriptstyle" | "limits" | "nolimits" | "nonumber" | "notag" | "hline" | "left" | "middle" | "centering" | "cdotp" | "relax" => {
+            if name == "left" { return r.brackets() }
+            if name == "middle" { return Atom { block: row(r.bracket()), around: 1 } }
+            return Atom { block: nothing() }
+        }
+        "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" | "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm" => { return Atom { block: row(r.bracket()) } }
+        "|" => { return Atom { block: row("‖") } }
+        "frac" | "dfrac" | "tfrac" | "cfrac" => { let (a, b) = (r.argument(), r.argument()); return r.fraction(a, b) }
+        "binom" | "dbinom" | "tbinom" => {
+            let (a, b) = (r.argument(), r.argument())
+            return Atom { block: if r.flat { row("(${said(a)} choose ${said(b)})") } else { fenced("(", under([a, b], 1), ")") } }
+        }
+        "sqrt" => {
+            let n = r.option()
+            let b = r.argument()
+            let sign = match n { "" => "√", "3" => "∛", "4" => "∜", _ => "${shifted(n, true) ?? n}√" }
+            return Atom { block: beside(row(sign), if b.rows.len() == 1 && letters(said(b)) < 2 { b } else { fenced("(", b, ")") }) }
+        }
+        "text" | "textrm" | "textbf" | "textit" | "textsf" | "texttt" | "textnormal" | "mbox" | "hbox" => {
+            let s = plain(r.raw())
+            let around: u64 = if s.starts_with(" ") || s.ends_with(" ") { 1 } else { 0 }
+            return Atom { block: row(s.trim()), around }
+        }
+        "operatorname" => { let limits = r.s.byte(r.at - 1) == '*'; return Atom { block: row(plain(r.raw())), big: limits, word: true } }
+        "mathrm" | "mathit" | "mathsf" | "mathtt" | "mathnormal" | "boxed" | "underbrace" | "overbrace" | "underline" | "mathop" | "mathbin" | "mathrel" | "smash" | "ensuremath" => {
+            return Atom { block: r.argument(), big: name == "underbrace" || name == "overbrace" || name == "mathop" }
+        }
+        "mathbb" | "mathbf" | "mathcal" | "mathscr" | "mathfrak" | "boldsymbol" | "bm" | "pmb" | "vec" => {
+            let b = r.argument()
+            for s in mut b.rows { s = styled(s, name) }
+            return Atom { block: move b }
+        }
+        "hat" | "widehat" | "tilde" | "widetilde" | "bar" | "overline" | "dot" | "ddot" | "check" => { return Atom { block: accent(r.argument(), name) } }
+        "color" | "label" | "vspace" | "hspace" | "phantom" | "hphantom" | "vphantom" => { let _ = r.raw(); return Atom { block: nothing(), around: if name == "hspace" { 1 } else { 0 } } }
+        "textcolor" | "colorbox" => { let _ = r.raw(); return Atom { block: r.argument() } }
+        "tag" => { return Atom { block: row("(${plain(r.raw())})"), around: 4 } }
+        "stackrel" | "overset" | "underset" => {
+            let (small, b) = (r.small(), r.argument())
+            return Atom { block: r.scripted(b, if name == "underset" { small.clone() } else { "" }, if name == "underset" { "" } else { small.clone() }, true), around: 1 }
+        }
+        "substack" => {
+            if r.now() != '{' { return Atom { block: nothing() } }
+            r.at += 1
+            let lines = r.grid(.Brace)
+            if r.now() == '}' { r.at += 1 }
+            return Atom { block: row(joined(lines, " ", ", ")) }
+        }
+        "pmod" => { return Atom { block: row("(mod ${said(r.argument())})"), around: 1 } }
+        "bmod" | "mod" => { return Atom { block: row("mod"), around: 1 } }
+        "not" => {
+            let a = r.atom()
+            let s = said(a.block)
+            let no: u32 = swapped(bled.vim.first_char(s), "=∈⊂⊆⊃⊇≡∃∼≤≥|∥→⇒≈<>", "≠∉⊄⊈⊅⊉≢∄≁≰≱∤∦↛⇏≉≮≯") ?? 0
+            return Atom { block: row(if no > 0 { std.text.from_scalar(no) } else { "¬$s" }), around: 1 }
+        }
+        "begin" => { let env = r.raw(); return r.environment(env) }
+        _ => ()
+    }
+    for w in WORDS { if w == name { return Atom { block: row(name), word: true, big: name == "lim" || name == "max" || name == "min" || name == "sup" || name == "inf" || name == "argmax" || name == "argmin" } } }
+    if find(BIG, name) is .Some(s) { return Atom { block: row(s), word: true, big: true } }
+    if find(RELATIONS, name) is .Some(s) { return Atom { block: row(s), around: 1 } }
+    if find(SIGNS, name) is .Some(s) { return Atom { block: row(s) } }
+    // A name we don't know stays as it was written, and an escaped sign is only the sign.
+    Atom { block: row(if is_letter(name.byte(0)) { "\\$name" } else { name }) }
+}
+
+priv fn Reader.brackets(mut r: Reader) -> Atom {
+    let open = r.bracket()
+    let b = r.until(.Right)
+    let close = ""
+    if r.stop() == .Right { let _ = r.name(); close = r.bracket() }
+    Atom { block: fenced(open, b, close) }
+}
+
+priv fn Reader.fraction(r: Reader, a: Block, b: Block) -> Atom {
+    if r.flat {
+        let (top, low) = (said(a), said(b))
+        if is_sum(top) { top = "($top)" }
+        // `1/2a` could mean half of a, so only a number or a single letter goes without brackets.
+        if is_sum(low) || (letters(low) > 1 && !is_number(low)) { low = "($low)" }
+        return Atom { block: row("$top/$low") }
+    }
+    Atom { block: under([a.clone(), row(times("─", std.num.max(std.num.max(a.wide, b.wide), 1))), b.clone()], 1), around: 1 }
+}
+
+priv fn Reader.environment(mut r: Reader, env: str) -> Atom {
+    let _ = r.option()
+    if env.starts_with("array") || env.starts_with("alignedat") || env.starts_with("alignat") { let _ = r.raw() }
+    let lines = r.grid(.Env)
+    if r.stop() == .Env { r.pass() }
+    let (open, close): (str, str) = match env { "pmatrix" => ("(", ")"), "bmatrix" => ("[", "]"), "Bmatrix" => ("{", "}"), "vmatrix" => ("|", "|"), "Vmatrix" => ("‖", "‖"), "cases" | "dcases" => ("{", ""), "matrix" | "smallmatrix" | "array" => ("", ""), _ => { return Atom { block: r.aligned(lines) } } }
+    let cases = open == "{" && close.is_empty()
+    if r.flat { return Atom { block: row(if cases { "{ ${joined(lines, " ", "; ")}" } else { "$open${joined(lines, ", ", "; ")}$close" }) } }
+    Atom { block: fenced(open, if cases { beside(row(" "), table(lines, 2, false, true)) } else { table(lines, 2, false, false) }, close) }
+}
+
+priv fn joined(lines: Vec<Vec<Block>>, between: str, after: str) -> str {
+    let s = ""
+    for l in lines {
+        if !s.is_empty() { s.push(after) }
+        for k in 0..l.len() { if k > 0 { s.push(between) }; s.push(said(l[k])) }
+    }
+    s
+}
+
+/// Lines with their `=` under each other.
+priv fn Reader.aligned(r: Reader, lines: Vec<Vec<Block>>) -> Block {
+    if r.flat { return row(joined(lines, " ", "\n")) }
+    table(lines, 1, true, false)
+}
+
+/// Cells in rows and columns. With `pairs` they go to the right and to the left in turns, which is what an `&` before a
+/// `=` is for. With `left` they all go to the left.
+priv fn table(lines: Vec<Vec<Block>>, gap: u64, pairs: bool, left: bool) -> Block {
+    let wide: Vec<u64> = []
+    for l in lines { for k in 0..l.len() { if k == wide.len() { wide.push(0) }; wide[k] = std.num.max(wide[k], l[k].wide) } }
+    let rows: Vec<str> = []
+    let (base, all): (u64, u64) = (0, 0)
+    for k in 0..wide.len() { all += wide[k] + (if k > 0 { gap } else { 0 }) }
+    for l in lines {
+        let line = nothing()
+        for k in 0..wide.len() {
+            let b = if k < l.len() { l[k].clone() } else { nothing() }
+            if b.rows.is_empty() { b = Block { rows: [spaces(wide[k])], wide: wide[k] } }
+            // A lone formula is in the middle anyway, and lines without an & start at the same place.
+            let side: u64 = if left || (pairs && (k % 2 == 1 || wide.len() == 1)) { 0 } else if pairs { 2 } else { 1 }
+            let has = b.wide
+            for s in mut b.rows { s = padded(s, has, wide[k], side) }
+            b.wide = wide[k]
+            if k > 0 && gap > 0 { line = beside(line, row(spaces(gap))) }
+            // An empty first column has no cells at all, and that's fine.
+            if wide[k] > 0 { line = beside(line, b) }
+        }
+        if lines.len() == 1 { base = line.base }
+        for s in line.rows { rows.push(s.clone()) }
+    }
+    if lines.len() > 1 { base = (rows.len() - 1) / 2 }
+    for s in mut rows { s = padded(s, bled.vim.cells(s), all, 0) }
+    Block { rows: move rows, base, wide: all }
+}
+
+/// Reads what's raised and lowered after a letter, in either order.
+priv fn Reader.scripts(mut r: Reader, b: Block, big: bool) -> Block {
+    let (low, high) = ("", "")
+    let from = r.at
+    loop {
+        let was = r.at
+        let _ = r.skip()
+        match r.now() {
+            '^' => { r.at += 1; high.push(r.small()) }
+            '_' => { r.at += 1; low.push(r.small()) }
+            '\'' => { r.at += 1; high.push("′") }
+            _ => { r.at = was; break }
+        }
+    }
+    if r.at == from { return b.clone() }
+    r.scripted(b, low, high, big)
+}
+
+priv fn Reader.scripted(r: Reader, b: Block, low: str, high: str, big: bool) -> Block {
+    if big && !r.flat { return under([row(high), b.clone(), row(low)], 1) }
+    let (down, up) = (shifted(low, false), shifted(high, true))
+    // Next to something high they go to its corners.
+    if b.rows.len() > 1 {
+        let (l, h) = (down ?? low, up ?? high)
+        let wide = std.num.max(bled.vim.cells(l), bled.vim.cells(h))
+        let rows: Vec<str> = []
+        for k in 0..b.rows.len() { let s = if k == 0 { h.clone() } else if k + 1 == b.rows.len() { l.clone() } else { "" }; rows.push(padded(s, bled.vim.cells(s), wide, 0)) }
+        return beside(b, Block { rows: move rows, base: b.base, wide })
+    }
+    // Unicode has small versions of most letters. If one is missing, both get a row of their own when there can be more rows,
+    // because an ∫ with its 0 next to it and its ∞ above looks crooked.
+    let out = b.clone()
+    if !r.flat && (down is .None || up is .None) { down = .None; up = .None }
+    if down is .Some(s) { out = beside(out, row(s)) } else if r.flat { out = beside(out, row("_${wrapped(low)}")) }
+    if up is .Some(s) { out = beside(out, row(s)) } else if r.flat { out = beside(out, row("^${wrapped(high)}")) }
+    if r.flat || (!(down is .None) && !(up is .None)) { return move out }
+    let (l, h) = (if down is .None { low.clone() } else { "" }, if up is .None { high.clone() } else { "" })
+    let wide = std.num.max(bled.vim.cells(l), bled.vim.cells(h))
+    let rows: Vec<str> = []
+    if !h.is_empty() { rows.push(padded(h, bled.vim.cells(h), wide, 0)) }
+    let base = rows.len()
+    rows.push(spaces(wide))
+    if !l.is_empty() { rows.push(padded(l, bled.vim.cells(l), wide, 0)) }
+    beside(out, Block { rows: move rows, base, wide })
+}
+
+priv fn wrapped(s: str) -> str { if bled.vim.cells(s) == 1 { s.clone() } else { "($s)" } }
+
+// Letters.
+
+/// Where `c` is in `from`, that's the one in `to`.
+priv fn swapped(c: u32, from: str, to: str) -> Option<u32> {
+    let n: u64 = 0
+    for x in std.text.chars(from) {
+        let k: u32 = x
+        if k == c { let m: u64 = 0; for y in std.text.chars(to) { if m == n { let z: u32 = y; return .Some(z) }; m += 1 } }
+        n += 1
+    }
+    .None
+}
+
+priv const HIGH: str = "0123456789+−=()abcdefghijklmnoprstuvwxyzABDEGHIJKLMNOPRTUVWβγδθ∘⊤,*†′∗"
+priv const RAISED: str = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂᵝᵞᵟᶿ°ᵀ,*†′*"
+priv const LOW: str = "0123456789+−=()aehijklmnoprstuvxβγρφχ,"
+priv const LOWERED: str = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓᵦᵧᵨᵩᵪ,"
+
+/// The text in small letters, or `None` if one of them doesn't exist, like a small q.
+priv fn shifted(s: str, up: bool) -> Option<str> {
+    let out = ""
+    for x in std.text.chars(s) {
+        let c: u32 = x
+        if c == ' ' { continue }
+        let .Some(k) = swapped(c, if up { HIGH } else { LOW }, if up { RAISED } else { LOWERED }) else { return .None }
+        out.push_scalar(k)
+    }
+    .Some(move out)
+}
+
+/// How many letters there are, without the small ones.
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for x in std.text.chars(s) { let c: u32 = x; if swapped(c, RAISED, RAISED) is .None && swapped(c, LOWERED, LOWERED) is .None { n += 1 } }
+    n
+}
+
+priv fn is_number(s: str) -> bool { for k in 0..s.len() { let c = s.byte(k); if (c < '0' || c > '9') && c != '.' { return false } }; !s.is_empty() }
+
+/// Something like `a + b`, that needs brackets before it can stand over or under a slash.
+priv fn is_sum(s: str) -> bool {
+    let deep: i64 = 0
+    for x in std.text.chars(s) {
+        let c: u32 = x
+        if c == '(' { deep += 1 } else if c == ')' { deep -= 1 }
+        else if deep == 0 && (c == ' ' || c == '+' || c == '−' || c == '=' || c == '/' || c == '±') { return true }
+    }
+    false
+}
+
+/// Text without the backslashes in front of its signs.
+priv fn plain(s: str) -> str {
+    let out = ""
+    let k: u64 = 0
+    let from: u64 = 0
+    while k < s.len() { if s.byte(k) == '\\' && k + 1 < s.len() && !is_letter(s.byte(k + 1)) { out.push(s[from..k]); from = k + 1; k += 1; while k + 1 < s.len() && (s.byte(k + 1) & 0xc0) == 0x80 { k += 1 } }; k += 1 }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// Other alphabets, like the ℝ of `\mathbb{R}`. Only the letters that were in Unicode early on have them: the others, and
+/// all the bold ones, are so rare in fonts that they'd come out as empty boxes. Those stay normal letters.
+priv fn styled(s: str, name: str) -> str {
+    let (old, new): (str, str) = match name {
+        "mathbb" => ("CHNPQRZ", "ℂℍℕℙℚℝℤ"), "mathcal" | "mathscr" => ("BEFHILMRego", "ℬℰℱℋℐℒℳℛℯℊℴ"), "mathfrak" => ("CHIRZ", "ℭℌℑℜℨ"), _ => { return s.clone() }
+    }
+    let out = ""
+    for x in std.text.chars(s) { let c: u32 = x; out.push_scalar(swapped(c, old, new) ?? c) }
+    out
+}
+
+/// A sign over a letter. Where Unicode has no such letter, the sign goes after it.
+priv fn accent(b: Block, name: str) -> Block {
+    let (from, to, sign): (str, str, str) = match name {
+        "hat" | "widehat" => ("aceghijosuwyzACEGHIJOSUWYZ", "âĉêĝĥîĵôŝûŵŷẑÂĈÊĜĤÎĴÔŜÛŴŶẐ", "ˆ")
+        "tilde" | "widetilde" => ("aeinouvyAEINOUVY", "ãẽĩñõũṽỹÃẼĨÑÕŨṼỸ", "˜")
+        "dot" => ("abcdefghmnoprstwxyzABCDEFGHIMNOPRSTWXYZ", "ȧḃċḋėḟġḣṁṅȯṗṙṡṫẇẋẏżȦḂĊḊĖḞĠḢİṀṄȮṖṘṠṪẆẊẎŻ", "˙")
+        "ddot" => ("aehiotuwxyAEHIOUWXY", "äëḧïöẗüẅẍÿÄËḦÏÖÜẄẌŸ", "¨")
+        "check" => ("acdeghijklnorstuzACDEGHIKLNORSTUZ", "ǎčďěǧȟǐǰǩľňǒřšťǔžǍČĎĚǦȞǏǨĽŇǑŘŠŤǓŽ", "ˇ")
+        _ => ("aegiouyAEGIOUY", "āēḡīōūȳĀĒḠĪŌŪȲ", "¯")
+    }
+    if b.rows.len() != 1 { return if b.rows.is_empty() { nothing() } else { under([row(times("─", b.wide)), b.clone()], 1) } }
+    let s = said(b)
+    if bled.vim.cells(s) == 1 { return row(if swapped(bled.vim.first_char(s), from, to) is .Some(k) { std.text.from_scalar(k) } else { "$s$sign" }) }
+    row("($s)$sign")
+}
+
+priv fn find(list: [(str, str)], name: str) -> Option<str> { for x in list { if x.0 == name { return .Some(x.1.clone()) } }; .None }
+
+priv const WORDS: [str; 33] = ["sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh", "coth", "arcsin", "arccos", "arctan", "log", "ln", "lg", "exp", "lim", "max", "min", "sup", "inf", "argmax", "argmin", "det", "dim", "ker", "deg", "gcd", "hom", "arg", "Pr", "liminf"]
+
+priv const BIG: [(str, str); 12] = [("sum", "∑"), ("prod", "∏"), ("coprod", "∐"), ("bigcup", "⋃"), ("bigcap", "⋂"), ("bigoplus", "⨁"), ("bigotimes", "⨂"), ("bigvee", "⋁"), ("bigwedge", "⋀"), ("bigsqcup", "⨆"), ("biguplus", "⨄"), ("bigodot", "⨀")]
+
+/// Signs with a space on both sides.
+priv const RELATIONS: [(str, str); 84] = [
+    ("le", "≤"), ("leq", "≤"), ("leqslant", "≤"), ("ge", "≥"), ("geq", "≥"), ("geqslant", "≥"), ("ne", "≠"), ("neq", "≠"), ("lt", "<"), ("gt", ">"), ("ll", "≪"), ("gg", "≫")
+    ("approx", "≈"), ("equiv", "≡"), ("sim", "∼"), ("simeq", "≃"), ("cong", "≅"), ("propto", "∝"), ("asymp", "≍"), ("doteq", "≐"), ("coloneqq", "≔"), ("triangleq", "≜")
+    ("in", "∈"), ("notin", "∉"), ("ni", "∋"), ("subset", "⊂"), ("subseteq", "⊆"), ("subsetneq", "⊊"), ("supset", "⊃"), ("supseteq", "⊇"), ("cup", "∪"), ("cap", "∩"), ("setminus", "∖"), ("sqcup", "⊔"), ("sqcap", "⊓"), ("uplus", "⊎")
+    ("to", "→"), ("rightarrow", "→"), ("longrightarrow", "⟶"), ("leftarrow", "←"), ("gets", "←"), ("leftrightarrow", "↔"), ("Rightarrow", "⇒"), ("implies", "⟹"), ("Longrightarrow", "⟹"), ("Leftarrow", "⇐"), ("impliedby", "⟸"), ("Leftrightarrow", "⇔"), ("iff", "⟺"), ("Longleftrightarrow", "⟺"), ("mapsto", "↦"), ("longmapsto", "⟼"), ("hookrightarrow", "↪"), ("twoheadrightarrow", "↠"), ("rightharpoonup", "⇀"), ("rightleftharpoons", "⇌"), ("leadsto", "⇝"), ("rightsquigarrow", "⇝"), ("xrightarrow", "→")
+    ("times", "×"), ("div", "÷"), ("pm", "±"), ("mp", "∓"), ("oplus", "⊕"), ("ominus", "⊖"), ("otimes", "⊗"), ("odot", "⊙"), ("land", "∧"), ("wedge", "∧"), ("lor", "∨"), ("vee", "∨"), ("mid", "∣"), ("nmid", "∤"), ("parallel", "∥"), ("perp", "⊥"), ("vdash", "⊢"), ("models", "⊨"), ("vDash", "⊨"), ("prec", "≺"), ("succ", "≻"), ("preceq", "⪯"), ("succeq", "⪰"), ("bowtie", "⋈"), ("therefore", "∴")
+]
+
+/// Signs that stand right next to their neighbours.
+priv const SIGNS: [(str, str); 106] = [
+    ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"), ("epsilon", "ϵ"), ("varepsilon", "ε"), ("zeta", "ζ"), ("eta", "η"), ("theta", "θ"), ("vartheta", "ϑ"), ("iota", "ι"), ("kappa", "κ"), ("lambda", "λ"), ("mu", "μ"), ("nu", "ν"), ("xi", "ξ"), ("omicron", "ο"), ("pi", "π"), ("varpi", "ϖ"), ("rho", "ρ"), ("varrho", "ϱ"), ("sigma", "σ"), ("varsigma", "ς"), ("tau", "τ"), ("upsilon", "υ"), ("phi", "φ"), ("varphi", "φ"), ("chi", "χ"), ("psi", "ψ"), ("omega", "ω")
+    ("Gamma", "Γ"), ("Delta", "Δ"), ("Theta", "Θ"), ("Lambda", "Λ"), ("Xi", "Ξ"), ("Pi", "Π"), ("Sigma", "Σ"), ("Upsilon", "Υ"), ("Phi", "Φ"), ("Psi", "Ψ"), ("Omega", "Ω")
+    ("infty", "∞"), ("partial", "∂"), ("nabla", "∇"), ("hbar", "ℏ"), ("ell", "ℓ"), ("Re", "ℜ"), ("Im", "ℑ"), ("wp", "℘"), ("aleph", "ℵ"), ("imath", "ı"), ("jmath", "ȷ"), ("emptyset", "∅"), ("varnothing", "∅"), ("forall", "∀"), ("exists", "∃"), ("nexists", "∄"), ("neg", "¬"), ("lnot", "¬"), ("top", "⊤"), ("bot", "⊥"), ("angle", "∠"), ("triangle", "△"), ("square", "□"), ("Box", "□"), ("blacksquare", "■"), ("diamond", "⋄"), ("star", "⋆"), ("ast", "∗"), ("bullet", "•"), ("cdot", "·"), ("circ", "∘"), ("degree", "°"), ("prime", "′"), ("dagger", "†"), ("ddagger", "‡"), ("checkmark", "✓")
+    ("int", "∫"), ("iint", "∬"), ("iiint", "∭"), ("oint", "∮"), ("surd", "√"), ("dots", "…"), ("ldots", "…"), ("cdots", "⋯"), ("dotsc", "…"), ("dotsb", "⋯"), ("vdots", "⋮"), ("ddots", "⋱"), ("uparrow", "↑"), ("downarrow", "↓"), ("updownarrow", "↕"), ("Uparrow", "⇑"), ("Downarrow", "⇓")
+    ("langle", "⟨"), ("rangle", "⟩"), ("lfloor", "⌊"), ("rfloor", "⌋"), ("lceil", "⌈"), ("rceil", "⌉"), ("lbrace", "{"), ("rbrace", "}"), ("vert", "|"), ("lvert", "|"), ("rvert", "|"), ("Vert", "‖")
+]

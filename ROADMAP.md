@@ -49,6 +49,8 @@ that came out of the first days of use.
 
 - [x] Syntax highlighting, including the code blocks inside a document
 - [x] A preview next to the text, updated while typing
+- [x] Formatted answers in the agent panel
+- [x] LaTeX formulas in the preview and in the agent panel
 - [ ] Images in the preview
 
 ### Interface

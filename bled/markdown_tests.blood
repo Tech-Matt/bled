@@ -125,6 +125,27 @@ test "links know where they go" {
     assert p.link_at(1.0, 5000.0) is .None && !p.text.contains("title") && !p.text.contains("named")
 }
 
+test "formulas in a sentence, and formulas of their own" {
+    assert page("So $$x_1 \\le \\alpha$$ and \\(y^2\\) hold.\n", 60).text.contains("So x₁ ≤ α and y² hold.")
+    let p = page("Now:\n$$$$\n\\frac{a}{b}\n$$$$\nand\n\n\\[ x^2 \\]\n", 21)
+    assert lines(p) == ["Now:", "a", "─", "b", "and", "x²"]
+    // In the middle of 21 cells.
+    assert p.bits[p.lines[2].from].x == p.bits[p.lines[0].from].x + 100.0
+    // One that's too wide goes on one row, and that one can break.
+    assert !page("$$$$\\frac{aaaaaaaa + bbbbbbbbb}{2}$$$$", 9).text.contains("─")
+}
+
+test "money and brackets aren't formulas" {
+    for s in ["It costs $$5 or $$10.", "From $$5/$$10 to US$$7", "a $$ b $$ c", "`$$x$$ y`", "$$HOME and $$PATH", "$$$$ alone"] {
+        let p = page(s, 60)
+        for b in p.bits { assert b.look != .Math }
+    }
+    assert page("a \\(see below\\) b", 60).text.contains("(see below)")
+    assert page("\\[done\\]", 60).text.contains("[done]")
+    assert colors("a $$x_1$$ *b*") == "  .eee. .I."
+    assert colors("$$$$\na_b_c\n$$$$\n# yes") == "HHHHH" && colors("$$$$ a\n\n# yes") == "HHHHH"
+}
+
 test "HTML goes away, but what a picture shows doesn't" {
     let p = page("<div align=\"center\">\n\n<img src=\"a.gif\" alt=\"A cat\">\n\n<b>Bold</b> &amp; more<br>next\n\n</div>\n<!-- not\nthis -->\n![dog](d.png)\n", 60)
     assert lines(p) == ["[picture: A cat]", "Bold· ·&· more", "next", "[picture: ·dog·]"] || lines(p).len() == 4
@@ -134,7 +155,7 @@ test "HTML goes away, but what a picture shows doesn't" {
 /// Pieces of Markdown in random order. It doesn't matter what comes out, only that something does, and that
 /// nothing points outside of the words.
 test "no mix of signs breaks the page" {
-    let parts = ["*", "**", "_", "`", "```", "\n", "\n\n", "    ", "\t", "> ", "- ", "1. ", "[", "](", ")", "![", "|", "|--|", "# ", "---", "<", ">", "<!--", "-->", "\\", "&amp;", "word", "è", "漢字", " ", "[a]: b", "http://x", "- [ ] ", "~~", "~~~", "===", ":"]
+    let parts = ["*", "**", "_", "`", "```", "\n", "\n\n", "    ", "\t", "> ", "- ", "1. ", "[", "](", ")", "![", "|", "|--|", "# ", "---", "<", ">", "<!--", "-->", "\\", "&amp;", "word", "è", "漢字", " ", "[a]: b", "http://x", "- [ ] ", "~~", "~~~", "===", ":", "$$", "$$$$", "\\(", "\\)", "\\[", "\\]", "x^2"]
     let seed: u64 = 42
     for _round in 0..400u64 {
         let src = ""

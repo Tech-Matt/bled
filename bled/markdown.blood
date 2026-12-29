@@ -6,6 +6,8 @@ namespace bled.markdown
 @derive(Copy, Eq)
 pub enum Look {
     Plain, Quiet, Head, Strong, Slanted, Both, Struck, Code, Link, Picture, Address, Entity, Tag
+    /// A formula in LaTeX, without the dollars around it.
+    Math
     /// The signs themselves, like the stars around a bold word. The preview leaves them out.
     Mark
     /// A line in a block of code.
@@ -44,6 +46,15 @@ pub fn scan(b: [u8], from: u64, to: u64, base: Look, link: Link, names: [Name], 
     while i < to {
         let c = b[i]
         let end = i
+        if c == '$' || c == '\\' { if math(b, from, i, to) is .Some(m) {
+            add(mut out, start, i, base, link)
+            add(mut out, i, m.0, .Mark, Link {})
+            add(mut out, m.0, m.1, .Math, link)
+            add(mut out, m.1, m.2, .Mark, Link {})
+            i = m.2
+            start = i
+            continue
+        } }
         if c == '\\' && i + 1 < to && is_sign(b[i + 1]) {
             add(mut out, start, i, base, link)
             add(mut out, i, i + 1, .Mark, Link {})
@@ -148,6 +159,8 @@ priv fn closing(b: [u8], from: u64, at: u64, k: u64, to: u64) -> Option<u64> {
             i = if ticks(b, i + n, to, n) is .Some(e) { e + n } else { i + n }
             continue
         }
+        // A star or an underscore in a formula belongs to the formula.
+        if b[i] == '$' { if math(b, from, i, to) is .Some(m) { i = m.2; continue } }
         if b[i] != c { i += 1; continue }
         let n = count(b, i, to, c)
         let apart = !is_space(b[i - 1]) && (c != '_' || i + n >= to || !is_letter(b[i + n]))
@@ -156,6 +169,44 @@ priv fn closing(b: [u8], from: u64, at: u64, k: u64, to: u64) -> Option<u64> {
         i += n
     }
     .None
+}
+
+/// A formula like `$x^2$`, `$$$$x^2$$$$`, `\(x^2\)` or `\[x^2\]`: where its inside begins and ends, and where all of it does.
+///
+/// Dollars are mostly just money. So one with a space behind it, like the first in "5 $ or 6 $", doesn't begin a formula, and
+/// one in front of a letter or number, like the second in "$5/$10", doesn't end one. GitHub has the same rules.
+priv fn math(b: [u8], from: u64, at: u64, to: u64) -> Option<(u64, u64, u64)> {
+    let end = std.num.min(to, at + FAR)
+    if at + 2 >= to { return .None }
+    if b[at] == '\\' {
+        if b[at + 1] != '(' && b[at + 1] != '[' { return .None }
+        let close: u8 = if b[at + 1] == '(' { ')' } else { ']' }
+        let i = at + 2
+        while i + 1 < end {
+            if b[i] != '\\' { i += 1; continue }
+            if b[i + 1] == close { return if bled.latex.is_math(b, at + 2, i, close == ']') { .Some((at + 2, i, i + 2)) } else { .None } }
+            i += 2
+        }
+        return .None
+    }
+    if at > from && (is_letter(b[at - 1]) || b[at - 1] == '$') { return .None }
+    let k = count(b, at, to, '$')
+    if k > 2 || at + k >= to || (k == 1 && is_space(b[at + 1])) { return .None }
+    let i = at + k
+    while i < end {
+        if b[i] == '`' { return .None }
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] != '$' { i += 1; continue }
+        let n = count(b, i, to, '$')
+        if n != k || (k == 1 && (is_space(b[i - 1]) || (i + 1 < to && is_letter(b[i + 1])))) { return .None }
+        return .Some((at + k, i, i + k))
+    }
+    .None
+}
+
+/// A line that begins a formula of its own: what it has to end with.
+pub fn opens_math(b: [u8], from: u64, to: u64) -> Option<str> {
+    if begins(b, from, to, "$$$$") { .Some("$$$$") } else if begins(b, from, to, "\\[") { .Some("\\]") } else { .None }
 }
 
 /// The bracket that closes the one before `from`.
@@ -293,6 +344,8 @@ pub struct State {
     code: syntax.Lexer
     /// In an HTML comment.
     note: bool = false
+    /// In a formula that goes over several lines.
+    sum: bool = false
 }
 
 pub fn start() -> State { State { code: syntax.start("") } }
@@ -309,6 +362,12 @@ pub fn color(mut s: State, line: str, mut out: Vec<syntax.Span>) {
     if s.note {
         for i in 0..to { if begins(b, i, to, "-->") { s.note = false } }
         ink(mut out, 0, to, .Comment)
+        return
+    }
+    // An empty line ends a formula too, or a lonely `$$$$` would colour the rest of the file.
+    if s.sum {
+        s.sum = !line.contains("$$$$") && !line.contains("\\]") && !line.trim().is_empty()
+        ink(mut out, 0, to, .Constant)
         return
     }
     if fence(b, 0, to) is .Some(f) {
@@ -332,6 +391,7 @@ pub fn color(mut s: State, line: str, mut out: Vec<syntax.Span>) {
         i = m.0
         if begins(b, i, to, " [ ]") || begins(b, i, to, " [x]") || begins(b, i, to, " [X]") { ink(mut out, i, i + 4, if b[i + 2] == ' ' { .Number } else { .Addition }); i += 4 }
     }
+    if opens_math(b, i, to) is .Some(close) { if !line[i + 2..to].contains(close) { s.sum = true; ink(mut out, i, to, .Constant); return } }
     if heading(b, i, to) > 0 || (to > i && (count(b, i, to, '=') == to - i)) { ink(mut out, i, to, .Keyword); return }
     if is_table_line(b, i, to) { ink(mut out, i, to, .Punctuation); return }
     if begins(b, i, to, "<!--") { s.note = true; for k in i..to { if begins(b, k, to, "-->") { s.note = false } }; ink(mut out, i, to, .Comment); return }
@@ -343,7 +403,7 @@ pub fn color(mut s: State, line: str, mut out: Vec<syntax.Span>) {
     for r in runs {
         let tone: syntax.Tone = match r.look {
             .Head => .Keyword, .Strong | .Both => .Number, .Slanted => .Type, .Code => .StringLit, .Link | .Picture => .Function
-            .Struck | .Address | .Quiet | .Tag => .Comment, .Mark => .Punctuation, .Entity => .Constant, _ => .Plain
+            .Struck | .Address | .Quiet | .Tag => .Comment, .Mark => .Punctuation, .Entity | .Math => .Constant, _ => .Plain
         }
         let from = r.from
         if table && r.look == .Plain {

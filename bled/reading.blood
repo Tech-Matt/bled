@@ -103,14 +103,18 @@ fn App.prepare_reading(mut a: App, p: u64) {
     a.panes[p].scroll(a.docs[d], 0.0)
 }
 
+/// Opens an address in the browser. False if it isn't one.
+fn App.browse(mut a: App, to: str) -> bool {
+    if !to.starts_with("http://") && !to.starts_with("https://") && !to.starts_with("mailto:") { return false }
+    a.note = "Opening $to"
+    a.fresh.push(.Browse { url: to.clone() })
+    true
+}
+
 /// A click in the preview: it follows a link to a heading, to another file or to the web.
 fn App.press_page(mut a: App, p: u64, x: f32, y: f32) needs { std.sys.Fs } {
     let .Some(to) = a.panes[p].page.link_at(x - a.panes[p].x, y - a.panes[p].y + a.panes[p].top.to_f32()) else { return }
-    if to.starts_with("http://") || to.starts_with("https://") || to.starts_with("mailto:") {
-        a.note = "Opening $to"
-        a.fresh.push(.Browse { url: move to })
-        return
-    }
+    if a.browse(to) { return }
     let hash = to.find("#") ?? to.len()
     let name = to[0..hash].clone()
     if name.is_empty() { a.to_head(p, to[std.num.min(hash + 1, to.len())..to.len()]); return }

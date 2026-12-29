@@ -46,9 +46,9 @@ priv fn Win.take_font(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost }
     if !a.conf.font.is_empty() && family != a.conf.font { a.note = "There's no font called ${a.conf.font}" }
 }
 
-/// Loads the bold letters. Only the preview has any, so nobody else has to wait for them.
+/// Loads the bold letters. Only the preview and an agent's answers have any, so nobody else has to wait for them.
 priv fn Win.take_bold(mut win: Win, mut a: bled.app.App) needs { ui.WindowHost } {
-    if a.bold != 0 || !a.is_reading() { return }
+    if a.bold != 0 || !(a.is_reading() || a.chat.has_page()) { return }
     a.bold = a.face
     for name in [a.conf.font.clone(), "FiraCode Nerd Font Mono", "JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Cascadia Mono", "Consolas"] {
         if name.is_empty() { continue }

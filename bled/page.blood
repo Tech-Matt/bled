@@ -32,6 +32,10 @@ priv struct Ln { from: u64, to: u64, n: u64 }
 @derive(Copy, Eq)
 pub struct Made { doc: u64 = 0, revision: u64 = 0, w: f32 = 0.0, cell: f32 = 0.0, line: f32 = 0.0 }
 
+/// How far an answer is settled: where its last block begins, in the text and in all the lists.
+@derive(Copy)
+priv struct Mark { at: u64 = 0, n: u64 = 0, text: u64 = 0, lines: u64 = 0, bits: u64 = 0, shapes: u64 = 0, heads: u64 = 0, links: u64 = 0, pieces: u64 = 0, y: f32 = 0.0, below: f32 = 0.0, first: bool = true }
+
 pub struct Page {
     made: Made = Made {}
     /// All the words on the page.
@@ -43,6 +47,11 @@ pub struct Page {
     links: Vec<str>
     /// The height of everything.
     tall: f32 = 0.0
+
+    /// It's something an agent said and not a file. Agents write `Vec<str>` without backticks and expect a new line to be
+    /// one, so nothing counts as HTML here and every line break stays.
+    said: bool = false
+    mark: Mark = Mark {}
 
     names: Vec<bled.markdown.Name>
     pieces: Vec<Piece>
@@ -66,33 +75,68 @@ pub fn Page.new() -> Page { Page { lines: [], bits: [], shapes: [], heads: [], l
 
 /// Lays out the whole file.
 pub fn Page.make(mut p: Page, src: str, made: Made) {
+    let x = made.cell * 2.0
+    p.fill(src, made, x, std.num.max(std.num.min(made.w - x * 2.0, made.cell * WIDEST), made.cell * 8.0), TOP)
+    p.tall = p.y + made.line * 2.0
+}
+
+/// Lays out something an agent said, from edge to edge.
+///
+/// An answer comes in hundreds of small pieces, and all of a long one takes longer than a key may. So if there's only more
+/// text than last time, everything before the last block stays, and only that block is done again. A line like
+/// `[name]: https://...` can change links further up, and then it starts over.
+pub fn Page.make_said(mut p: Page, src: str, made: Made) {
+    let old = p.made
+    let more = p.said && old.w == made.w && old.cell == made.cell && old.line == made.line && old.revision <= src.len() && !src.contains("]:")
+    p.said = true
+    if more && p.mark.at > 0 {
+        let m = p.mark
+        p.made = made
+        p.text = p.text[0..m.text].clone(); p.lines.truncate(m.lines); p.bits.truncate(m.bits); p.shapes.truncate(m.shapes)
+        p.heads.truncate(m.heads); p.links.truncate(m.links); p.pieces.truncate(m.pieces)
+        p.y = m.y
+        p.below = m.below
+        p.first = m.first
+        let all = split(src, m.at, m.n)
+        p.blocks(src, all.view_of(), 0.0, made.w, .Plain, false, 0)
+    } else {
+        p.mark = Mark {}
+        p.fill(src, made, 0.0, made.w, 0.0)
+    }
+    p.tall = p.y
+}
+
+priv fn Page.fill(mut p: Page, src: str, made: Made, x: f32, w: f32, top: f32) {
     p.made = made
     p.text.clear(); p.lines.clear(); p.bits.clear(); p.shapes.clear(); p.heads.clear(); p.links.clear(); p.names.clear(); p.pieces.clear()
-    p.y = TOP
+    p.y = top
     p.below = 0.0
-    p.first = false
-    let b: [u8] = src
-    let all: Vec<Ln> = []
-    let from: u64 = 0
-    while from < b.len {
-        let to = from
-        while to < b.len && b[to] != '\n' { to += 1 }
-        all.push(Ln { from, to: if to > from && b[to - 1] == '\r' { to - 1 } else { to }, n: all.len() })
-        from = to + 1
-    }
+    p.first = true
+    let all = split(src, 0, 0)
     p.learn_names(src, all.view_of())
-    let x = made.cell * 2.0
-    let w = std.num.min(made.w - x * 2.0, made.cell * WIDEST)
     let at: u64 = 0
     // Settings at the top, between two lines of dashes.
-    if all.len() > 0 && src[all[0].from..all[0].to] == "---" {
+    if !p.said && all.len() > 0 && src[all[0].from..all[0].to] == "---" {
         for i in 1..std.num.min(all.len(), 60) {
             let s = src[all[i].from..all[i].to]
             if s == "---" || s == "..." { p.code(src, all.view_of()[1..i], "yaml", x, w); at = i + 1; break }
         }
     }
-    p.blocks(src, all.view_of()[at..all.len()], x, std.num.max(w, made.cell * 8.0), .Plain, false, 0)
-    p.tall = p.y + made.line * 2.0
+    p.blocks(src, all.view_of()[at..all.len()], x, w, .Plain, false, 0)
+}
+
+/// The lines from `at` on, which is where line `n` begins.
+priv fn split(src: str, at: u64, n: u64) -> Vec<Ln> {
+    let b: [u8] = src
+    let all: Vec<Ln> = []
+    let from = at
+    while from < b.len {
+        let to = from
+        while to < b.len && b[to] != '\n' { to += 1 }
+        all.push(Ln { from, to: if to > from && b[to - 1] == '\r' { to - 1 } else { to }, n: n + all.len() })
+        from = to + 1
+    }
+    move all
 }
 
 /// Finds the lines like `[blood]: https://...`, because links can use a name before it's explained.
@@ -136,6 +180,11 @@ priv fn starts_block(b: [u8], l: Ln) -> bool {
     let i = b_skip(b, l.from, l.to)
     if i >= l.to { return true }
     if b[i] == '>' || bled.markdown.heading(b, i, l.to) > 0 || bled.markdown.is_rule(b, i, l.to) || !(bled.markdown.fence(b, l.from, l.to) is .None) { return true }
+    if bled.markdown.opens_math(b, i, l.to) is .Some(close) {
+        let e = l.to
+        while e > i + 2 && bled.markdown.is_space(b[e - 1]) { e -= 1 }
+        return e == i + 2 || (e >= i + 4 && bled.markdown.begins(b, e - 2, e, close))
+    }
     // A sentence can wrap right before a year and a dot, so only a list that starts at 1 counts here.
     if bled.markdown.bullet(b, i, l.to) is .Some(m) { return m.1 < 2 && m.0 < l.to }
     false
@@ -143,7 +192,7 @@ priv fn starts_block(b: [u8], l: Ln) -> bool {
 
 /// Leaves room before a block, unless it's the first one.
 priv fn Page.open(mut p: Page, above: f32) {
-    if p.y > TOP && !p.first { p.y += std.num.max(above, p.below) }
+    if !p.first { p.y += std.num.max(above, p.below) }
     p.first = false
     p.below = 0.0
 }
@@ -157,6 +206,10 @@ priv fn Page.blocks(mut p: Page, src: str, ls: [Ln], x: f32, w: f32, base: bled.
         let l = ls[i]
         let from = b_skip(b, l.from, l.to)
         if from >= l.to { i += 1; continue }
+        // After an empty line, and once this line has come in whole, nothing that follows can change what's above.
+        if p.said && depth == 0 && i > 0 && l.to < b.len && is_blank(b, ls[i - 1]) {
+            p.mark = Mark { at: l.from, n: l.n, text: p.text.len(), lines: p.lines.len(), bits: p.bits.len(), shapes: p.shapes.len(), heads: p.heads.len(), links: p.links.len(), pieces: p.pieces.len(), y: p.y, below: p.below, first: p.first }
+        }
         let deep = indent(b, l)
         if deep >= 4 {
             let end = i + 1
@@ -175,6 +228,11 @@ priv fn Page.blocks(mut p: Page, src: str, ls: [Ln], x: f32, w: f32, base: bled.
             for k in (i + 1)..end { inside.push(cut(b, ls[k], deep)) }
             p.code(src, inside.view_of(), bled.markdown.language(b, f.2, l.to), x, w)
             i = end + 1
+            continue
+        }
+        if formula(src, ls, i) is .Some(f) {
+            p.formula(f.0, x, w, l.n)
+            i = f.1
             continue
         }
         let h = bled.markdown.heading(b, from, l.to)
@@ -203,7 +261,7 @@ priv fn Page.blocks(mut p: Page, src: str, ls: [Ln], x: f32, w: f32, base: bled.
             continue
         }
         if name_line(b, l) is .Some(_) { i += 1; continue }
-        if src[from..l.to].starts_with("<!--") {
+        if !p.said && src[from..l.to].starts_with("<!--") {
             while i < ls.len && !src[ls[i].from..ls[i].to].contains("-->") { i += 1 }
             i += 1
             continue
@@ -232,6 +290,52 @@ priv fn Page.blocks(mut p: Page, src: str, ls: [Ln], x: f32, w: f32, base: bled.
         }
         i = end
     }
+}
+
+/// The formula that begins on line `at`, and the line after it. None if it has no end, or if there's more on its last line,
+/// because then it's part of a sentence.
+priv fn formula(src: str, ls: [Ln], at: u64) -> Option<(str, u64)> {
+    let from = b_skip(src, ls[at].from, ls[at].to)
+    let .Some(close) = bled.markdown.opens_math(src, from, ls[at].to) else { return .None }
+    let out = ""
+    from += 2
+    for k in at..std.num.min(ls.len, at + 200) {
+        if k > at { if is_blank(src, ls[k]) { return .None }; from = b_skip(src, ls[k].from, ls[k].to); out.push("\n") }
+        let s = src[from..ls[k].to]
+        if !s.contains(close) { out.push(s); continue }
+        let end = s.find(close) catch { _ => { return .None } }
+        let rest = s[end + 2..s.len()].trim()
+        out.push(s[0..end])
+        if !(rest.is_empty() || rest == "." || rest == ",") || out.trim().is_empty() { return .None }
+        // `\[done\]` on a line is just a word in brackets.
+        if k == at && close != "$$$$" && !bled.latex.is_math(src, from, from + end, true) { return .None }
+        return .Some((move out, k + 1))
+    }
+    .None
+}
+
+/// A formula of its own, in the middle of the page.
+priv fn Page.formula(mut p: Page, src: str, x: f32, w: f32, source: u64) {
+    let (lh, cell) = (p.made.line, p.made.cell)
+    let cols = (w / cell).to_u64()
+    p.open(lh * 0.6)
+    let b = bled.latex.stack(src)
+    if b.wide <= cols && !b.rows.is_empty() {
+        let left = x + ((cols - b.wide) / 2).to_f32() * cell
+        for r in b.rows { p.sum(r, left, w, source) }
+    } else {
+        // Broken in the middle, a fraction over three rows would be a riddle. On one row it can go on below.
+        let s = bled.latex.one_line(src)
+        if s.is_empty() { p.sum(src.trim(), x, w, source) } else { p.sum(s, x, w, source) }
+    }
+    p.below = lh * 0.6
+}
+
+priv fn Page.sum(mut p: Page, s: str, x: f32, w: f32, source: u64) {
+    let (from, piece) = (p.text.len(), p.pieces.len())
+    p.text.push(s)
+    p.pieces.push(Piece { from, to: p.text.len(), look: .Math, source })
+    p.lay(piece, from, p.text.len(), x, w, 1.0, source)
 }
 
 priv fn Page.has_words(p: Page, from: u64) -> bool { !p.text[from..p.text.len()].trim().is_empty() }
@@ -498,13 +602,19 @@ priv fn Page.words(mut p: Page, src: str, ls: [Ln], base: bled.markdown.Look) {
         let from = p.text.len()
         match r.look {
             .Mark | .Address => { for i in r.from..r.to { if b[i] == '\n' { row += 1 } }; continue }
-            .Tag => {
+            .Tag if !(p.said && !is_break(all[r.from..r.to])) => {
                 for i in r.from..r.to { if b[i] == '\n' { row += 1 } }
                 let s = all[r.from..r.to]
                 if s.starts_with("<br") || s.starts_with("<BR") { p.text.push("\n") }
                 else if s.starts_with("<img") { if quoted(s, "alt=") is .Some(w) { p.text.push("[picture: $w]") } else { continue } }
                 else { continue }
                 p.pieces.push(Piece { from, to: p.text.len(), look: .Quiet, link: to_link, source })
+            }
+            .Math => {
+                let s = bled.latex.one_line(all[r.from..r.to]).replace("\n", "; ")
+                if s.is_empty() { p.text.push(all[r.from..r.to]) } else { p.text.push(s) }
+                p.pieces.push(Piece { from, to: p.text.len(), look: if base == .Head { .Head } else { .Math }, link: to_link, source })
+                for i in r.from..r.to { if b[i] == '\n' { row += 1 } }
             }
             .Picture => {
                 p.text.push("[picture: ")
@@ -522,10 +632,10 @@ priv fn Page.words(mut p: Page, src: str, ls: [Ln], base: bled.markdown.Look) {
                     let e = i
                     while e < r.to && b[e] != '\n' { e += 1 }
                     let start = p.text.len()
-                    let hard = e < r.to && ((e >= 2 && b[e - 1] == ' ' && b[e - 2] == ' ') || (e >= 1 && b[e - 1] == '\\'))
+                    let hard = e < r.to && (p.said || (e >= 2 && b[e - 1] == ' ' && b[e - 2] == ' ') || (e >= 1 && b[e - 1] == '\\'))
                     p.text.push(all[i..e])
                     if e < r.to { p.text.push(if hard { "\n" } else { " " }) }
-                    if p.text.len() > start { p.pieces.push(Piece { from: start, to: p.text.len(), look: r.look, link: to_link, source: ls[row].n }) }
+                    if p.text.len() > start { p.pieces.push(Piece { from: start, to: p.text.len(), look: if r.look == .Tag { base } else { r.look }, link: to_link, source: ls[row].n }) }
                     if e < r.to { row = std.num.min(row + 1, ls.len - 1) }
                     i = e + 1
                 }
@@ -533,6 +643,8 @@ priv fn Page.words(mut p: Page, src: str, ls: [Ln], base: bled.markdown.Look) {
         }
     }
 }
+
+priv fn is_break(s: str) -> bool { s.starts_with("<br") || s.starts_with("<BR") }
 
 priv fn Page.address(p: Page, all: str, l: bled.markdown.Link) -> str {
     if l.named { for n in p.names { if bled.markdown.is_same(all, l.from, l.to, n.name) { return n.address.clone() } }; return "" }
@@ -622,13 +734,16 @@ pub fn Page.y_of(p: Page, n: u64) -> f32 {
 }
 
 /// The address behind a point of the page.
-pub fn Page.link_at(p: Page, x: f32, y: f32) -> Option<str> {
+pub fn Page.link_at(p: Page, x: f32, y: f32) -> Option<str> { let n = p.link_no(x, y); if n > 0 { .Some(p.links[n - 1].clone()) } else { .None } }
+
+/// Which link is at a point, counted from 1, or 0.
+pub fn Page.link_no(p: Page, x: f32, y: f32) -> u64 {
     let i = p.line_at(y)
-    if i >= p.lines.len() || p.lines[i].y > y { return .None }
+    if i >= p.lines.len() || p.lines[i].y > y { return 0 }
     let l = p.lines[i]
     for k in l.from..l.to {
         let b = p.bits[k]
-        if b.link > 0 && x >= b.x && x < b.x + bled.vim.cells(p.text[b.from..b.to]).to_f32() * p.made.cell * l.size { return .Some(p.links[b.link - 1].clone()) }
+        if b.link > 0 && x >= b.x && x < b.x + bled.vim.cells(p.text[b.from..b.to]).to_f32() * p.made.cell * l.size { return b.link }
     }
-    .None
+    0
 }

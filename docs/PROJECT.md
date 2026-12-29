@@ -191,8 +191,13 @@ keyword = "#ff4d4d"
 ## Markdown
 
 Markdown files have colours, and blocks of code in them get the colours of their own language. `Space m` or `:preview`
-shows the page beside the text (Ctrl-Shift-M without Vim's keys), and so does the Preview button at the top. It changes while you type and scrolls along with you.
-In a narrow window it takes the place of the text.
+shows the page beside the text (Ctrl-Shift-M without Vim's keys), and so does the Preview button at the top. It changes
+while you type and scrolls along with you. In a narrow window it takes the place of the text, and the button is only a
+picture of a page.
+
+Formulas in LaTeX show as signs: `$\alpha^2 \le x_1$` becomes α² ≤ x₁. The preview knows `$...$`, `$$...$$`, `\(...\)` and
+`\[...\]`. A formula on its own lines can have fractions with a bar, matrices and cases. Commands Bled doesn't know stay as
+you wrote them, and bold letters and the arrow of a `\vec` are left out.
 
 Click a link in the preview to go to a heading, open a file, or open a web page in your browser. To scroll with the
 keys, go there with `Ctrl-W l`. Then `j`, `k`, Ctrl-D, Ctrl-U, `g` and `G` work, and Escape closes the preview.

@@ -162,12 +162,15 @@ pub fn App.hint_area(a: App, n: u64) -> Area {
 
 pub fn App.tool_x(a: App, n: u64) -> f32 { a.w - bled.pane.PAD / 2.0 - (ICONS - n).to_f32() * TOOL_W }
 
-/// The button for the preview, if this file has one and there's room between the menus and the other buttons.
+/// The button for the preview, if this file has one. Without the room for its name it's only the picture, like the others.
 pub fn App.preview_button(a: App) -> Option<Area> {
     if a.menu_h() == 0.0 || a.panes[a.at].syn.name() != "Markdown" { return .None }
     let w = a.cell_w * 7.0 + 38.0
-    let x = a.tool_x(0) - w - 6.0
-    if x < a.menu_x(bled.command.GROUPS.len) + a.cell_w { return .None }
+    let end = a.tool_x(0) - 6.0
+    let from = a.menu_x(bled.command.GROUPS.len) + a.cell_w
+    if end - w < from { w = 28.0 }
+    let x = end - w
+    if x < from { return .None }
     .Some(Area { x, y: 3.0, w, h: MENU_H - 7.0 })
 }
 
@@ -244,7 +247,7 @@ pub fn App.tip(a: App) -> Option<str> {
         .Tool { n } => TOOLS[n]
         .Tab { n } => { return .Some(if a.docs[n].path.is_empty() { "no name" } else { a.docs[n].path.clone() }) }
         .Cross { .. } => { return .Some("Close this file   Space x, or a click with the middle button") }
-        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Past => "Go on with an earlier conversation   /resume", .Slash { .. } => "Enter runs it. Tab puts it in the box, so you can add to it", .Who => "Talk to another agent", .File => "Show it the file you're in", .Send => if a.chat.state == .Busy { "Stop it   Escape" } else { "Send it   Enter. Shift-Enter makes a new line" }, .Knob { n } => if n < a.chat.knobs.len() && a.chat.knobs[n].kind == "mode" { "How much it may do by itself   Tab, or Shift-Tab for the next one" } else { "Change this for the conversation   Tab" }, .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", _ => { return .None } }) }
+        .Talk { what } => { return .Some(match what { .Close => "Put this away   Space a", .New => "Start over with an empty conversation   Ctrl-N", .Past => "Go on with an earlier conversation   /resume", .Slash { .. } => "Enter runs it. Tab puts it in the box, so you can add to it", .Who => "Talk to another agent", .File => "Show it the file you're in", .Send => if a.chat.state == .Busy { "Stop it   Escape" } else { "Send it   Enter. Shift-Enter makes a new line" }, .Knob { n } => if n < a.chat.knobs.len() && a.chat.knobs[n].kind == "mode" { "How much it may do by itself   Tab, or Shift-Tab for the next one" } else { "Change this for the conversation   Tab" }, .Scraps => "These lines go along with your message. Click to leave them out", .Entry { .. } => "Click to see more or less of it", .Word { n, link } => if n < a.chat.list.len() && link <= a.chat.list[n].page.links.len() { "Open ${a.chat.list[n].page.links[link - 1]}" } else { return .None }, _ => { return .None } }) }
         .Edge { g } => { return .Some(match g { .Side { .. } | .Below { .. } => "Drag to resize. A double click puts it in the middle", _ => "Drag to resize. A double click brings back the normal width" }) }
         .PaneCross { .. } => { return .Some("Close this pane   Ctrl-W c") }
         .Chip { n } => { return .Some(match n { 0 => "How this file is indented. Click for options", 1 => "The language. Click for all commands", _ => "Click to go to a line" }) }

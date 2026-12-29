@@ -180,3 +180,43 @@ test "earlier conversations are listed, without the one that's open" {
         assert !a.finder.on && a.chat.loading && a.chat.session == "old"
     }
 }
+
+test "a link in an answer opens the file at its line, or the browser" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.test.TempDir.new() catch { _ => { assert false; return } }
+        let p = bled.home.real(dir.path()) catch { _ => "" }
+        put("$p/a.rs", "one\ntwo\nthree\n")
+        let a = App.new(.None, 1)
+        a.w = 1100.0
+        a.h = 700.0
+        a.set_root(p)
+        a.conf.agent = "x"
+        a.chat.on = true
+        a.chat.state = .Idle
+        hear(mut a, .Text { who: .Agent, text: "# Look\n\n[here](a.rs:3) [web](https://x.y) [gone](b.rs)" })
+        a.prepare()
+        let g = a.chat.list[0].page
+        let b = a.chat_box()
+        let l = g.lines[g.lines.len() - 1]
+        let y = b.y + TALK_H + TALK_TOP + l.y + 4.0
+        let at: Vec<f32> = []
+        for k in l.from..l.to { if g.bits[k].link > 0 { at.push(b.x + bled.pane.PAD + g.bits[k].x + 3.0) } }
+        assert at.len() == 3 && a.spot(at[0], y) == .Talk { what: .Word { n: 0, link: 1 } }
+        // You see where it goes before you click.
+        let _ = a.point_at(at[1], y)
+        assert (a.tip() ?? "").contains("https://x.y")
+        a.press_chat(at[1], y)
+        assert a.fresh.len() == 1
+        a.press_chat(at[2], y)
+        assert a.note.contains("b.rs") && a.chat.has_keys
+        a.press_chat(at[0], y)
+        let d = a.docs[a.doc()]
+        assert d.path == "$p/a.rs" && d.vim.buf.rope.line_of(a.panes[a.at].focus(d)) == 2 && !a.chat.has_keys
+        std.test.TempDir.close_quiet(move dir)
+    }
+}
+
+test "the line at the end of a path" {
+    assert line_in("a.rs:12") == ("a.rs", 12) && line_in("a.rs:12:3") == ("a.rs", 12) && line_in("a.rs#L7-L9") == ("a.rs", 7)
+    assert line_in("a.rs") == ("a.rs", 0) && line_in("C:/a.rs") == ("C:/a.rs", 0) && line_in("v2") == ("v2", 0)
+}

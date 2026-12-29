@@ -84,22 +84,73 @@ test "lines break at spaces, and in the middle only when they have to" {
     assert at == s.len()
 }
 
+/// What a page says, line by line.
+priv fn shown(p: bled.page.Page) -> str { let out = ""; for l in p.lines { for k in l.from..l.to { out.push(p.text[p.bits[k].from..p.bits[k].to]) }; out.push("\n") }; out }
+
 test "an answer that comes in pieces is laid out like one that comes at once" {
-    let s = "# Title\nSome words that have to be broken somewhere, è vero?\n\n```rust\nlet x = 1;\n```\nThe end of it"
-    let whole = Entry { kind: .Agent, text: s.clone(), rows: [] }
-    let _ = whole.height(12)
-    let slow = Entry { kind: .Agent, text: "", rows: [] }
+    let s = "# Title\nSome **words** that have to be broken somewhere, è vero?\n\n```rust\nlet x = 1;\n```\n$$$$\n\\frac{a}{b}\n$$$$\nThe end of it"
+    let whole = entry(.Agent, s)
+    let _ = whole.height(20, 10.0, 20.0)
+    let slow = entry(.Agent, "")
     let i: u64 = 0
     while i < s.len() {
         let k = std.num.min(i + 3, s.len())
         while k < s.len() && (s.byte(k) & 0xc0) == 0x80 { k += 1 }
         slow.text.push(s[i..k])
-        let _ = slow.height(12)
+        let _ = slow.height(20, 10.0, 20.0)
         i = k
     }
-    assert slow.rows.len() == whole.rows.len()
-    for n in 0..whole.rows.len() { assert slow.rows[n].from == whole.rows[n].from && slow.rows[n].to == whole.rows[n].to && slow.rows[n].look == whole.rows[n].look }
-    assert whole.rows[0].look == .Head
+    assert shown(slow.page) == shown(whole.page) && slow.shown() == whole.shown()
+    let t = shown(whole.page)
+    assert t.starts_with("Title\n") && !t.contains("**") && !t.contains("```") && t.contains("a\n") && t.contains("─")
+    // It takes up whole lines, and all of the page fits in them.
+    assert whole.shown().to_f32() * 20.0 >= whole.page.tall - 1.0
+}
+
+/// Everything about a page that you'd see.
+priv fn whole_look(p: bled.page.Page) -> str {
+    let out = "${p.tall}\n"
+    for l in p.lines { out.push("${l.y} ${l.size}"); for k in l.from..l.to { let b = p.bits[k]; out.push(" ${b.x} ${if b.link > 0 { p.links[b.link - 1].clone() } else { "" }} ${p.text[b.from..b.to]}") }; out.push("\n") }
+    for s in p.shapes { out.push("${s.x} ${s.y} ${s.w} ${s.h}\n") }
+    out
+}
+
+/// Only the last block of an answer gets laid out again when more comes in. Whatever the pieces are, that has to look the
+/// same as doing all of it at once.
+test "settling an answer block by block changes nothing" {
+    let parts = ["# Head\n", "word ", "\n", "\n\n", "- item\n", "  more\n", "1. one\n", "```\n", "code\n", "$$$$\n", "$$x$$ ", "> quote\n", "| a | b |\n|---|---|\n| c | d |\n", "---\n", "===\n", "[a](b) ", "**bold** ", "    deep\n", "\\[\n", "\\]\n", "<!-- ", "[n]: http://x\n", "[n] "]
+    let seed: u64 = 99
+    for _round in 0..150u64 {
+        let slow = entry(.Agent, "")
+        for _i in 0..25u64 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let part = parts[(seed >> 12) % parts.len]
+            // In two halves, because a line can stop anywhere.
+            for half in [part[0..part.len() / 2].clone(), part[part.len() / 2..part.len()].clone()] {
+                slow.text.push(half)
+                let _ = slow.height(20, 10.0, 20.0)
+            }
+        }
+        let whole = entry(.Agent, slow.text)
+        let _ = whole.height(20, 10.0, 20.0)
+        assert whole_look(slow.page) == whole_look(whole.page)
+    }
+}
+
+test "an answer keeps its line breaks and what looks like HTML" {
+    let e = entry(.Agent, "A Vec<str> here\nand $$x_1$$ there\n<!-- kept -->")
+    let _ = e.height(40, 10.0, 20.0)
+    assert shown(e.page) == "A Vec<str> here\nand x₁ there\n<!-- kept -->\n"
+    // What you typed yourself stays the way you typed it.
+    let you = entry(.You, "**a**")
+    assert you.height(40, 10.0, 20.0) == 1 && !you.is_page()
+}
+
+test "a thought shows its first two lines until it's opened" {
+    let e = entry(.Thought, "**Plan**\n\none\n\ntwo\n\nthree")
+    assert e.height(40, 10.0, 20.0) == 2 && e.is_cut()
+    e.open = true
+    assert e.height(40, 10.0, 20.0) > 4 && !e.is_cut()
 }
 
 test "scrolling up stays put while more comes in" {
@@ -112,7 +163,7 @@ test "scrolling up stays put while more comes in" {
     let top = c.top()
     c.say("new")
     c.prepare(40, 10)
-    assert c.top() == top && c.entry_at(0) is .Some(15)
+    assert c.top() == top && c.entry_at(0) == .Some((15, 0))
     c.scroll(1000)
     assert c.up == 0
 }

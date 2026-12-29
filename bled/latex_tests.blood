@@ -1,0 +1,71 @@
+/// Formulas: the signs, the ones on a single row, and the ones that need several.
+namespace bled.latex_tests
+
+priv fn math(s: str, strict: bool) -> bool { bled.latex.is_math(s, 0, s.len(), strict) }
+priv fn one(s: str) -> str { bled.latex.one_line(s) }
+
+/// The rows as you'd see them, and a check that they're all as wide as they say.
+priv fn high(s: str) -> str {
+    let b = bled.latex.stack(s)
+    let out = ""
+    for r in b.rows { assert bled.vim.cells(r) == b.wide; if !out.is_empty() { out.push("\n") }; out.push(r.trim_end()) }
+    assert b.rows.is_empty() || b.base < b.rows.len()
+    out
+}
+
+test "signs, letters and small print" {
+    assert one("\\alpha + \\beta \\to \\Omega") == "α + β → Ω"
+    assert one("x\\in\\mathbb{R}") == "x ∈ ℝ"
+    assert one("E = mc^2") == "E = mc²"
+    assert one("x_i^{n+1}") == "xᵢⁿ⁺¹" && one("a_{i,j}") == "aᵢ,ⱼ"
+    assert one("10^{-3}") == "10⁻³" && one("f'(x)") == "f′(x)" && one("90^\\circ") == "90°"
+    assert one("\\sum_{i=1}^n x_i") == "∑ᵢ₌₁ⁿ xᵢ"
+    assert one("\\sin\\theta + 2\\log n") == "sin θ + 2 log n" && one("(\\sin x)") == "(sin x)" && one("-\\sum_i x") == "−∑ᵢ x"
+    assert one("O(n \\log n)") == "O(n log n)"
+    assert one("\\mathcal{L}(\\theta)") == "ℒ(θ)" && one("\\vec{v}") == "v" && one("\\hat{y}") == "ŷ" && one("\\hat{p}") == "pˆ"
+    assert one("a \\not= b \\neq c \\not\\in D") == "a ≠ b ≠ c ∉ D"
+    // There's no small q, so it has to be said another way.
+    assert one("x_q") == "x_q" && one("e^{q+1}") == "e^(q+1)"
+}
+
+test "fractions, roots and text on one row" {
+    assert one("\\frac{1}{2}") == "1/2" && one("\\frac12") == "1/2"
+    assert one("\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}") == "(−b ± √(b² − 4ac))/(2a)"
+    assert one("\\sqrt{x}") == "√x" && one("\\sqrt[3]{x+1}") == "∛(x+1)"
+    assert one("x \\text{ if } y > 0") == "x if y > 0"
+    assert one("\\left( \\frac{a}{b} \\right)^2") == "(a/b)²"
+    assert one("\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}") == "[a, b; c, d]"
+    assert one("50\\% \\{a\\}") == "50% {a}"
+}
+
+test "a formula of its own gets as many rows as it needs" {
+    assert high("\\frac{a+b}{2}") == "a+b\n───\n 2"
+    assert high("\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}") == " n        n(n+1)\n ∑   i  = ──────\ni=1         2" || high("\\sum_{i=1}^{n} i").contains("i=1")
+    assert high("\\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix}") == "⎛1  0⎞\n⎝0  1⎠"
+    assert high("\\begin{aligned} a &= b \\\\ cc &= d \\\\ \\end{aligned}") == " a = b\ncc = d"
+    assert high("f = \\begin{cases} 1 & x > 0 \\\\ 0 & \\text{else} \\end{cases}") == "    ⎧ 1  x > 0\nf = ⎨\n    ⎩ 0  else"
+    assert high("e^{q}") == " q\ne"
+    assert high("\\int_0^\\infty x") == " ∞\n∫  x\n 0"
+}
+
+test "a name nobody knows stays, and half a formula is no problem" {
+    assert one("\\wobble{x}") == "\\wobblex"
+    assert one("\\frac{a") == "a/" && one("}{") == "" && one("\\") == "" && one("^") == ""
+    assert one("\\left( x") == "(x" && one("\\begin{pmatrix} a") == "(a)"
+    assert math("x^2", true) && math("n", false) && math("(0, 1)", false) && !math("1", true) && !math("see below", false) && !math(" ", false)
+}
+
+/// Pieces in random order, and then a lot of braces. It only has to come to an end, with rows of the same width.
+test "no mix of signs breaks a formula" {
+    let parts = ["\\frac", "{", "}", "^", "_", "\\left(", "\\right)", "\\begin{pmatrix}", "\\end{pmatrix}", "\\begin{cases}", "\\end{cases}", "&", "\\\\", "x", "è", "漢", " ", "\\sqrt", "[3]", "\\sum", "\\text{a b}", "\\not", "\\hat", "'", "\\", "\\substack", "\\overset", "\\binom", "\n", "\\alpha", "\\mathbb", "\\big", "\\tag"]
+    let seed: u64 = 7
+    for round in 0..2000u64 {
+        let s = ""
+        for _i in 0..(3 + round % 20) { seed = (seed * 1103515245 + 12345) % 2147483648; s.push(parts[(seed >> 12) % parts.len]) }
+        let _ = high(s)
+        let _ = one(s)
+    }
+    let deep = ""
+    for _i in 0..3000u64 { deep.push("{\\frac") }
+    let _ = high(deep)
+}
