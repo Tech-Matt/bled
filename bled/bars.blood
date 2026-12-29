@@ -208,6 +208,10 @@ pub fn App.spot(a: App, x: f32, y: f32) -> Spot {
         return if n < bled.options.count(a.options.page) { .Option { n, up: x < b.x + left - a.cell_w || x > b.x + left + a.cell_w * 2.0 } } else { .None }
     }
     if a.finder.on { return .None }
+    if a.popup_box() is .Some(b) {
+        // The rest of it isn't a button, but a click there shouldn't end up in the text below either.
+        if is_in(b, x, y) { for n in 0..a.popup_names().len() { if is_in(a.popup_button(b, n), x, y) { return .Popup { n } } }; return .Popup { n: 9 } }
+    }
     if a.pop_box() is .Some(b) { if is_in(b, x, y) { return .Offer { n: std.num.min(a.sense.pop.first + ((y - b.y - 4.0) / a.line_h).to_u64(), a.sense.pop.best.len() - 1) } } }
     for n in 0..a.panes.len() { let p = a.panes[n]; if p.head > 0.0 && is_in(Area { x: p.x + p.w - CROSS_W, y: p.y - p.head, w: CROSS_W, h: p.head }, x, y) { return .PaneCross { n } } }
     if a.grip_at(x, y) is .Some(g) { return .Edge { g } }

@@ -65,6 +65,10 @@ pub fn draw(a: bled.app.App, mut v: ui.View<u8>) {
             place(mut v, 23, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
             place(mut v, 24, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => slash_list(mut v, a, first, n, b.w) })
         }
+        if a.popup_box() is .Some(b) {
+            place(mut v, 26, Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: b.h + 2.0 }, line, { mut _v => () })
+            place(mut v, 27, Spot { x: b.x, y: b.y, w: b.w, h: b.h }, ground, { mut v => popup(mut v, a, b) })
+        }
         place(mut v, 2, Spot { x: 0.0, y: a.h - bled.app.BAR_H, w: a.w, h: bled.app.BAR_H }, red, { mut v => bar(mut v, a) })
         if a.menu_h() > 0.0 { place(mut v, 6, Spot { x: 0.0, y: 0.0, w: a.w, h: a.menu_h() - 1.0 }, ground, { mut v =>
             menus(mut v, a)

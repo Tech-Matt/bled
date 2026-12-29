@@ -121,6 +121,13 @@ pub struct App {
     fresh: Vec<bled.update.Order>
     updating: bool = false
     updated: str = ""
+    /// The pop-up about that, the version it offers, the one you didn't want, and what went wrong.
+    popup: Popup = .None
+    newer: str = ""
+    declined: str = ""
+    trouble: str = ""
+    /// When to look for a new version again.
+    seek_at: u64 = 0
 
     /// How long the last event took to become a frame. Each frame shows the time of the one before,
     /// since its own isn't known until it's finished.
@@ -157,7 +164,7 @@ priv const QUIET: u64 = 150_000_000
 
 /// The things a mouse can press, besides the text itself.
 @derive(Copy, Eq)
-pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Edge { g: Grip }, Answer { n: u64 }, Offer { n: u64 }, Talk { what: Part } }
+pub enum Spot { None, Menu { n: u64 }, Item { n: u64 }, Tool { n: u64 }, Chip { n: u64 }, Option { n: u64, up: bool }, Page { n: u64 }, Hint { n: u64 }, Card { n: u64 }, Tab { n: u64 }, Cross { n: u64 }, PaneCross { n: u64 }, Edge { g: Grip }, Answer { n: u64 }, Offer { n: u64 }, Popup { n: u64 }, Talk { what: Part } }
 /// The parts of the panel with the agent.
 @derive(Copy, Eq)
 pub enum Part { Close, New, Past, Slash { n: u64 }, Who, Pick { n: u64 }, Choice { n: u64 }, Scraps, Entry { n: u64 }, Word { n: u64, link: u64 }, File, Send, Knob { n: u64 }, Value { n: u64 } }
@@ -745,6 +752,7 @@ pub fn App.press(mut a: App, x: f32, y: f32) -> bool needs { std.sys.Fs } {
             .Chip { n: 3 } => { a.act(.Problems); return false }
             .Chip { n } => { if n == 0 { a.act(.Options) } else if n == 1 { a.act(.Palette) } else { a.play(":") }; return false }
             .Hint { n } => { a.act(HINTS[n]); return false }
+            .Popup { n } => { a.answer_popup(n); return false }
             .Cross { n } => { a.close_tab(n); return false }
             .PaneCross { n } => { a.drop_pane(n); return false }
             _ => ()

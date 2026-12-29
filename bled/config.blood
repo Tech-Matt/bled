@@ -384,8 +384,8 @@ pub const TEMPLATE: str = "# Settings for Bled. Everything here is optional. Tak
 # Marks next to the lines that are different from the last commit.
 # git_marks = true
 
-# Once a day Bled looks for a new version. \"ask\" tells you and waits for :update, \"auto\" puts it in place for the
-# next start, and \"off\" never looks.
+# Bled looks for a new version when it starts and every hour while it's open. \"ask\" shows a pop-up with a button to
+# install it, \"auto\" puts it in place for the next start, and \"off\" never looks.
 # updates = \"ask\"
 
 # Who answers in the panel behind Space a: \"claude\", \"codex\", \"gemini\", \"opencode\", \"copilot\" or one of

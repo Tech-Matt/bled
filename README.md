@@ -106,8 +106,8 @@ irm https://raw.githubusercontent.com/Tech-Matt/bled/main/install.ps1 | iex
 ```
 
 Then run `bled .` in a project. It installs into your home folder and doesn't need admin rights. Bled checks for
-updates once a day, and `:update` installs them. Set `updates` to `"auto"` to skip that step, or to `"off"` to never
-check.
+updates when it starts and every hour while it's open. If there's one, a pop-up offers to install it, and `:update` does
+the same. Set `updates` to `"auto"` to install them without asking, or to `"off"` to never check.
 
 | | Status |
 |---|---|

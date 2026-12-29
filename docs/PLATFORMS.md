@@ -26,9 +26,11 @@ before replacing the old version. Everything goes into your home folder, so no a
 | Uninstall | `sh install.sh --remove` | `install.ps1 -Remove` | `sh install.sh --remove` |
 | Needs | x86-64 from about 2013, glibc 2.28, a Vulkan driver | Windows 10 | macOS 15 and an Apple chip. Blood 0.0.23 can't build it for Intel |
 
-Bled checks GitHub for a new version once a day and tells you if there is one. `:update` installs it in the
-background, and you get it the next time you start Bled. Set `updates = "auto"` to install updates automatically, or
-`"off"` to never check. If you built Bled yourself, it doesn't check for updates.
+Bled checks GitHub for a new version when it starts and every hour while it's open. Windows that open within ten minutes
+of each other share one check. If there's a new version, a pop-up offers to install it. That happens in the background,
+and you get it the next time you start Bled. "Not now" hides the pop-up for a day. `:update` works too. Set
+`updates = "auto"` to install updates automatically, or `"off"` to never check. If you built Bled yourself, it doesn't
+check for updates.
 
 ## Making a release
 

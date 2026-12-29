@@ -49,7 +49,7 @@ pub fn help(i: Item) -> str {
         .Tab => "Files that are indented already keep what they have."
         .Spaces => "Files that are indented already keep what they have."
         .Help => "Mistakes, explanations, definitions and renaming."
-        .Updates => "Looks once a day. With \"ask\" it waits for you to type :update."
+        .Updates => "Looks at every start. \"ask\" shows a pop-up, \"auto\" installs it."
         .Git => "Shows which lines are different from the last commit."
         .Suggest => "Without it, Ctrl-Space still asks for them."
     }

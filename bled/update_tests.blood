@@ -27,8 +27,14 @@ test "a Bled that nobody installed doesn't look for updates" {
         let .Some(p) = installed(d, d, []) else { assert false; return }
         // Even then: this one was built from the source, so it leaves the world alone.
         assert place(d, d, []) is .None
-        // Once a day is enough, however many windows there are.
-        assert p.is_due() && !p.is_due()
+        // Windows that open right after each other ask only once, and the second one still knows the answer.
+        assert p.known().is_empty() && p.is_due() && !p.is_due()
+        p.write(p.stamp, "0.2.0")
+        assert !p.is_due() && p.known() == "0.2.0"
+        // "Not now" is about one version. The next one is news again.
+        assert !p.is_put_off("0.2.0")
+        p.put_off("0.2.0")
+        assert p.is_put_off("0.2.0") && !p.is_put_off("0.3.0")
         if !(std.os.target() is .Windows) {
             let line: std.sync.Channel<Order> = std.sync.Channel.unbounded()
             assert p.run(p.script_words().view_of(), 10, line) is .Ok("Bled 0.2.0 is ready\n")

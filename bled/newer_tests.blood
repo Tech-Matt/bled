@@ -1,0 +1,76 @@
+/// The pop-up about a new version.
+namespace bled.app
+
+priv fn window() -> App {
+    let a = App.new(.None, 1)
+    a.w = 1000.0
+    a.h = 700.0
+    a.now = 5
+    a.arrange()
+    a
+}
+
+priv fn click(mut a: App, n: u64) needs { std.sys.Fs } {
+    let .Some(b) = a.popup_box() else { assert false; return }
+    let r = a.popup_button(b, n)
+    let _ = a.point_at(r.x + 5.0, r.y + 5.0)
+    assert a.hover == .Popup { n }
+    assert !a.press(r.x + 5.0, r.y + 5.0)
+}
+
+test "a new version stays on screen until you answer" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = window()
+        assert a.popup_box() is .None
+        a.hear_update(.Newer { version: "9.0.0" })
+        // Typing goes on as always, and doesn't take it away.
+        for c in std.text.chars("ixu\u{1b}") { let k: u32 = c; a.key(k) }
+        assert a.popup == .Offer && a.popup_text().0.contains("9.0.0") && a.docs[0].vim.buf.is_dirty()
+        // Beside the buttons nothing happens, not even in the text below.
+        let .Some(b) = a.popup_box() else { assert false; return }
+        assert !a.press(b.x + 3.0, b.y + 3.0) && a.popup == .Offer && a.fresh.is_empty()
+        click(mut a, 1)
+        assert a.popup == .Busy && a.updating && a.fresh.len() == 1 && a.fresh[0] is .Install
+        a.hear_update(.Failed { why: "no network" })
+        assert a.popup == .Failed && a.popup_text().1 == "no network"
+        assert a.alt('u') && a.popup == .Busy
+        a.hear_update(.Ready { version: "9.0.0" })
+        assert a.popup == .Done
+        assert a.alt('x') && a.popup == .None && !a.alt('x')
+        // An hour later it's still the old one that's running, but there's nothing left to do.
+        a.hear_update(.Newer { version: "9.0.0" })
+        assert a.popup == .None
+    }
+}
+
+test "not now means not now, but the version after that is news" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = window()
+        a.hear_update(.Newer { version: "9.0.0" })
+        click(mut a, 0)
+        assert a.popup == .None && a.fresh.len() == 1 && a.fresh[0] is .Later { version: "9.0.0" }
+        a.hear_update(.Newer { version: "9.0.0" })
+        assert a.popup == .None
+        a.hear_update(.Newer { version: "9.0.1" })
+        assert a.popup == .Offer
+    }
+}
+
+test "it looks at the start and then every hour, unless that's off" {
+    let a = window()
+    a.seek_update()
+    a.seek_update()
+    assert a.fresh.len() == 1 && a.fresh[0] is .Look
+    a.now += HOUR
+    a.seek_update()
+    assert a.fresh.len() == 2
+    a.conf.updates = .Off
+    a.now += HOUR
+    a.seek_update()
+    assert a.fresh.len() == 2
+    // "auto" doesn't ask, it only says when it's done.
+    a.conf.updates = .Auto
+    a.fresh.clear()
+    a.hear_update(.Newer { version: "9.0.0" })
+    assert a.popup == .None && a.updating && a.fresh.len() == 1 && a.fresh[0] is .Install
+}

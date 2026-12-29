@@ -1,4 +1,4 @@
-/// The card of the tour, and what points from it to the place it's about.
+/// The card of the tour, what points from it to the place it's about, and the pop-up about a new version.
 namespace bled.paint
 
 /// The card. On top is how far you are, one drop for each step, then what this is about, and the keys for it.
@@ -129,5 +129,24 @@ fn pointer(mut v: ui.View<u8>, a: bled.app.App, s: bled.app.Area, b: bled.app.Ar
         // It bends, so it reads as something that flows and not as a ruler.
         let bend = std.f32.sin(u * 3.1416) * (if ex < sx { -30.0 } else { 30.0 })
         rect(mut v, g.x(sx + (ex - sx) * u + off + bend), g.y(sy + (ey - sy) * u + off * 0.3), d * (if n % 5 == 0 { 2.0 } else { 1.0 }), d * (if n % 5 == 0 { 2.0 } else { 1.0 }), if n % 6 == 0 { t.cursor } else { t.ink })
+    }
+}
+
+/// The pop-up about a new version.
+fn popup(mut v: ui.View<u8>, a: bled.app.App, b: bled.app.Area) {
+    let t = a.theme
+    let g = Grid { dot: a.dot, ox: b.x, oy: b.y }
+    let (title, text) = a.popup_text()
+    put(mut v, a, 14.0, 12.0, title, t.function)
+    put(mut v, a, 14.0, 14.0 + a.line_h, text, t.text)
+    let names = a.popup_names()
+    for n in 0..names.len() {
+        let r = a.popup_button(b, n)
+        let on = a.hover == .Popup { n }
+        // The last one is what most people are here for.
+        let main = n + 1 == names.len()
+        let inked = a.conf.blood && (main || on)
+        if inked { stamp(mut v, g, n + 91, r.x - b.x, r.y - b.y, r.w, r.h, t.ink, TOP | BOTTOM | LEFT | RIGHT) } else { round(mut v, r.x - b.x, r.y - b.y, r.w, r.h, if on || main { t.select } else { t.line }) }
+        put(mut v, a, r.x - b.x + (r.w - names[n].len().to_f32() * a.cell_w) / 2.0, r.y - b.y + 4.0, names[n], if inked { t.black } else { t.text })
     }
 }

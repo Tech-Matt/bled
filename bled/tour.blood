@@ -259,9 +259,10 @@ fn App.tour_key(mut a: App, k: u32) -> bool needs { std.sys.Fs } {
     false
 }
 
-/// Alt with a letter: next, back, or leave.
+/// Alt with a letter: next, back, or leave. Without the tour it's for the pop-up about a new version.
 pub fn App.alt(mut a: App, c: u32) -> bool needs { std.sys.Fs } {
-    if !a.tour.on || (a.tour.offer && c != 'x') { return false }
+    if !a.tour.on { return a.alt_popup(c) }
+    if a.tour.offer && c != 'x' { return false }
     match c { 'n' => a.card(2), 'b' => a.card(1), 'x' => a.card(0), _ => { return false } }
     true
 }

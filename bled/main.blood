@@ -371,6 +371,7 @@ priv fn run(mut win: Win, mut a: bled.app.App, jobs: std.sync.Channel<bled.keepe
         for o in move std.mem.take(mut a.chat.orders) { let _ = wishes.send(move o) }
         for q in move std.mem.take(mut a.asks) { let _ = asks.send(move q) }
         a.look_back()
+        a.seek_update()
         for o in move std.mem.take(mut a.fresh) { let _ = hunt.send(move o) }
         for o in move std.mem.take(mut a.pasts) { let _ = looks.send(move o) }
         a.tell()
@@ -501,7 +502,7 @@ pub fn main() -> u8 {
             for v in vars { if v.0 != "PATH" { env.push("${v.0}=${v.1}") } }
             env.push("PATH=${a.paths}")
             let home = bled.update.place(bled.home.data() ?? "", state ?? "", env)
-            if home is .Some(_) && !drive && a.conf.updates != .Off { a.fresh.push(.Look) }
+            a.seek_at = if home is .Some(_) && !drive { 0 } else { 0xffff_ffff_ffff_ffff }
             // Linux can look a process up, so it needs no lock.
             let claim: Option<std.os.Fd> = if std.os.target() is .Linux || state.is_none() { .None } else { bled.home.claim(state ?? "", pid) }
             scope {

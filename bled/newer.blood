@@ -1,0 +1,91 @@
+/// The pop-up about a new version of Bled.
+///
+/// A line in the status bar isn't enough for this. The next key takes it away, and then you'd never know. So this
+/// stays until you answer, but it never takes a key away from the text.
+namespace bled.app
+
+@derive(Copy, Eq)
+pub enum Popup { None, Offer, Busy, Done, Failed }
+
+/// How often it looks again while Bled is open.
+priv const HOUR: u64 = 3_600_000_000_000
+
+/// Asks for new versions at the start and then every hour.
+pub fn App.seek_update(mut a: App) {
+    if a.conf.updates == .Off || a.now < a.seek_at { return }
+    a.seek_at = a.now + HOUR
+    a.fresh.push(.Look)
+}
+
+/// `:update`: gets the newest version, if there is one.
+fn App.update(mut a: App) {
+    if a.updating { a.note = "The update is still running"; return }
+    if !a.updated.is_empty() { a.popup = .Done; return }
+    a.updating = true
+    a.fresh.push(.Install)
+    if a.popup == .None { a.note = "Looking for a new version. You can go on working" } else { a.popup = .Busy }
+}
+
+pub fn App.hear_update(mut a: App, move n: bled.update.News) {
+    match move n {
+        .Newer { version } => {
+            // It's here already and only waits for a restart, or you've just said no.
+            if a.updating || a.updated == version || a.declined == version { return }
+            a.newer = move version
+            if a.conf.updates == .Auto { a.updating = true; a.fresh.push(.Install) } else { a.popup = .Offer }
+        }
+        .Ready { version } => { a.updating = false; a.updated = move version; a.popup = .Done }
+        .Failed { why } => {
+            a.updating = false
+            a.trouble = move why
+            a.popup = .Failed
+            // By itself it doesn't try again in this window, or this would come back every hour.
+            if a.conf.updates == .Auto { a.declined = a.newer.clone() }
+        }
+        .Word { text } => { a.updating = false; if a.popup == .Busy { a.popup = .None }; a.note = move text }
+    }
+}
+
+/// The buttons, from left to right. The left one puts it away.
+fn App.answer_popup(mut a: App, n: u64) {
+    if n >= a.popup_names().len() { return }
+    if n == 1 { a.update(); return }
+    if a.popup == .Offer { a.declined = a.newer.clone(); a.fresh.push(.Later { version: a.newer.clone() }) }
+    a.popup = .None
+}
+
+/// Alt-X puts it away, and Alt-U is the other button.
+fn App.alt_popup(mut a: App, c: u32) -> bool {
+    if a.popup_box() is .None { return false }
+    match c { 'x' => a.answer_popup(0), 'u' => a.answer_popup(1), _ => { return false } }
+    true
+}
+
+pub fn App.popup_names(a: App) -> Vec<str> {
+    match a.popup { .None => [], .Offer => ["Not now  Alt-X", "Update  Alt-U"], .Busy => ["Hide  Alt-X"], .Done => ["OK  Alt-X"], .Failed => ["Close  Alt-X", "Try again  Alt-U"] }
+}
+
+pub fn App.popup_text(a: App) -> (str, str) {
+    match a.popup {
+        .None => ("", "")
+        .Offer => ("Bled ${a.newer} is out", "You have ${bled.brand.VERSION}.")
+        .Busy => ("Updating Bled", "You can go on working.")
+        .Done => ("Bled ${a.updated} is installed", "Restart Bled to use it.")
+        .Failed => ("The update didn't work", a.trouble.clone())
+    }
+}
+
+/// At the top right of the text, beside the agent panel. None while there's nothing to say, or a question about
+/// unsaved changes comes first.
+pub fn App.popup_box(a: App) -> Option<Area> {
+    if a.popup == .None || a.closing is .Some(_) { return .None }
+    let s = a.stage()
+    let (w, h) = (44.0 * a.cell_w, a.line_h * 3.0 + 50.0)
+    .Some(Area { x: std.f32.floor(std.num.max(s.x + s.w - w - 14.0, 4.0)), y: std.f32.floor(a.top_h() + HEAD_H + 10.0), w, h })
+}
+
+pub fn App.popup_button(a: App, b: Area, n: u64) -> Area {
+    let (w, h) = (20.0 * a.cell_w, a.line_h + 8.0)
+    let left = a.popup_names().len() - n
+    Area { x: b.x + b.w - left.to_f32() * (w + 10.0), y: b.y + b.h - h - 10.0, w, h }
+}

@@ -1,12 +1,14 @@
-/// New versions. Bled checks for one once a day, and `:update` installs it. The work is done by the install
+/// New versions. Bled checks for one when it starts and every hour while it's open, and `:update` installs it. The work is done by the install
 /// script that came with this version. We only ask for the latest version and pass on what the script prints.
 /// If you built Bled yourself or got it from a package manager, it never checks.
 namespace bled.update
 
 pub enum Order {
-    /// Check for a newer version, but at most once a day.
+    /// Check for a newer version.
     Look
     Install
+    /// You don't want this one now, so stay quiet about it for a day.
+    Later { version: str }
     /// Show a page in the browser. It has nothing to do with updates, but this is the task that can start programs.
     Browse { url: str }
 }
@@ -15,12 +17,14 @@ pub enum News {
     Newer { version: str }
     /// It's installed and gets used the next time Bled starts.
     Ready { version: str }
-    /// Anything else it has to say, like an error.
+    Failed { why: str }
+    /// Anything else it has to say.
     Word { text: str }
 }
 
-/// What the installer left behind: its script, and where to write down when we looked.
-pub struct Place { script: str, stamp: str, env: Vec<str> }
+/// What the installer left behind: its script. `stamp` is the file with the newest version we know of, and its date
+/// says when we asked. `later` has the version you didn't want yet, and its date says since when.
+pub struct Place { script: str, stamp: str, later: str, env: Vec<str> }
 
 /// None if this Bled didn't come from the installer.
 pub fn place(data: str, state: str, env: Vec<str>) -> Option<Place> needs { std.sys.Fs } {
@@ -35,7 +39,7 @@ fn installed(data: str, state: str, env: Vec<str>) -> Option<Place> needs { std.
     // Another version than this one can be in there after an update, while the old one is still running.
     if lines.len() < 2 || number(lines[0]) is .None { return .None }
     if !(std.sys.Fs.exists(lines[1]) catch { _ => false }) { return .None }
-    .Some(Place { script: lines[1].clone(), stamp: "$state/looked-for-update", env: env.clone() })
+    .Some(Place { script: lines[1].clone(), stamp: "$state/looked-for-update", later: "$state/update-later", env: env.clone() })
 }
 
 /// `0.12.3` as numbers that can be compared.
@@ -66,8 +70,10 @@ pub fn version_in(list: str) -> Option<str> {
     if number(v) is .Some(_) { .Some(v) } else { .None }
 }
 
-/// How often it looks by itself.
+/// How long "Not now" lasts.
 priv const DAY: u64 = 86_400_000_000_000
+/// Windows that open shortly after each other share one answer.
+priv const SHORTLY: u64 = 600_000_000_000
 
 /// Runs until the channel closes.
 pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, where: Option<Place>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
@@ -81,10 +87,12 @@ pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, where
         }
         match o {
             .Browse { .. } => ()
-            // Without a network it stays quiet and tries again tomorrow.
+            .Later { version } => p.put_off(version)
+            // Without a network it goes by the last answer it got, and tries again later.
             .Look => {
-                if !p.is_due() { continue }
-                if p.ask(orders) is .Some(v) { if is_newer(v, bled.brand.VERSION) { found = v.clone(); let _ = news.send(.Newer { version: v.clone() }) } }
+                if p.is_due() { if p.ask(orders) is .Some(v) { p.write(p.stamp, v) } }
+                let v = p.known()
+                if is_newer(v, bled.brand.VERSION) && !p.is_put_off(v) { found = v.clone(); let _ = news.send(.Newer { version: v.clone() }) }
             }
             .Install => {
                 let words = p.script_words()
@@ -93,7 +101,7 @@ pub fn work(orders: std.sync.Channel<Order>, news: std.sync.Channel<News>, where
                         let v = ready_in(said) ?? found.clone()
                         let _ = news.send(if is_newer(v, bled.brand.VERSION) { .Ready { version: move v } } else { .Word { text: "Bled ${bled.brand.VERSION} is the latest version" } })
                     }
-                    .Err(why) => { let _ = news.send(.Word { text: "The update didn't work: $why" }) }
+                    .Err(why) => { let _ = news.send(.Failed { why: move why }) }
                 }
             }
         }
@@ -109,14 +117,32 @@ fn ready_in(said: str) -> Option<str> {
     .None
 }
 
-/// True once a day. The time is written down before the check and not after it, so a computer without a network
-/// doesn't try again with every window.
-fn Place.is_due(p: Place) -> bool needs { std.sys.Fs, std.sys.Clock } {
+/// The newest version we've heard of, or nothing.
+fn Place.known(p: Place) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(p.stamp) catch { _ => "" }).trim().clone() }
+
+fn Place.put_off(p: Place, version: str) needs { std.sys.Fs } { p.write(p.later, version) }
+
+fn Place.is_put_off(p: Place, version: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if (std.sys.Fs.read_text(p.later) catch { _ => "" }).trim() != version { return false }
+    p.is_recent(p.later, DAY)
+}
+
+fn Place.write(p: Place, path: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) catch { _ => "." }) catch { _ => () }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch { _ => () }
+}
+
+priv fn Place.is_recent(p: Place, path: str, span: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let now = std.sys.Clock.wall().ns.to_u64()
-    let last = bled.disk.stamp_of(p.stamp).modified
-    if last > 0 && now >= last && now - last < DAY { return false }
-    std.sys.Fs.make_dir_all(std.path.parent(p.stamp) catch { _ => "." }) catch { _ => () }
-    std.sys.Fs.write_atomic(p.stamp, std.bytes.of_str("").view_of()) catch { _ => { return false } }
+    let last = bled.disk.stamp_of(path).modified
+    last > 0 && now >= last && now - last < span
+}
+
+/// True if it's time to ask again. The time is written down before the check and not after it, so a computer
+/// without a network doesn't try again with every window.
+fn Place.is_due(p: Place) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if p.is_recent(p.stamp, SHORTLY) { return false }
+    p.write(p.stamp, p.known())
     true
 }
 
